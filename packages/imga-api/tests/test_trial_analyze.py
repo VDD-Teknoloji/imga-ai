@@ -6,9 +6,8 @@ Pins the four contracts the marketing site (imga.ai) relies on:
     shape (sentiment_distribution keys, top_categories list, ≤5
     sample_reviews, nps_estimate computable).
   * >100 rows → 422 with a Turkish "100 satır" error.
-  * Duplicate same X-Trial-User-Email within 24h → returns the
-    cached payload (same request_id) WITHOUT re-running the
-    pipeline.
+  * A duplicate upload for the same email and source within 24h
+    returns the cached payload. Changed bytes trigger a fresh analysis.
   * Wrong / missing bearer → 401.
 
 The fixture wires IMGA_API_TRIAL_KEY into Settings via the
@@ -21,23 +20,21 @@ from __future__ import annotations
 
 import io
 import os
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from imga_api.main import app
+from imga_api.services.trial_analysis_service import TRIAL_TENANT_ID
 from imga_db.models import TrialAnalysis
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from imga_api.main import app
-from imga_api.services.trial_analysis_service import TRIAL_TENANT_ID
-
 
 _TRIAL_KEY = "test-trial-key-deterministic-must-be-at-least-32-chars"
 
@@ -62,7 +59,6 @@ def trial_client(
     env, so Settings.from_env picks it up. Self-contained so we
     don't have to coax batch_client's fixture chain."""
     from cachetools import TTLCache
-
     from imga_api.dependencies import get_pipeline
     from imga_api.settings import Settings
 
@@ -138,9 +134,7 @@ async def test_trial_analyze_under_100_rows_returns_results(
     admin_session: AsyncSession,
 ) -> None:
     rows = (
-        ["Kargo gelmedi çok kötü"] * 8
-        + ["Ürün harika çok güzel"] * 6
-        + ["Vasat, fena değil"] * 4
+        ["Kargo gelmedi çok kötü"] * 8 + ["Ürün harika çok güzel"] * 6 + ["Vasat, fena değil"] * 4
     )
     file_bytes = _csv_bytes(rows)
     email = f"trial-{uuid4().hex[:8]}@example.com"
@@ -160,9 +154,7 @@ async def test_trial_analyze_under_100_rows_returns_results(
     # Sentiment distribution — keys are the literal label set the
     # marketing dashboard maps. Counts can be 0 but the keys must
     # exist so the frontend's donut renderer doesn't crash.
-    assert set(body["sentiment_distribution"].keys()) == {
-        "POZITIF", "NEGATIF", "NÖTR"
-    }
+    assert set(body["sentiment_distribution"].keys()) == {"POZITIF", "NEGATIF", "NÖTR"}
     assert body["sentiment_distribution"]["NEGATIF"] == 8
     assert body["sentiment_distribution"]["POZITIF"] == 6
     assert body["sentiment_distribution"]["NÖTR"] == 4
@@ -195,9 +187,7 @@ async def test_trial_analyze_under_100_rows_returns_results(
             {"t": str(TRIAL_TENANT_ID)},
         )
         row = (
-            await admin_session.execute(
-                select(TrialAnalysis).where(TrialAnalysis.email == email)
-            )
+            await admin_session.execute(select(TrialAnalysis).where(TrialAnalysis.email == email))
         ).scalar_one()
     assert row.tenant_id == TRIAL_TENANT_ID
     assert row.total_rows == 18
@@ -211,7 +201,7 @@ async def test_trial_analyze_over_100_rows_returns_422(
     trial_client: TestClient,
     _cleanup_trial_table: None,
 ) -> None:
-    rows = ["Yorum metni satır {n}".format(n=i) for i in range(150)]
+    rows = [f"Yorum metni satır {i}" for i in range(150)]
     file_bytes = _csv_bytes(rows)
     email = f"trial-overflow-{uuid4().hex[:8]}@example.com"
 
@@ -252,22 +242,22 @@ async def test_trial_analyze_duplicate_user_returns_existing(
     assert r1.status_code == 200, r1.text
     request_id_1 = r1.json()["request_id"]
 
-    # Second call — different file content, same email. Marketing
-    # already short-circuits on its side; defense-in-depth here is
-    # that we return the cached payload (same request_id) without
-    # running the pipeline again.
-    different_bytes = _csv_bytes(["Tamamen başka bir yorum"] * 10)
     r2 = trial_client.post(
+        "/public/trial/analyze",
+        headers=headers,
+        files={"file": ("second.csv", io.BytesIO(file_bytes), "text/csv")},
+    )
+    assert r2.status_code == 200, r2.text
+    assert r2.json() == r1.json()
+    different_bytes = _csv_bytes(["Tamamen başka bir yorum"] * 10)
+    changed = trial_client.post(
         "/public/trial/analyze",
         headers=headers,
         files={"file": ("second.csv", io.BytesIO(different_bytes), "text/csv")},
     )
-    assert r2.status_code == 200, r2.text
-    assert r2.json()["request_id"] == request_id_1, (
-        "Same email within the 24h window must return the cached "
-        "request_id; a fresh uuid here would mean the idempotency "
-        "lookup regressed and we re-ran the analysis."
-    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["request_id"] != request_id_1
+    assert {s["text"] for s in changed.json()["sample_reviews"]} == {"Tamamen başka bir yorum"}
 
 
 # --- 4. Auth -------------------------------------------------------------

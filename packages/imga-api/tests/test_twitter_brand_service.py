@@ -12,28 +12,30 @@ Gerçek LLM yok: onboarding testlerindeki desenle GeminiProvider'ın
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
-from imga_core.llm import LLMProviderError
-from imga_db.models import LlmCallAudit, User
-from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from imga_api.services.llm_credentials import NoCredentialsError
+from imga_api.services import twitter_brand_service
+from imga_api.services.llm_credentials import LlmKeySelection, NoCredentialsError
 from imga_api.services.twitter_brand_service import (
     BrandPlanError,
     compose_term,
     judge_tweet_relevance,
     normalize_handle,
     normalize_plan_response,
+    parse_customer_voice_response,
     parse_judge_response,
     plan_brand_search,
     sanitize_term,
 )
 from imga_api.services.twitter_import import build_search_query, parse_search_terms
+from imga_core.llm import GeminiKey, LLMError, LLMProviderError, LLMTokenLimitError
+from imga_db.models import LlmCallAudit, User
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 _SET_TENANT = "SELECT set_config('app.current_tenant_id', :t, true)"
 
@@ -146,6 +148,396 @@ def test_parse_judge_response_maps_by_index_and_fails_open() -> None:
     assert parse_judge_response({"verdicts": "x"}, start_index=1, size=1) == [True]
 
 
+def test_customer_voice_parser_requires_consistent_valid_labels() -> None:
+    data = {
+        "verdicts": [
+            {"i": 1, "label": "customer_voice"},
+            {"i": 1, "label": "customer_voice"},
+            {"i": 2, "label": "noise"},
+            {"i": 2, "label": "customer_voice"},
+            {"i": 2, "label": "noise"},
+            {"i": 3, "label": ["brand_content"]},
+            {"i": 3, "label": "customer_voice"},
+            {"i": 4, "relevant": True},
+            {"i": "5", "label": "brand_content"},
+            {"i": 5.0, "label": "noise"},
+            {"i": True, "label": "other_entity"},
+            {"i": 0, "label": "customer_voice"},
+            {"i": 7, "label": "customer_voice"},
+            "çöp",
+        ]
+    }
+    assert parse_customer_voice_response(data, start_index=1, size=6) == [
+        "customer_voice",
+        None,
+        None,
+        None,
+        None,
+        None,
+    ]
+    for invalid in (None, {}, {"verdicts": "x"}):
+        assert parse_customer_voice_response(invalid, start_index=4, size=2) == [None, None]
+
+
+@pytest.fixture
+def judge_session(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    session = AsyncMock(spec=AsyncSession)
+    session.get.return_value = None
+    selection = LlmKeySelection(
+        provider="gemini",
+        model=None,
+        keys=[GeminiKey(id=str(UUID(int=1)), value="test", label="test", priority=0)],
+    )
+    monkeypatch.setattr(
+        twitter_brand_service, "load_active_llm_keys", AsyncMock(return_value=selection)
+    )
+    monkeypatch.setattr(twitter_brand_service, "_record_audit", AsyncMock())
+    return session
+
+
+@pytest.mark.asyncio
+async def test_customer_voice_retries_only_unjudged_and_drops_unresolved(
+    judge_session: AsyncMock,
+) -> None:
+    provider = _mock_provider(
+        side_effect=[
+            (
+                {
+                    "verdicts": [
+                        {"i": 1, "label": "customer_voice"},
+                        {"i": 3, "label": "brand_content"},
+                    ]
+                },
+                None,
+            ),
+            LLMProviderError("parti çöktü"),
+            ({"verdicts": [{"i": 7, "label": "customer_voice"}]}, None),
+            LLMTokenLimitError("kesildi"),
+            (
+                {
+                    "verdicts": [
+                        {"i": 1, "label": "other_entity"},
+                        {"i": 3, "label": "customer_voice"},
+                    ]
+                },
+                None,
+            ),
+            ({"verdicts": [{"i": 4, "label": "noise"}]}, None),
+            (
+                {
+                    "verdicts": [
+                        {"i": 1, "label": "customer_voice"},
+                        {"i": 2, "label": "brand_content"},
+                    ]
+                },
+                None,
+            ),
+        ]
+    )
+    verdict = await judge_tweet_relevance(
+        judge_session,
+        UUID(int=2),
+        brand="marka",
+        brand_summary=None,
+        handle=None,
+        include=["marka"],
+        exclude=[],
+        tweets=[f"metin {i}" for i in range(1, 8)],
+        actor_user_id=None,
+        provider=provider,
+        batch_size=3,
+        concurrency=1,
+        mode="customer_voice",
+    )
+    calls = provider.generate_root_cause.await_args_list
+    assert [c.kwargs["max_output_tokens"] for c in calls] == [
+        4096,
+        4096,
+        4096,
+        4096,
+        8192,
+        4096,
+        4096,
+    ]
+    assert all(c.kwargs.get("reasoning_enabled") is False for c in calls[:3])
+    assert all(c.kwargs.get("reasoning_enabled") is None for c in calls[3:])
+    retry = calls[3].kwargs["user_prompt"]
+    assert retry == calls[4].kwargs["user_prompt"]
+    assert [line for line in retry.splitlines() if ". metin " in line] == [
+        "1. metin 2",
+        "2. metin 4",
+        "3. metin 5",
+    ]
+    assert [line for line in calls[5].kwargs["user_prompt"].splitlines() if ". metin " in line] == [
+        "4. metin 6",
+    ]
+    assert [line for line in calls[6].kwargs["user_prompt"].splitlines() if ". metin " in line] == [
+        "1. metin 1",
+        "2. metin 7",
+    ]
+    assert verdict.labels == [
+        "customer_voice",
+        "other_entity",
+        "brand_content",
+        None,
+        "customer_voice",
+        "noise",
+        "brand_content",
+    ]
+    assert verdict.relevant == [True, False, False, False, True, False, False]
+    assert (verdict.batches, verdict.failed_batches, verdict.dropped, verdict.unjudged) == (
+        3,
+        1,
+        4,
+        1,
+    )
+    assert (verdict.overturned, verdict.unconfirmed) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_customer_voice_recovers_rejected_fast_pass_without_confirmation(
+    judge_session: AsyncMock,
+) -> None:
+    provider = _mock_provider(
+        side_effect=[
+            LLMProviderError("reasoning desteklenmiyor"),
+            (
+                {"verdicts": [{"i": 1, "label": "customer_voice"}, {"i": 2, "label": "noise"}]},
+                None,
+            ),
+        ]
+    )
+    verdict = await judge_tweet_relevance(
+        judge_session,
+        UUID(int=2),
+        brand="marka",
+        brand_summary=None,
+        handle=None,
+        include=["marka"],
+        exclude=[],
+        tweets=["metin 1", "metin 2"],
+        actor_user_id=None,
+        provider=provider,
+        mode="customer_voice",
+    )
+    calls = provider.generate_root_cause.await_args_list
+    assert len(calls) == 2
+    assert calls[0].kwargs["reasoning_enabled"] is False
+    assert calls[1].kwargs.get("reasoning_enabled") is None
+    assert calls[0].kwargs["user_prompt"] == calls[1].kwargs["user_prompt"]
+    assert verdict.labels == ["customer_voice", "noise"]
+    assert verdict.relevant == [True, False]
+    assert verdict.batches == verdict.failed_batches == 1
+    assert (verdict.dropped, verdict.unjudged, verdict.overturned, verdict.unconfirmed) == (
+        1,
+        0,
+        0,
+        0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_customer_voice_confirmation_preserves_fast_keeps_without_valid_verdicts(
+    judge_session: AsyncMock,
+) -> None:
+    provider = _mock_provider(
+        side_effect=[
+            ({"verdicts": [{"i": i, "label": "customer_voice"} for i in (1, 2, 3)]}, None),
+            ({"verdicts": [{"i": i, "label": "customer_voice"} for i in (4, 5, 6)]}, None),
+            LLMProviderError("teyit alınamadı"),
+            LLMTokenLimitError("kesildi"),
+            (
+                {
+                    "verdicts": [
+                        {"i": 1, "label": "noise"},
+                        {"i": 1, "label": "customer_voice"},
+                        {"i": 3, "label": "other_entity"},
+                    ]
+                },
+                None,
+            ),
+        ]
+    )
+    verdict = await judge_tweet_relevance(
+        judge_session,
+        UUID(int=2),
+        brand="marka",
+        brand_summary=None,
+        handle=None,
+        include=["marka"],
+        exclude=[],
+        tweets=[f"metin {i}" for i in range(1, 7)],
+        actor_user_id=None,
+        provider=provider,
+        batch_size=3,
+        concurrency=1,
+        mode="customer_voice",
+    )
+    calls = provider.generate_root_cause.await_args_list
+    assert [c.kwargs["max_output_tokens"] for c in calls] == [4096] * 4 + [8192]
+    assert all(c.kwargs.get("reasoning_enabled") is False for c in calls[:2])
+    assert all(c.kwargs.get("reasoning_enabled") is None for c in calls[2:])
+    confirm = calls[3].kwargs["user_prompt"]
+    assert confirm == calls[4].kwargs["user_prompt"]
+    assert [line for line in confirm.splitlines() if ". metin " in line] == [
+        "1. metin 4",
+        "2. metin 5",
+        "3. metin 6",
+    ]
+    assert verdict.labels == ["customer_voice"] * 5 + ["other_entity"]
+    assert verdict.relevant == [True] * 5 + [False]
+    assert (verdict.batches, verdict.failed_batches) == (2, 0)
+    assert (verdict.dropped, verdict.unjudged, verdict.overturned, verdict.unconfirmed) == (
+        1,
+        0,
+        1,
+        5,
+    )
+
+
+@pytest.mark.asyncio
+async def test_brand_judge_keeps_single_pass_without_reasoning_argument(
+    judge_session: AsyncMock,
+) -> None:
+    provider = _mock_provider(
+        side_effect=[
+            ({"verdicts": [{"i": 1, "relevant": True}]}, None),
+            LLMTokenLimitError("kesildi"),
+        ]
+    )
+    verdict = await judge_tweet_relevance(
+        judge_session,
+        UUID(int=2),
+        brand="marka",
+        brand_summary=None,
+        handle=None,
+        include=["marka"],
+        exclude=[],
+        tweets=["bir", "iki", "üç"],
+        actor_user_id=None,
+        provider=provider,
+        batch_size=2,
+        concurrency=1,
+    )
+    calls = provider.generate_root_cause.await_args_list
+    assert len(calls) == 2
+    for call in calls:
+        assert "reasoning_enabled" not in call.kwargs
+        assert call.kwargs["max_output_tokens"] == 2048
+        assert call.kwargs["system_prompt"] == twitter_brand_service.JUDGE_SYSTEM_PROMPT
+        assert call.kwargs["response_schema"] == twitter_brand_service.JUDGE_RESPONSE_SCHEMA
+    assert verdict.relevant == [True, True, True]
+    assert (verdict.batches, verdict.failed_batches, verdict.dropped) == (2, 1, 0)
+    assert (verdict.overturned, verdict.unconfirmed) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_customer_voice_prompt_leaves_out_the_tenant_context(
+    judge_session: AsyncMock,
+) -> None:
+    judge_session.get.return_value = SimpleNamespace(
+        name="İmga Trial (public demo)",
+        industry=None,
+        industry_other_text=None,
+        business_description=None,
+        terminology=None,
+    )
+    common: dict[str, Any] = {
+        "brand": "marka",
+        "brand_summary": "Ev eşyası markası.",
+        "handle": None,
+        "include": ["marka"],
+        "exclude": [],
+        "tweets": ["marka siparişim gelmedi"],
+        "actor_user_id": None,
+    }
+
+    demo = _mock_provider(payload={"verdicts": [{"i": 1, "label": "customer_voice"}]})
+    await judge_tweet_relevance(
+        judge_session, UUID(int=2), provider=demo, mode="customer_voice", **common
+    )
+    demo_prompts = [c.kwargs["user_prompt"] for c in demo.generate_root_cause.await_args_list]
+    assert len(demo_prompts) == 2
+    assert all("Kurum adı" not in prompt for prompt in demo_prompts)
+    judge_session.get.assert_not_awaited()
+
+    tenant = _mock_provider(payload={"verdicts": [{"i": 1, "relevant": True}]})
+    await judge_tweet_relevance(judge_session, UUID(int=2), provider=tenant, **common)
+    tenant_prompts = [c.kwargs["user_prompt"] for c in tenant.generate_root_cause.await_args_list]
+    assert ["Kurum adı: İmga Trial (public demo)" in prompt for prompt in tenant_prompts] == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("trial_mode", "first", "second", "limits", "succeeds"),
+    [
+        (
+            True,
+            LLMTokenLimitError("kesildi"),
+            ({"include": ["marka"], "exclude": []}, None),
+            [4096, 8192],
+            True,
+        ),
+        (True, LLMTokenLimitError("kesildi"), LLMTokenLimitError("kesildi"), [4096, 8192], False),
+        (True, LLMError("finish_reason=length"), None, [4096], False),
+        (False, LLMTokenLimitError("kesildi"), None, [2048], False),
+    ],
+)
+async def test_plan_output_retry(
+    judge_session: AsyncMock,
+    trial_mode: bool,
+    first: Exception,
+    second: object,
+    limits: list[int],
+    succeeds: bool,
+) -> None:
+    provider = _mock_provider(side_effect=[first, second])
+    plan = plan_brand_search(
+        judge_session,
+        UUID(int=2),
+        brand="marka",
+        handle=None,
+        actor_user_id=None,
+        provider=provider,
+        trial_mode=trial_mode,
+    )
+    if succeeds:
+        assert (await plan).include == ["marka"]
+    else:
+        with pytest.raises(BrandPlanError):
+            await plan
+    assert [
+        c.kwargs["max_output_tokens"] for c in provider.generate_root_cause.await_args_list
+    ] == limits
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [{"include": 9, "exclude": []}, {"include": ["marka"], "exclude": "şarkı"}, {"include": [42]}],
+)
+async def test_trial_plan_rejects_malformed_terms_and_audits_failure(
+    judge_session: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: dict[str, object],
+) -> None:
+    audit = AsyncMock()
+    monkeypatch.setattr(twitter_brand_service, "_record_audit", audit)
+    with pytest.raises(BrandPlanError) as error:
+        await plan_brand_search(
+            judge_session,
+            UUID(int=2),
+            brand="marka",
+            handle=None,
+            actor_user_id=None,
+            provider=_mock_provider(payload=payload),
+            trial_mode=True,
+        )
+    assert error.value.error_type == "parse_error"
+    audit.assert_awaited_once()
+    assert audit.await_args_list[0].args[2].error_type == "parse_error"
+
+
 # --- servis ---------------------------------------------------------------
 
 
@@ -182,6 +574,7 @@ async def test_plan_brand_search_writes_audit_row(
     assert plan.handle == "karacaonline"
     kwargs = provider.generate_root_cause.await_args.kwargs
     assert kwargs["model_name"] == "z-ai/glm-5.2"
+    assert kwargs["max_output_tokens"] == 2048
     assert 'Marka / arama adı: "Karaca"' in kwargs["user_prompt"]
 
     async with admin_session.begin():
@@ -311,6 +704,9 @@ async def test_judge_batches_concurrently_and_fails_open_per_batch(
     assert verdict.batches == 3
     assert verdict.failed_batches == 1
     assert verdict.dropped == 3
+    assert all(
+        c.kwargs["max_output_tokens"] == 2048 for c in provider.generate_root_cause.await_args_list
+    )
     assert any("Marka özeti: Ev eşyası markası." in p for p in seen_prompts)
     assert any("Resmi X hesabı: @karacaonline" in p for p in seen_prompts)
 

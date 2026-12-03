@@ -123,9 +123,7 @@ class OpenRouterProvider(LLMProvider):
             "model": self._model_name,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.1,
-            "response_format": _structured_response_format(
-                CLASSIFICATION_RESPONSE_SCHEMA
-            ),
+            "response_format": _structured_response_format(CLASSIFICATION_RESPONSE_SCHEMA),
         }
         try:
             with httpx.Client(timeout=httpx.Timeout(self._timeout)) as client:
@@ -165,13 +163,9 @@ class OpenRouterProvider(LLMProvider):
         try:
             data = json.loads(cleaned)
         except json.JSONDecodeError as exc:
-            raise LLMProviderError(
-                f"OpenRouter returned non-JSON text: {raw!r}"
-            ) from exc
+            raise LLMProviderError(f"OpenRouter returned non-JSON text: {raw!r}") from exc
         if not isinstance(data, dict):
-            raise LLMProviderError(
-                f"Expected JSON object, got {type(data).__name__}"
-            )
+            raise LLMProviderError(f"Expected JSON object, got {type(data).__name__}")
 
         primary = data.get("primary")
         confidence = data.get("confidence")
@@ -259,6 +253,7 @@ class OpenRouterProvider(LLMProvider):
         temperature: float = 0.15,
         top_p: float = 0.9,
         max_output_tokens: int = 8192,
+        reasoning_enabled: bool | None = None,
     ) -> tuple[dict[str, Any], dict[str, int] | None]:
         return await self._generate_structured(
             api_key=api_key,
@@ -269,6 +264,7 @@ class OpenRouterProvider(LLMProvider):
             temperature=temperature,
             top_p=top_p,
             max_output_tokens=max_output_tokens,
+            reasoning_enabled=reasoning_enabled,
         )
 
     async def generate_executive_briefing(
@@ -330,6 +326,7 @@ class OpenRouterProvider(LLMProvider):
         temperature: float,
         top_p: float,
         max_output_tokens: int,
+        reasoning_enabled: bool | None = None,
     ) -> tuple[dict[str, Any], dict[str, int] | None]:
         if not api_key:
             raise InvalidKeyError("Empty api_key passed to generate_structured")
@@ -347,6 +344,8 @@ class OpenRouterProvider(LLMProvider):
             "max_tokens": max_output_tokens,
             "response_format": _structured_response_format(response_schema),
         }
+        if reasoning_enabled is not None:
+            payload["reasoning"] = {"enabled": reasoning_enabled}
         body = await self._call_with_soft_retry(api_key=api_key, payload=payload)
         _check_finish_reason(body)
         raw = _first_choice_content(body)
@@ -368,9 +367,7 @@ class OpenRouterProvider(LLMProvider):
                     f"OpenRouter returned non-JSON text: {raw!r}"
                 ) from None
         if not isinstance(data, dict):
-            raise MalformedResponseError(
-                f"Expected JSON object, got {type(data).__name__}"
-            )
+            raise MalformedResponseError(f"Expected JSON object, got {type(data).__name__}")
         return cast(dict[str, Any], data), _extract_usage(body)
 
     async def _call_with_soft_retry(
@@ -397,9 +394,7 @@ class OpenRouterProvider(LLMProvider):
             except LLMProviderError as mapped:
                 last_error = mapped
             except Exception as exc:
-                last_error = LLMProviderError(
-                    f"OpenRouter API call failed: {exc}"
-                )
+                last_error = LLMProviderError(f"OpenRouter API call failed: {exc}")
             if attempt + 1 >= _TRANSIENT_RETRY_ATTEMPTS:
                 raise last_error
             delay = _TRANSIENT_RETRY_BASE_SECONDS * (2**attempt)
@@ -410,9 +405,7 @@ class OpenRouterProvider(LLMProvider):
                 delay,
             )
             await asyncio.sleep(delay)
-        raise last_error or LLMProviderError(
-            "OpenRouter retry loop exited unexpectedly"
-        )
+        raise last_error or LLMProviderError("OpenRouter retry loop exited unexpectedly")
 
 
 def _read_body(resp: httpx.Response) -> dict[str, Any]:
@@ -425,8 +418,7 @@ def _read_body(resp: httpx.Response) -> dict[str, Any]:
         raise InvalidKeyError(f"API key rejected: HTTP {resp.status_code}")
     if resp.status_code >= 400:
         raise LLMProviderError(
-            f"OpenRouter API call failed: HTTP {resp.status_code} "
-            f"{resp.text[:300]}"
+            f"OpenRouter API call failed: HTTP {resp.status_code} {resp.text[:300]}"
         )
     try:
         body = resp.json()
@@ -435,9 +427,7 @@ def _read_body(resp: httpx.Response) -> dict[str, Any]:
             f"OpenRouter returned non-JSON body: {resp.text[:300]!r}"
         ) from exc
     if not isinstance(body, dict):
-        raise MalformedResponseError(
-            f"Expected JSON object body, got {type(body).__name__}"
-        )
+        raise MalformedResponseError(f"Expected JSON object body, got {type(body).__name__}")
     error = body.get("error")
     if isinstance(error, dict):
         code = error.get("code")
@@ -453,9 +443,7 @@ def _read_body(resp: httpx.Response) -> dict[str, Any]:
 def _first_choice_content(body: dict[str, Any]) -> str:
     choices = body.get("choices")
     if not isinstance(choices, list) or not choices:
-        raise MalformedResponseError(
-            f"OpenRouter response has no choices: {body!r}"
-        )
+        raise MalformedResponseError(f"OpenRouter response has no choices: {body!r}")
     message = choices[0].get("message") if isinstance(choices[0], dict) else None
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():
@@ -475,8 +463,7 @@ def _check_finish_reason(body: dict[str, Any]) -> None:
             "bump max_tokens or shorten the prompt."
         )
         raise LLMTokenLimitError(
-            "Model yanıtı token sınırına takıldı; raporu tekrar "
-            "oluşturun veya dönemi daraltın."
+            "Model yanıtı token sınırına takıldı; raporu tekrar oluşturun veya dönemi daraltın."
         )
     if reason == "content_filter":
         _logger.error("OpenRouter response blocked: finish_reason=content_filter")
@@ -499,9 +486,7 @@ class RotatingOpenRouterProvider(RotatingGeminiProvider):
         model_name: str = DEFAULT_OPENROUTER_MODEL,
         timeout_seconds: float = 20.0,
     ) -> None:
-        super().__init__(
-            keys, model_name=model_name, timeout_seconds=timeout_seconds
-        )
+        super().__init__(keys, model_name=model_name, timeout_seconds=timeout_seconds)
 
     def _make_provider(
         self,
@@ -512,9 +497,7 @@ class RotatingOpenRouterProvider(RotatingGeminiProvider):
         return OpenRouterProvider(
             api_key=api_key,
             model_name=self.model_name,
-            timeout_seconds=(
-                timeout_seconds if timeout_seconds is not None else 20.0
-            ),
+            timeout_seconds=(timeout_seconds if timeout_seconds is not None else 20.0),
         )
 
 

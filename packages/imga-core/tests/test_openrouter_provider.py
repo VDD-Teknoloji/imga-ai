@@ -13,7 +13,6 @@ from typing import Any
 
 import httpx
 import pytest
-
 from imga_core.llm.errors import (
     InvalidKeyError,
     LLMTokenLimitError,
@@ -29,9 +28,7 @@ from imga_core.llm.openrouter import (
 )
 
 
-def _response(
-    status_code: int = 200, payload: dict[str, Any] | None = None
-) -> httpx.Response:
+def _response(status_code: int = 200, payload: dict[str, Any] | None = None) -> httpx.Response:
     return httpx.Response(
         status_code=status_code,
         json=payload if payload is not None else {},
@@ -46,9 +43,7 @@ def _chat_payload(
     usage: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
-        "choices": [
-            {"message": {"content": content}, "finish_reason": finish_reason}
-        ]
+        "choices": [{"message": {"content": content}, "finish_reason": finish_reason}]
     }
     if usage is not None:
         body["usage"] = usage
@@ -74,9 +69,7 @@ class _FakeClient:
         return self.response
 
 
-def _patch_client(
-    monkeypatch: pytest.MonkeyPatch, response: httpx.Response
-) -> None:
+def _patch_client(monkeypatch: pytest.MonkeyPatch, response: httpx.Response) -> None:
     _FakeClient.response = response
     monkeypatch.setattr("imga_core.llm.openrouter.httpx.Client", _FakeClient)
 
@@ -86,9 +79,7 @@ def _patch_client(
 
 def test_classify_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = _chat_payload(
-        json.dumps(
-            {"primary": "kargo", "confidence": 0.9, "reasoning": "test"}
-        ),
+        json.dumps({"primary": "kargo", "confidence": 0.9, "reasoning": "test"}),
         usage={"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150},
     )
     _patch_client(monkeypatch, _response(200, payload))
@@ -104,9 +95,7 @@ def test_classify_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_classify_unknown_category_coerces_to_belirsiz(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    payload = _chat_payload(
-        json.dumps({"primary": "uydurma", "confidence": 0.7, "reasoning": ""})
-    )
+    payload = _chat_payload(json.dumps({"primary": "uydurma", "confidence": 0.7, "reasoning": ""}))
     _patch_client(monkeypatch, _response(200, payload))
     provider = OpenRouterProvider(api_key="sk-or-test")
     result = provider.classify("metin", ["kargo", "belirsiz"])
@@ -117,9 +106,7 @@ def test_classify_markdown_fenced_json_is_parsed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fenced = (
-        "```json\n"
-        + json.dumps({"primary": "kargo", "confidence": 0.8, "reasoning": ""})
-        + "\n```"
+        "```json\n" + json.dumps({"primary": "kargo", "confidence": 0.8, "reasoning": ""}) + "\n```"
     )
     _patch_client(monkeypatch, _response(200, _chat_payload(fenced)))
     provider = OpenRouterProvider(api_key="sk-or-test")
@@ -171,6 +158,7 @@ def test_read_body_non_json_raises_malformed() -> None:
 
 class _FakeAsyncClient:
     response: httpx.Response
+    last_payload: dict[str, Any]
 
     def __init__(self, *args: Any, **kwargs: Any) -> None: ...
 
@@ -180,16 +168,13 @@ class _FakeAsyncClient:
     async def __aexit__(self, *args: Any) -> None: ...
 
     async def post(self, *args: Any, **kwargs: Any) -> httpx.Response:
+        _FakeAsyncClient.last_payload = kwargs["json"]
         return self.response
 
 
-def _patch_async_client(
-    monkeypatch: pytest.MonkeyPatch, response: httpx.Response
-) -> None:
+def _patch_async_client(monkeypatch: pytest.MonkeyPatch, response: httpx.Response) -> None:
     _FakeAsyncClient.response = response
-    monkeypatch.setattr(
-        "imga_core.llm.openrouter.httpx.AsyncClient", _FakeAsyncClient
-    )
+    monkeypatch.setattr("imga_core.llm.openrouter.httpx.AsyncClient", _FakeAsyncClient)
 
 
 @pytest.mark.asyncio
@@ -211,13 +196,34 @@ async def test_generate_swot_returns_parsed_payload_and_usage(
     )
     assert data == {"strengths": ["hizli kargo"]}
     assert usage == {"input": 900, "output": 210, "total": 1110}
+    assert "reasoning" not in _FakeAsyncClient.last_payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning_enabled", [None, False, True])
+async def test_generate_root_cause_reasoning_payload(
+    monkeypatch: pytest.MonkeyPatch, reasoning_enabled: bool | None
+) -> None:
+    _patch_async_client(monkeypatch, _response(200, _chat_payload("{}")))
+    provider = OpenRouterProvider(api_key="sk-or-test")
+    await provider.generate_root_cause(
+        api_key="sk-or-test",
+        system_prompt="sys",
+        user_prompt="user",
+        response_schema={"type": "object"},
+        reasoning_enabled=reasoning_enabled,
+    )
+    if reasoning_enabled is None:
+        assert "reasoning" not in _FakeAsyncClient.last_payload
+    else:
+        assert _FakeAsyncClient.last_payload["reasoning"] == {"enabled": reasoning_enabled}
 
 
 @pytest.mark.asyncio
 async def test_generate_structured_length_finish_raises_token_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    payload = _chat_payload("{\"a\":", finish_reason="length")
+    payload = _chat_payload('{"a":', finish_reason="length")
     _patch_async_client(monkeypatch, _response(200, payload))
     provider = OpenRouterProvider(api_key="sk-or-test")
     with pytest.raises(LLMTokenLimitError):

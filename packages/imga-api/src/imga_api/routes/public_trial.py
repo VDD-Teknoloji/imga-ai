@@ -25,12 +25,13 @@ storage details.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
 import os
 from pathlib import Path
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import (
     APIRouter,
@@ -71,15 +72,8 @@ router = APIRouter(prefix="/public/trial", tags=["Public Trial"])
 # upstream; we re-check here so a misconfigured client (or someone
 # probing directly) doesn't drag the server through a 100 MB CSV.
 TRIAL_MAX_FILE_BYTES = 1 * 1024 * 1024
+_TRIAL_UPLOAD_NAMESPACE = UUID("95df4939-1fab-4329-bde7-ca109db85884")
 TrialSource = Literal["excel", "twitter", "google_play", "app_store"]
-
-
-def _cached_source(file_name: str | None) -> str:
-    # Older cached uploads have arbitrary filenames and belong to excel.
-    for source in ("twitter", "google_play", "app_store"):
-        if file_name == f"trial-{source}.csv":
-            return source
-    return "excel"
 
 
 class TrialAnalyzeResponse(BaseModel):
@@ -138,8 +132,8 @@ def _require_trial_api_key(
         "CSV/XLSX. Runs the production analysis pipeline against "
         "the (capped) row set and returns a teaser payload. "
         "Idempotency: a second call from the same X-Trial-User-Email "
-        "for the same X-Trial-Source within 24h returns the cached aggregate "
-        "without re-running the pipeline. A source change replaces the cache. "
+        "for the same X-Trial-Source and identical file bytes within 24h "
+        "returns the cached aggregate without re-running the pipeline. "
         "RLS-isolated to the singleton trial tenant; "
         "no rows reach the live reviews/tickets/strategic_reports "
         "tables."
@@ -215,6 +209,17 @@ async def analyze_trial(
             detail="desteklenmeyen dosya türü; sadece .csv ve .xlsx kabul edilir",
         )
 
+    upload = await file.read(TRIAL_MAX_FILE_BYTES + 1)
+    if len(upload) > TRIAL_MAX_FILE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"dosya boyutu {TRIAL_MAX_FILE_BYTES // 1024} KB sınırını aşıyor",
+        )
+    # Bind the cached aggregate to the exact upload without storing the file or a new column.
+    request_id = uuid5(
+        _TRIAL_UPLOAD_NAMESPACE, f"{email}|{x_trial_source}|{hashlib.sha256(upload).hexdigest()}"
+    )
+
     # Bind tenant context inline. The admin session bypasses RLS for
     # reads, but the policy on trial_analyses still checks
     # ``app.current_tenant_id`` on writes via FOR ALL ... WITH CHECK.
@@ -225,8 +230,7 @@ async def analyze_trial(
         {"t": str(TRIAL_TENANT_ID)},
     )
 
-    # Serialize requests per email so concurrent source changes cannot return
-    # another source's result or race the existing UNIQUE(email) constraint.
+    # Serialize replacements of the single cache row per email.
     await admin_session.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:email, 0))"),
         {"email": email},
@@ -238,13 +242,8 @@ async def analyze_trial(
     if deleted:
         _logger.info("trial gc deleted %d expired rows", deleted)
 
-    # Idempotency: same email and current source within TTL → return cached.
     cached = await get_cached_analysis(admin_session, email=email)
-    if (
-        cached is not None
-        and _cached_source(cached.file_name) == x_trial_source
-        and not x_trial_refresh
-    ):
+    if cached is not None and cached.request_id == request_id and not x_trial_refresh:
         _logger.info(
             "trial idempotent hit email=%s request_id=%s",
             email,
@@ -252,33 +251,17 @@ async def analyze_trial(
         )
         return TrialAnalyzeResponse(**serialize_for_response(cached), source=x_trial_source)
 
-    # Keep the current schema/24h retention: only the latest source is cached
-    # here. The marketing DB retains one successful result per source.
     if cached is not None:
         await admin_session.delete(cached)
         await admin_session.flush()
 
-    # Stream + size-cap. Read into a temp file so the existing
-    # parsers (which take Path) can consume it.
     settings = request.app.state.settings
     upload_base = settings.batch.upload_dir / "public-trial"
     upload_base.mkdir(parents=True, exist_ok=True)
 
     async with temp_upload_dir(upload_base) as tmp:
         file_path = tmp / safe_name
-        written = 0
-        with file_path.open("wb") as out:
-            while True:
-                chunk = await file.read(1024 * 64)
-                if not chunk:
-                    break
-                written += len(chunk)
-                if written > TRIAL_MAX_FILE_BYTES:
-                    raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        detail=(f"dosya boyutu {TRIAL_MAX_FILE_BYTES // 1024} KB sınırını aşıyor"),
-                    )
-                out.write(chunk)
+        file_path.write_bytes(upload)
 
         try:
             row = await run_trial_analysis(
@@ -288,6 +271,7 @@ async def analyze_trial(
                 file_name=f"trial-{x_trial_source}.csv",
                 email=email,
                 trial_user_id=trial_user_id,
+                request_id=request_id,
             )
         except TrialRowCapError as exc:
             raise HTTPException(

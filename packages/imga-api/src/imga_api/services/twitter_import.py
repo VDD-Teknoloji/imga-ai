@@ -56,6 +56,11 @@ MIN_TEXT_LENGTH = 5
 MIN_TERM_LENGTH = 2
 
 _URL_RE = re.compile(r"https?://\S+")
+_STRICT_URL_RE = re.compile(
+    r"(?:https?://|www\.)\S+|(?<!\w)(?:[\w-]+\.)+[a-z]{2,}(?![\w-])(?::\d+)?(?:[/?#]\S*)?",
+    re.IGNORECASE,
+)
+_MENTION_RE = re.compile(r"@\w+")
 _LEADING_MENTIONS_RE = re.compile(r"^(?:@\w+\s+)+")
 _WS_RE = re.compile(r"\s+")
 # item["url"]'den id çıkarımı — KVKK: yalnız sayısal id alınır, hesap
@@ -420,18 +425,39 @@ def is_collab_hashtag(raw_text: str) -> bool:
     return False
 
 
+def _matches_token_start(folded: str, term: str) -> bool:
+    return re.search(r"(?:^|[\W_])" + re.escape(normalize_header(term)), folded) is not None
+
+
 def tweet_matches_terms(
     raw_text: str,
     terms: SearchTerms,
     official_handle: str | None,
     *,
     in_reply_to: str | None = None,
+    strict_match: bool = False,
 ) -> bool:
     """Alaka kuralı: pozitif terimlerden biri HAM metinde (mention'lar
     atılmadan önce) geçiyor ya da gönderi resmi hesaba yazılmış
     (``@hesap`` metinde ya da yanıt hedefi). Karşılaştırma büyük/küçük
     harf, Türkçe İ/ı ve aksan duyarsız düz alt-dizi eşleşmesidir —
-    "Karaca'nın" da "#karacahome" da eşleşir."""
+    "Karaca'nın" da "#karacahome" da eşleşir. Demo modunda ise URL ve
+    hesap adları terim sayılmaz; pozitif ve negatif terimler yalnız
+    sözcük başında eşleşir."""
+    if strict_match:
+        without_urls = _STRICT_URL_RE.sub(" ", raw_text)
+        own_text = normalize_header(_MENTION_RE.sub(" ", without_urls))
+        if any(_matches_token_start(own_text, term) for term in terms.negative):
+            return False
+        if any(_matches_token_start(own_text, term) for term in terms.positive):
+            return True
+        handle = (official_handle or "").lstrip("@").strip().lower()
+        if not handle:
+            return False
+        if in_reply_to and normalize_header(in_reply_to.lstrip("@")) == normalize_header(handle):
+            return True
+        return re.search(rf"(?<!\w)@{re.escape(handle)}(?!\w)", without_urls.lower()) is not None
+
     folded = normalize_header(raw_text)
     for term in terms.positive:
         if normalize_header(term) in folded:
@@ -453,6 +479,7 @@ async def fetch_tweets(
     exclude_handle: str | None = None,
     on_page: Callable[[TwitterFetchProgress], Awaitable[None]] | None = None,
     max_pages: int = MAX_PAGES,
+    strict_match: bool = False,
 ) -> TwitterFetchResult:
     """En yeni tweetlerden ``count`` temiz metin + tarih + bağlantı topla.
 
@@ -515,6 +542,7 @@ async def fetch_tweets(
                     terms,
                     exclude_handle,
                     in_reply_to=str(reply_to) if reply_to else None,
+                    strict_match=strict_match,
                 ):
                     filtered_out += 1
                     continue

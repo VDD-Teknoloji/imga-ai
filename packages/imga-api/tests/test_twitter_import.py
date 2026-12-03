@@ -20,6 +20,7 @@ from __future__ import annotations
 import csv
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,9 +30,6 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from imga_db.models import User, UserTenantRole
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from imga_api.cache.redis_client import set_redis_client
 from imga_api.main import app
 from imga_api.routes import tenant_twitter
@@ -56,6 +54,9 @@ from imga_api.services.twitter_import import (
     tweet_url_from_item,
 )
 from imga_api.workers import batch_analyzer, twitter_fetch
+from imga_db.models import User, UserTenantRole
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from tests.batch_helpers import fetch_job, login_token
 
 # --- Redis ilerleme HASH'i — event-loop'a bağlı olmayan stub ----------
@@ -213,6 +214,58 @@ def test_tweet_matches_when_addressed_to_official_handle() -> None:
 def test_tweet_matches_is_accent_insensitive() -> None:
     terms = SearchTerms(positive=("çaydanlık",), negative=())
     assert tweet_matches_terms("caydanlik sızdırıyor", terms, None)
+
+
+@pytest.mark.parametrize(
+    ("post", "reply_to", "matches"),
+    [
+        ("destroy yazıyor", None, False),
+        ("2Troy ve öTroy", None, False),
+        ("#KIZILAYA bugün gittim", None, True),
+        ("kart_Troy artık çalışıyor", None, True),
+        ("Bebeto'nun tadı değişmiş", None, True),
+        ("@baska_troy ve @TroyDestekEkibi cevap yazdı", None, False),
+        ("Bu bağlantıyı açın https://ornek.com/@troydestek/troy", None, False),
+        ("Bu adresi gördüm www.ornek.com/troy", None, False),
+        ("Bu adresi gördüm t.co/troy", None, False),
+        ("Bu adresi gördüm x.com/@troydestek", None, False),
+        ("Bu adresi gördüm example.org/troy", None, False),
+        ("Bu adresi gördüm troy.example.org", None, False),
+        ("Bu adresi gördüm example.org?brand=troy", None, False),
+        ("Bu adresi gördüm example.org#troy", None, False),
+        ("posta@troydestek.com adresine yazdım", None, False),
+        ("Yardım eder misiniz @TROYDESTEK?", None, True),
+        ("Yardım eder misiniz?", "@TroyDestek", True),
+        ("Yardım eder misiniz?", "troydestek2", False),
+        ("@TroyDestek konser biletleri hazır mı?", None, False),
+        ("Troy bu konser biletlerini nereden alıyor?", None, False),
+        ("Troy bu önkonser biletini kabul ediyor", None, True),
+        ("Troy @konser biletimi geri alın", None, True),
+    ],
+)
+def test_strict_match_uses_own_text_or_exact_official_account(
+    post: str, reply_to: str | None, matches: bool
+) -> None:
+    terms = parse_search_terms("troy, kızılay, bebeto, -konser bilet")
+    assert (
+        tweet_matches_terms(post, terms, "@troydestek", in_reply_to=reply_to, strict_match=True)
+        is matches
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("strict", "filtered_out"), [(True, 3), (False, 0)])
+async def test_fetch_tweets_counts_strict_matches_only_when_requested(
+    monkeypatch: pytest.MonkeyPatch, strict: bool, filtered_out: int
+) -> None:
+    texts = ["destroy yazıyor", "selam @x_troy", "troy konseri", "Troy kart çalışıyor"]
+    page = {"tweets": [{"text": text} for text in texts]}
+    transport = httpx.MockTransport(lambda _request: httpx.Response(200, json=page))
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
+
+    result = await fetch_tweets(api_key="k", term="troy, -konser", count=10, strict_match=strict)
+    assert result.filtered_out == filtered_out
+    assert [tweet.text for tweet in result.tweets] == (texts[-1:] if strict else texts)
 
 
 def test_tweet_url_from_item_strips_handle_via_id() -> None:

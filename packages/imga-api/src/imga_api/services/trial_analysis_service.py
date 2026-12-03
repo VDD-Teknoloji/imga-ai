@@ -41,13 +41,14 @@ import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 from imga_core import AnalysisPipeline
 from imga_core.models import AnalysisResult
+from imga_core.text_utils import normalize_turkish
 from imga_db.models import Category, TrialAnalysis
-from sqlalchemy import delete, select
+from sqlalchemy import CursorResult, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.workers.file_parser import (
@@ -56,7 +57,6 @@ from imga_api.workers.file_parser import (
     iter_rows,
     peek_header,
 )
-from imga_core.text_utils import normalize_turkish
 
 _logger = logging.getLogger(__name__)
 
@@ -66,8 +66,7 @@ _logger = logging.getLogger(__name__)
 # slug-lookup round-trip per request.
 TRIAL_TENANT_ID = UUID("00000000-0000-0000-0000-000000000777")
 
-# 24h idempotency window — duplicate calls for the same email get the
-# cached payload back. Matches the GC TTL on the table.
+# The replay window matches the GC TTL on the table.
 TRIAL_IDEMPOTENCY_TTL = timedelta(hours=24)
 
 # Max rows the service will analyse. The route enforces the same cap
@@ -100,13 +99,8 @@ class TrialRowCapError(TrialAnalysisError):
     """The file had more than TRIAL_ROW_CAP data rows."""
 
 
-async def get_cached_analysis(
-    session: AsyncSession, *, email: str
-) -> TrialAnalysis | None:
-    """Idempotency lookup. Returns the existing row if its TTL hasn't
-    expired; the route serves the cached aggregate without re-running
-    the pipeline. None means no row or an expired one — the caller
-    is free to proceed with a fresh analysis.
+async def get_cached_analysis(session: AsyncSession, *, email: str) -> TrialAnalysis | None:
+    """Find an unexpired row for the route to check against the upload.
 
     Caller must have ``app.current_tenant_id`` set to TRIAL_TENANT_ID
     on this session (RLS gates).
@@ -127,8 +121,10 @@ async def gc_expired(session: AsyncSession) -> int:
     analysis so the table self-cleans without a worker. Returns the
     number of rows deleted (mostly for the structured log line)."""
     now = datetime.now(UTC)
-    result = await session.execute(
-        delete(TrialAnalysis).where(TrialAnalysis.expires_at <= now)
+    # DML returns a CursorResult at runtime; newer SQLAlchemy stubs type execute() as Result.
+    result = cast(
+        "CursorResult[Any]",
+        await session.execute(delete(TrialAnalysis).where(TrialAnalysis.expires_at <= now)),
     )
     return result.rowcount or 0
 
@@ -141,6 +137,7 @@ async def run_trial_analysis(
     file_name: str,
     email: str,
     trial_user_id: UUID | None,
+    request_id: UUID | None = None,
 ) -> TrialAnalysis:
     """End-to-end analysis path.
 
@@ -195,12 +192,12 @@ async def run_trial_analysis(
 
     # Step 5: persist. The route already cleared any expired row +
     # checked for an idempotent hit, so a straight INSERT here is
-    # safe. ``request_id`` defaults to a fresh uuid.
+    # safe.
     now = datetime.now(UTC)
     row = TrialAnalysis(
         tenant_id=TRIAL_TENANT_ID,
         email=email.lower().strip(),
-        request_id=uuid4(),
+        request_id=request_id if request_id is not None else uuid4(),
         file_name=file_name,
         total_rows=len(texts),
         sentiment_distribution=payload["sentiment_distribution"],
@@ -223,17 +220,17 @@ async def run_trial_analysis(
     # table is empty / unavailable the codes pass through as labels.
     label_map = await _load_global_category_labels(session)
     if label_map:
-        for cat in row.top_categories:
-            code = cat.get("code")
-            if code and code in label_map:
-                cat["label"] = label_map[code]
-        # Re-assign so SQLAlchemy detects the JSONB mutation.
-        row.top_categories = list(row.top_categories)
+        # Fresh dictionaries let SQLAlchemy detect the changed JSONB value.
+        row.top_categories = [
+            {**cat, "label": label_map.get(cat["code"], cat["label"])} for cat in row.top_categories
+        ]
         await session.flush()
 
     _logger.info(
         "trial analysis completed email=%s rows=%d processing_ms=%d",
-        row.email, row.total_rows, row.processing_time_ms,
+        row.email,
+        row.total_rows,
+        row.processing_time_ms,
     )
     return row
 
@@ -301,6 +298,7 @@ def _detect_text_column(file_path: Path) -> str | None:
     # the text column is almost always the longest.
     try:
         from imga_api.services.smart_parser.sampler import sample_columns
+
         _, samples, _ = sample_columns(file_path)
     except (FileParseError, UnsupportedFormatError):
         return None
@@ -352,9 +350,7 @@ def _build_response_payload(
     for the exact frontend expectations.
     """
     # Sentiment distribution — counter over the 3-way label set.
-    sentiment_counts: Counter[str] = Counter(
-        r.sentiment_label for r in results
-    )
+    sentiment_counts: Counter[str] = Counter(r.sentiment_label for r in results)
     sentiment_distribution: dict[str, int] = {
         "POZITIF": sentiment_counts.get("POZITIF", 0),
         "NEGATIF": sentiment_counts.get("NEGATIF", 0),
@@ -379,10 +375,6 @@ def _build_response_payload(
         for code, count in cat_counts.most_common(TOP_CATEGORIES_COUNT)
     ]
 
-    # Sample reviews — try to surface a mix of sentiments so the
-    # demo viewer doesn't only show 5 NEGATIF rows. We walk the
-    # results in order and round-robin pick from each bucket up to
-    # SAMPLE_REVIEW_COUNT total.
     sample_reviews = _pick_mixed_samples(results, SAMPLE_REVIEW_COUNT)
 
     # NPS estimate — heuristic on the sentiment counts since the
@@ -393,12 +385,7 @@ def _build_response_payload(
     total = sum(sentiment_distribution.values())
     if total > 0:
         nps_est = round(
-            (
-                sentiment_distribution["POZITIF"]
-                - sentiment_distribution["NEGATIF"]
-            )
-            / total
-            * 100
+            (sentiment_distribution["POZITIF"] - sentiment_distribution["NEGATIF"]) / total * 100
         )
         nps_estimate: int | None = max(-100, min(100, nps_est))
     else:
@@ -412,9 +399,7 @@ def _build_response_payload(
     }
 
 
-def _pick_mixed_samples(
-    results: list[AnalysisResult], target: int
-) -> list[dict[str, Any]]:
+def _pick_mixed_samples(results: list[AnalysisResult], target: int) -> list[dict[str, Any]]:
     """Round-robin sampling across the 3 sentiment buckets. Falls
     back to whatever's available when one bucket is empty."""
     buckets: dict[str, list[AnalysisResult]] = {
@@ -425,18 +410,24 @@ def _pick_mixed_samples(
     for r in results:
         buckets[r.sentiment_label].append(r)
 
+    def preference(r: AnalysisResult) -> tuple[bool, bool]:
+        known_category = r.categorization is not None and r.categorization.primary not in (
+            "",
+            "belirsiz",
+        )
+        return known_category, 40 <= len(r.text) <= 300
+
+    for bucket in buckets.values():
+        bucket.sort(key=preference, reverse=True)
+
     picked: list[dict[str, Any]] = []
     bucket_order = ["NEGATIF", "POZITIF", "NÖTR"]
     idx = 0
-    while len(picked) < target:
+    while len(picked) < target and any(buckets.values()):
         b = bucket_order[idx % len(bucket_order)]
         if buckets[b]:
             r = buckets[b].pop(0)
-            cat_code = (
-                r.categorization.primary
-                if r.categorization is not None
-                else None
-            )
+            cat_code = r.categorization.primary if r.categorization is not None else None
             picked.append(
                 {
                     "text": r.text[:300],  # cap excerpt length
@@ -445,11 +436,6 @@ def _pick_mixed_samples(
                 }
             )
         idx += 1
-        # Stop if we've gone around every bucket and they're all empty.
-        if idx >= len(bucket_order) * (target + 3) and not any(
-            buckets[b] for b in bucket_order
-        ):
-            break
     return picked
 
 
@@ -475,7 +461,7 @@ async def _load_global_category_labels(
         # response. Codes are usable labels (just less polished).
         _logger.exception("failed to load category labels for trial response")
         return {}
-    return {code: label for code, label in rows}
+    return {code: label for code, label in rows}  # noqa: C416 - SQLAlchemy returns Row objects.
 
 
 def serialize_for_response(row: TrialAnalysis) -> dict[str, Any]:
