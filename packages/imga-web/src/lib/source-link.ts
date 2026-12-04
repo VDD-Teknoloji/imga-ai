@@ -9,6 +9,9 @@ export function sourceLinkLabelKey(url: string): string {
     if (host === "x.com" || host === "twitter.com") {
       return "reviews.review.openTweet";
     }
+    if (host === "trendyol.com" || host.endsWith(".trendyol.com")) {
+      return "reviews.review.openTrendyol";
+    }
   } catch {
     // Geçersiz URL — genel etiket.
   }

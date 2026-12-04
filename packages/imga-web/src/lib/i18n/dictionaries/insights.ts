@@ -217,6 +217,7 @@ export const insights: Bundle = {
     "reviews.review.hasTicket": "Ticket var",
     "reviews.review.corrected": "düzeltildi",
     "reviews.review.openTweet": "Tweeti aç",
+    "reviews.review.openTrendyol": "Trendyol'da aç",
     "reviews.review.openSource": "Kaynağı aç",
 
     // --- /reviews: gün / ay etiketleri (heatmap drilldown pill'leri) ---
@@ -735,6 +736,7 @@ export const insights: Bundle = {
     "reviews.review.hasTicket": "Has Ticket",
     "reviews.review.corrected": "corrected",
     "reviews.review.openTweet": "Open tweet",
+    "reviews.review.openTrendyol": "Open on Trendyol",
     "reviews.review.openSource": "Open source",
 
     // --- /reviews: day / month labels (heatmap drilldown pills) ---

@@ -85,10 +85,15 @@ function BatchHistoryPageInner() {
   function handleRetry(jobId: string) {
     retry.mutate(jobId, {
       onSuccess: () => toast.success(t("analyze.history.retryQueued")),
-      onError: (err) =>
-        toast.error(
-          err instanceof ApiError ? err.detail : t("analyze.history.retryFailed"),
-        ),
+      onError: (err) => {
+        const body = err instanceof ApiError ? err.body : null;
+        const code = typeof body === "object" && body !== null && "code" in body ? body.code : null;
+        if (code === "connector_batch_not_retryable") {
+          toast.error(t("analyze.history.retryConnector"));
+          return;
+        }
+        toast.error(err instanceof ApiError ? err.detail : t("analyze.history.retryFailed"));
+      },
     });
   }
 
