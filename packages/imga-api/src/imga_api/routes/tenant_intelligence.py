@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -16,13 +16,11 @@ from imga_db.models import (
     CustomerObservation,
     IntelligenceRevision,
     Review,
-    ReviewFact,
     Tenant,
     UserTenantRole,
 )
 from pydantic import ValidationError
-from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.auth_deps import CurrentUser, bind_tenant, require_role
@@ -31,6 +29,13 @@ from imga_api.services.audit_service import AuditService
 from imga_api.services.category_codes import valid_primary_codes
 from imga_api.services.churn_scoring import score_customer
 from imga_api.services.company_intelligence import diagnose_company, published_context
+from imga_api.services.customer_profiles import (
+    MAX_CUSTOMERS,
+    ProfileCapacityError,
+    StaleProfileError,
+    import_profiles,
+    review_signals,
+)
 from imga_api.services.intelligence_schemas import (
     CompanyContext,
     CustomerProfile,
@@ -49,7 +54,6 @@ _Reader = Depends(
 _Writer = Depends(require_role(UserTenantRole.TENANT_ADMIN, UserTenantRole.ANALYST))
 _Admin = Depends(require_role(UserTenantRole.TENANT_ADMIN))
 Session = Annotated[AsyncSession, Depends(get_app_session)]
-MAX_CUSTOMERS = 5000
 
 
 def _tenant(current: CurrentUser) -> UUID:
@@ -224,84 +228,6 @@ async def company_diagnostics(
         return result
 
 
-def _linked_review_conditions(tenant_id: UUID, now: datetime) -> list[Any]:
-    return [
-        Review.tenant_id == tenant_id,
-        Review.deleted_at.is_(None),
-        Review.quality_flag.is_(None),
-        Review.customer_external_id.is_not(None),
-        or_(
-            Review.analysis_profile.is_(None),
-            Review.analysis_profile != "mena",
-            (Review.primary_confidence >= 0.6)
-            & Review.analysis_language.in_(["ar", "ur", "tr", "en"]),
-        ),
-        Review.review_date < now,
-    ]
-
-
-async def _review_signals(session: AsyncSession, tenant_id: UUID) -> dict[str, ReviewSignals]:
-    now = datetime.now(UTC)
-    base = _linked_review_conditions(tenant_id, now)
-    window = Review.review_date >= now - timedelta(days=30)
-    rows = (
-        await session.execute(
-            select(
-                Review.customer_external_id,
-                func.count(),
-                func.count().filter(Review.sentiment_label == "NEGATIF"),
-                func.count().filter(ReviewFact.sla_resolution_status == "violated"),
-                func.count().filter(Review.nps_score <= 6),
-                func.count().filter(Review.journey_stage == "ayrilma"),
-            )
-            .select_from(Review)
-            .outerjoin(
-                ReviewFact,
-                (ReviewFact.review_id == Review.id) & (ReviewFact.tenant_id == Review.tenant_id),
-            )
-            .where(*base, window)
-            .group_by(Review.customer_external_id)
-        )
-    ).all()
-    # 2026-10-14 — son 30 günün aşama dağılımı (huni) müşteri başına.
-    stage_rows = (
-        await session.execute(
-            select(Review.customer_external_id, Review.journey_stage, func.count())
-            .where(*base, window, Review.journey_stage.is_not(None))
-            .group_by(Review.customer_external_id, Review.journey_stage)
-        )
-    ).all()
-    stages: dict[str, dict[str, int]] = {}
-    for key, stage, count in stage_rows:
-        stages.setdefault(str(key), {})[str(stage)] = int(count)
-    # Son bilinen aşama pencere dışına da bakar: 30 gün sessiz kalan
-    # müşterinin en son hangi noktada görüldüğü hâlâ anlamlı.
-    latest_rows = (
-        await session.execute(
-            select(Review.customer_external_id, Review.journey_stage)
-            .distinct(Review.customer_external_id)
-            .where(*base, Review.journey_stage.is_not(None))
-            .order_by(Review.customer_external_id, Review.review_date.desc())
-        )
-    ).all()
-    latest = {str(key): str(stage) for key, stage in latest_rows}
-    signals = {
-        str(key): ReviewSignals(
-            total=total,
-            negative=negative,
-            sla_violations=sla,
-            low_nps=nps,
-            churn_intent=intent,
-            latest_stage=latest.get(str(key)),
-            stages=stages.get(str(key), {}),
-        )
-        for key, total, negative, sla, nps, intent in rows
-    }
-    for key, stage in latest.items():
-        signals.setdefault(key, ReviewSignals(latest_stage=stage))
-    return signals
-
-
 async def _scored_customers(session: AsyncSession, current: CurrentUser) -> list[dict[str, Any]]:
     """Her müşteri hesabını güncel yorum sinyalleriyle puanlar; liste,
     kritik-100 ve harita uçları aynı yüklemeyi paylaşır (5000 satır bir
@@ -322,7 +248,7 @@ async def _scored_customers(session: AsyncSession, current: CurrentUser) -> list
             422,
             "Bu çalışma alanı en çok 5000 müşteri destekler; bölümlenmiş değerlendirme gerekli.",
         )
-    signals = await _review_signals(session, _tenant(current))
+    signals = await review_signals(session, _tenant(current))
     now = datetime.now(UTC).date()
     items: list[dict[str, Any]] = []
     for row in rows:
@@ -542,7 +468,7 @@ async def save_customer(
             current,
             body.profile,
             body.expected_revision,
-            await _review_signals(session, _tenant(current)),
+            await review_signals(session, _tenant(current)),
         )
 
 
@@ -671,67 +597,10 @@ async def import_customers(
         raise HTTPException(422, str(exc)) from exc
     async with session.begin():
         await _lock_tenant(session, current)
-        existing = {
-            row.external_id: row
-            for row in (
-                await session.execute(
-                    select(CustomerAccount).where(CustomerAccount.tenant_id == _tenant(current))
-                )
-            )
-            .scalars()
-            .all()
-        }
-        if len(existing.keys() | {profile.external_id for profile in profiles}) > MAX_CUSTOMERS:
-            raise HTTPException(422, "Kurum başına 5000 müşteri sınırı aşılır.")
-        signals = await _review_signals(session, _tenant(current))
-        accounts: list[dict[str, Any]] = []
-        observations: list[dict[str, Any]] = []
-        now = datetime.now(UTC)
-        for profile in profiles:
-            previous = existing.get(profile.external_id)
-            if (
-                previous
-                and profile.observed_on
-                < CustomerProfile.model_validate(previous.profile).observed_on
-            ):
-                raise HTTPException(
-                    409, f"Eski gözlem güncel verinin üstüne yazılamaz: {profile.external_id}"
-                )
-            revision = previous.revision + 1 if previous else 1
-            data = {
-                "tenant_id": _tenant(current),
-                "external_id": profile.external_id,
-                "revision": revision,
-                "profile": profile.model_dump(mode="json"),
-            }
-            accounts.append({**data, "updated_at": now})
-            risk = score_customer(
-                profile, signals.get(profile.external_id, ReviewSignals()), as_of=now.date()
-            )
-            observations.append(
-                {**data, "risk": risk.model_dump(mode="json"), "actor_id": current.user_id}
-            )
-        # Keep DB round trips bounded; the tenant lock protects the read/version/upsert sequence.
-        for offset in range(0, len(accounts), 500):
-            stmt = pg_insert(CustomerAccount).values(accounts[offset : offset + 500])
-            await session.execute(
-                stmt.on_conflict_do_update(
-                    index_elements=["tenant_id", "external_id"],
-                    set_={
-                        "profile": stmt.excluded.profile,
-                        "revision": stmt.excluded.revision,
-                        "updated_at": stmt.excluded.updated_at,
-                    },
-                )
-            )
-            await session.execute(
-                pg_insert(CustomerObservation).values(observations[offset : offset + 500])
-            )
-        await AuditService(session).log(
-            action="intelligence.customers.imported",
-            resource_type="customer_account",
-            tenant_id=_tenant(current),
-            actor_user_id=current.user_id,
-            details={"count": len(profiles)},
-        )
-        return {"imported": len(profiles)}
+        try:
+            imported = await import_profiles(session, _tenant(current), current.user_id, profiles)
+        except ProfileCapacityError as exc:
+            raise HTTPException(422, "Kurum başına 5000 müşteri sınırı aşılır.") from exc
+        except StaleProfileError as exc:
+            raise HTTPException(409, f"Eski gözlem güncel verinin üstüne yazılamaz: {exc}") from exc
+        return {"imported": imported}

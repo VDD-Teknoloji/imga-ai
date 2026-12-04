@@ -8,13 +8,13 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 import pytest_asyncio
 from arq.connections import ArqRedis
-from arq.constants import result_key_prefix
+from arq.constants import in_progress_key_prefix, job_key_prefix, result_key_prefix
 from arq.jobs import Job, JobStatus
 from cachetools import TTLCache
 from fakeredis.aioredis import FakeRedis
@@ -28,18 +28,23 @@ from imga_db.models import (
     DataSourceRecord,
     DataSyncRun,
     Review,
+    Tenant,
     User,
 )
 from sqlalchemy import func, select
 
+# isort: split
 from imga_api.services import trendyol_connector
+from imga_api.services.audit_service import AuditService
 from imga_api.services.batch_service import BatchAnalyzeService
-from imga_api.services.connection_sync import create_manual_run
+from imga_api.services.connection_sync import create_manual_run, new_internal_run
+from imga_api.services.connector_adapter import ConnectorResult
 from imga_api.services.source_record import SourceRecord
+from imga_api.services.tenant_service import TenantService
 from imga_api.services.trendyol_connector import TrendyolError, TrendyolResult
 from imga_api.settings import Settings
 from imga_api.workers import connection_sync as worker
-from imga_api.workers.batch_analyzer import WorkerContext, build_worker_context
+from imga_api.workers.batch_analyzer import WorkerContext, build_worker_context, process_batch_job
 
 
 @pytest_asyncio.fixture
@@ -172,6 +177,7 @@ async def test_retry_delivery_keeps_batch_and_does_not_refetch(
         connection.secret_encrypted = None
         connection.status = "paused"
     pool.enqueue_job.reset_mock(side_effect=True)
+    monkeypatch.setattr(worker, "_batch_delivery_state", AsyncMock(return_value="missing"))
     await worker.connector_sync_tick({"worker_context": context})
     pool.enqueue_job.assert_awaited_once_with(
         "process_connection_sync_task", str(tenant), str(run_id), _queue_name="imga-batch"
@@ -181,7 +187,7 @@ async def test_retry_delivery_keeps_batch_and_does_not_refetch(
         "process_batch_task",
         str(batch_id),
         str(tenant),
-        _job_id=f"batch:{batch_id}:2",
+        _job_id=f"batch:{batch_id}:1",
         _queue_name="imga-batch",
     )
     fetch.assert_awaited_once()
@@ -190,6 +196,234 @@ async def test_retry_delivery_keeps_batch_and_does_not_refetch(
         run = await db.get(DataSyncRun, run_id)
         assert run and run.status == "done" and run.batch_job_id == batch_id
         assert await db.scalar(select(func.count()).select_from(AnalyzeBatchJob)) == 1
+
+
+async def test_lost_queued_connector_batch_reuses_batch_and_excludes_manual_upload(
+    context: WorkerContext, linked: tuple[UUID, UUID, UUID], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, connection_id, user = linked
+    fetch = AsyncMock(return_value=_result())
+    monkeypatch.setattr(worker, "fetch_trendyol", fetch)
+    ctx = {"worker_context": context}
+    queue = "imga-batch"
+    async with FakeRedis() as fake, ArqRedis(connection_pool=fake.connection_pool) as pool:
+        context.arq_pool = pool
+        run_id = await _manual(context, tenant, user)
+        await worker.process_connection_run(tenant, run_id, context)
+        now = datetime.now(UTC)
+        async with worker._session(context, tenant) as db:
+            run = await db.get(DataSyncRun, run_id)
+            assert run and run.status == "done" and run.batch_job_id
+            batch_id = run.batch_job_id
+            batch = await db.get(AnalyzeBatchJob, batch_id)
+            original = f"batch:{batch_id}:1"
+            assert (
+                batch and batch.worker_job_id == original and batch.status == BatchJobStatus.QUEUED
+            )
+            batch.created_at = batch.queued_at = now - timedelta(minutes=14)
+            manual = await BatchAnalyzeService(db, AuditService(db)).create_job(
+                tenant_id=tenant,
+                triggered_by_user_id=user,
+                file_name="manual.csv",
+                file_path="manual.csv",
+                file_size_bytes=10,
+                text_column="yorum",
+                source_column=None,
+                auto_create_tickets=False,
+                total_rows=1,
+            )
+            manual.created_at = now - timedelta(hours=1)
+            manual_id = manual.id
+        await pool.delete(job_key_prefix + original)
+        await worker.connector_sync_tick(ctx)
+        assert not await pool.exists(job_key_prefix + original)
+        async with worker._session(context, tenant) as db:
+            batch = await db.get(AnalyzeBatchJob, batch_id)
+            assert batch
+            # Old connector deliveries recorded their ARQ identity only in run stats.
+            batch.worker_job_id = batch.queued_at = None
+            batch.created_at = now - timedelta(minutes=16)
+        await asyncio.gather(worker.connector_sync_tick(ctx), worker.connector_sync_tick(ctx))
+        assert await Job(original, pool, _queue_name=queue).status() == JobStatus.queued
+        assert await pool.exists(job_key_prefix + original)
+        assert await pool.zrange(queue, 0, -1) == [original.encode()]
+        async with worker._session(context, tenant) as db:
+            batch = await db.get(AnalyzeBatchJob, batch_id)
+            assert batch and batch.worker_job_id == original
+            batch.queued_at = now - timedelta(minutes=16)
+        await worker.connector_sync_tick(ctx)
+        assert await pool.zrange(queue, 0, -1) == [original.encode()]
+        await pool.set(in_progress_key_prefix + original, b"1")
+        await pool.delete(job_key_prefix + original)
+        await pool.zrem(queue, original)
+        await worker.connector_sync_tick(ctx)
+        assert not await pool.exists(job_key_prefix + original)
+        assert not await pool.zcard(queue)
+        await pool.delete(in_progress_key_prefix + original)
+        await pool.set(result_key_prefix + original, b"completed")
+        await asyncio.gather(worker.connector_sync_tick(ctx), worker.connector_sync_tick(ctx))
+        retry = f"batch:{batch_id}:2"
+        assert await pool.zrange(queue, 0, -1) == [retry.encode()]
+        async with worker._session(context, tenant) as db:
+            batch = await db.get(AnalyzeBatchJob, batch_id)
+            assert batch and batch.worker_job_id == retry
+            batch.queued_at = now - timedelta(minutes=16)
+        await pool.delete(result_key_prefix + original)
+        await worker.connector_sync_tick(ctx)
+        assert await pool.zrange(queue, 0, -1) == [retry.encode()]
+        await pool.set(in_progress_key_prefix + retry, b"1")
+        await pool.delete(job_key_prefix + retry)
+        await pool.zrem(queue, retry)
+        await worker.connector_sync_tick(ctx)
+        assert not await pool.zcard(queue) and not await pool.exists(job_key_prefix + original)
+    context.arq_pool = None
+    await process_batch_job(batch_id, context)
+    await process_batch_job(batch_id, context)
+    async with worker._session(context, tenant) as db:
+        assert (
+            await db.scalars(
+                select(Review.external_id).where(Review.connection_id == connection_id)
+            )
+        ).all() == ["q:123"]
+        manual_job = await db.get(AnalyzeBatchJob, manual_id)
+        assert manual_job and manual_job.status == BatchJobStatus.QUEUED
+        assert manual_job.worker_job_id is None and manual_job.queued_at is None
+    fetch.assert_awaited_once()
+
+
+async def test_legacy_recovery_checks_the_recorded_original_and_retry_ids() -> None:
+    batch = AnalyzeBatchJob(id=uuid4(), tenant_id=uuid4())
+    original = f"batch:{batch.id}:3"
+    legacy_retry = f"batch:{batch.id}:retry:20240101000000"
+    batch.worker_job_id = legacy_retry
+    queue = "imga-batch"
+    async with FakeRedis() as fake, ArqRedis(connection_pool=fake.connection_pool) as pool:
+        await pool.enqueue_job(
+            "process_batch_task",
+            str(batch.id),
+            str(batch.tenant_id),
+            _job_id=legacy_retry,
+            _queue_name=queue,
+            _defer_by=60,
+        )
+        assert await worker._confirm_batch_delivery(pool, batch, 3)
+        assert await pool.zrange(queue, 0, -1) == [legacy_retry.encode()]
+        await pool.delete(job_key_prefix + legacy_retry)
+        await pool.zrem(queue, legacy_retry)
+        await pool.set(in_progress_key_prefix + original, b"1")
+        assert await worker._confirm_batch_delivery(pool, batch, 3)
+        assert not await pool.zcard(queue)
+        await pool.delete(in_progress_key_prefix + original)
+        await pool.set(job_key_prefix + original, b"detached")
+        await pool.set(result_key_prefix + original, b"completed")
+        assert not await worker._confirm_batch_delivery(pool, batch, 3)
+        assert not await pool.zcard(queue)
+        await pool.delete(job_key_prefix + original, result_key_prefix + original)
+        assert await worker._confirm_batch_delivery(pool, batch, 3)
+        assert batch.worker_job_id == original
+        assert await pool.zrange(queue, 0, -1) == [original.encode()]
+
+
+async def test_soft_delete_stops_fetch_before_staging(
+    context: WorkerContext,
+    semi_auto_tenant: tuple[User, UUID, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user, tenant, _ = semi_auto_tenant
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def wait_for_deletion(*args: object, **kwargs: object) -> ConnectorResult:
+        entered.set()
+        await resume.wait()
+        return ConnectorResult(
+            records=[SourceRecord("review", "rv:1", "Yorum", None, "Mağaza Yorumu")]
+        )
+
+    monkeypatch.setattr(worker, "fetch_internal", wait_for_deletion)
+    async with worker._session(context, tenant) as db:
+        link = DataConnection(
+            tenant_id=tenant,
+            kind="asakai",
+            external_account_id="927951",
+            display_name="Örnek",
+            config={"streams": ["review"]},
+            sync_interval_minutes=60,
+        )
+        db.add(link)
+        await db.flush()
+        run = await new_internal_run(db, link, "manual", user.id)
+    async with asyncio.TaskGroup() as group:
+        group.create_task(worker.process_connection_run(tenant, run.id, context))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=10)
+            async with context.admin_session_factory() as db, db.begin():
+                await TenantService(db, AuditService(db)).soft_delete(tenant, actor_user_id=user.id)
+        finally:
+            resume.set()
+    async with worker._session(context, tenant) as db:
+        saved = await db.get(DataSyncRun, run.id)
+        connection = await db.get(DataConnection, link.id)
+        assert saved and saved.status == "failed" and saved.error_code == "tenant_deleted"
+        assert saved.finished_at is not None and saved.batch_job_id is None
+        assert connection and connection.status == "paused" and connection.next_sync_at is None
+        assert await db.scalar(select(func.count()).select_from(DataSourceRecord)) == 0
+
+
+async def test_deleted_tenant_excluded_from_tick_and_preexisting_queued_run(
+    context: WorkerContext, linked: tuple[UUID, UUID, UUID], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, connection_id, user = linked
+    run_id = await _manual(context, tenant, user)
+    async with context.admin_session_factory() as db, db.begin():
+        tenant_row = await db.get(Tenant, tenant)
+        connection = await db.get(DataConnection, connection_id)
+        assert tenant_row and connection
+        tenant_row.deleted_at = datetime.now(UTC)
+        connection.next_sync_at = datetime.now(UTC) - timedelta(hours=1)
+        connection.sync_interval_minutes = 60
+        connection.lease_until = None
+    pool = AsyncMock()
+    context.arq_pool = pool
+    fetch = AsyncMock(return_value=_result())
+    monkeypatch.setattr(worker, "fetch_trendyol", fetch)
+    await worker.connector_sync_tick({"worker_context": context})
+    pool.enqueue_job.assert_not_awaited()
+    await worker.process_connection_run(tenant, run_id, context)
+    fetch.assert_not_awaited()
+    async with worker._session(context, tenant) as db:
+        run = await db.get(DataSyncRun, run_id)
+        assert run and run.status == "failed" and run.error_code == "tenant_deleted"
+
+
+async def test_soft_delete_cancels_queued_delivery_and_stale_worker_claim(
+    context: WorkerContext, linked: tuple[UUID, UUID, UUID], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, _, user = linked
+    monkeypatch.setattr(worker, "fetch_trendyol", AsyncMock(return_value=_result()))
+    pool = AsyncMock()
+    pool.enqueue_job.side_effect = ConnectionError
+    context.arq_pool = pool
+    run_id = await _manual(context, tenant, user)
+    await worker.process_connection_run(tenant, run_id, context)
+    async with worker._session(context, tenant) as db:
+        run = await db.get(DataSyncRun, run_id)
+        assert run and run.status == "delivering" and run.batch_job_id
+        batch_id = run.batch_job_id
+        batch = await db.get(AnalyzeBatchJob, batch_id)
+        assert batch and batch.status == BatchJobStatus.QUEUED
+        async with context.admin_session_factory() as deletion, deletion.begin():
+            await TenantService(deletion, AuditService(deletion)).soft_delete(tenant)
+        claim = await BatchAnalyzeService(db, AuditService(db)).mark_processing(batch_id)
+        assert claim.status == BatchJobStatus.CANCELLED and claim.last_error == "tenant_deleted"
+    pool.enqueue_job.reset_mock()
+    await worker.connector_sync_tick({"worker_context": context})
+    await worker.process_connection_run(tenant, run_id, context)
+    pool.enqueue_job.assert_not_awaited()
+    async with worker._session(context, tenant) as db:
+        run = await db.get(DataSyncRun, run_id)
+        assert run and run.status == "failed" and run.error_code == "tenant_deleted"
+        assert await db.scalar(select(func.count()).select_from(DataSourceRecord)) == 0
+        assert await db.scalar(select(func.count()).select_from(Review)) == 0
 
 
 async def test_upload_rollback_discards_csv_and_ledger(
@@ -218,6 +452,58 @@ async def test_upload_rollback_discards_csv_and_ledger(
             assert await db.scalar(select(func.count()).select_from(DataSourceRecord)) == 0
             assert await db.scalar(select(func.count()).select_from(AnalyzeBatchJob)) == 0
     assert not list(context.settings.upload_dir.rglob("*.csv"))
+
+
+async def test_cron_schedules_only_due_internal_connection(
+    context: WorkerContext,
+    semi_auto_tenant: tuple[User, UUID, str],
+) -> None:
+    user, tenant_id, _ = semi_auto_tenant
+    now = datetime.now(UTC)
+    streams = ["social_comment", "contacts"]
+    async with context.app_session_factory() as db, db.begin():
+        await set_current_tenant(db, tenant_id)
+        links = [
+            DataConnection(
+                tenant_id=tenant_id,
+                kind=kind,
+                display_name="Örnek",
+                external_account_id=str(uuid4()) if kind == "messai" else "77951",
+                secret_encrypted=b"fixture" if kind == "trendyol" else None,
+                status=status,
+                sync_interval_minutes=120,
+                next_sync_at=now + timedelta(hours=delta),
+                created_by_user_id=user.id,
+                config={
+                    "streams": streams if kind == "messai" else ["review"],
+                    "backfill_days": 47,
+                },
+            )
+            for kind, status, delta in [
+                ("messai", "active", -1),
+                ("trendyol", "paused", -1),
+                ("asakai", "active", 1),
+            ]
+        ]
+        db.add_all(links)
+    pool = AsyncMock()
+    context.arq_pool = pool
+    await worker.connector_sync_tick({"worker_context": context})
+    await worker.connector_sync_tick({"worker_context": context})
+    async with context.app_session_factory() as db, db.begin():
+        await set_current_tenant(db, tenant_id)
+        run = (await db.scalars(select(DataSyncRun))).one()
+        assert (run.connection_id, run.status, run.trigger, run.triggered_by_user_id) == (
+            links[0].id,
+            "queued",
+            "schedule",
+            user.id,
+        )
+        assert run.stats["kinds"] == streams and run.stats["lookback_days"] == 47
+        assert run.stats["auto_create_tickets"] is False
+        pool.enqueue_job.assert_awaited_once_with(
+            "process_connection_sync_task", str(tenant_id), str(run.id), _queue_name="imga-batch"
+        )
 
 
 async def test_cron_skip_locked_and_lease_recovery(
@@ -284,37 +570,21 @@ async def test_retained_arq_result_requeues_batch_once(
         assert run and run.batch_job_id and run.status == "delivering"
         batch_id = run.batch_job_id
     async with FakeRedis() as fake, ArqRedis(connection_pool=fake.connection_pool) as pool:
-        old = f"batch:{batch_id}:2"
+        old = f"batch:{batch_id}:1"
         await pool.set(result_key_prefix + old, b"finished")
         context.arq_pool = pool
         await worker.process_connection_run(tenant, run_id, context)
-        async with worker._session(context, tenant) as db:
-            run = await db.get(DataSyncRun, run_id)
-            assert run and run.status == "delivering" and run.stats["delivery_attempt"] == 2
         await worker.connector_sync_tick({"worker_context": context})
-        await worker.process_connection_sync_task(
-            {"worker_context": context}, str(tenant), str(run_id)
-        )
         await worker.process_connection_run(tenant, run_id, context)
         async with worker._session(context, tenant) as db:
             batch = await db.get(AnalyzeBatchJob, batch_id)
+            next_id = f"batch:{batch_id}:2"
             assert batch and batch.status == BatchJobStatus.QUEUED
-            assert (
-                await Job(f"batch:{batch_id}:3", pool, _queue_name="imga-batch").status()
-                == JobStatus.queued
-            )
-            assert (
-                len(
-                    [
-                        job
-                        for job in await pool.queued_jobs(queue_name="imga-batch")
-                        if job.function == "process_batch_task"
-                    ]
-                )
-                == 1
-            )
+            assert batch.worker_job_id == next_id
+            assert await Job(next_id, pool, _queue_name="imga-batch").status() == JobStatus.queued
+            assert await pool.zrange("imga-batch", 0, -1) == [next_id.encode()]
             run = await db.get(DataSyncRun, run_id)
-            assert run and run.status == "done" and run.stats["delivery_attempt"] == 3
+            assert run and run.status == "done" and run.stats["delivery_attempt"] == 1
     context.arq_pool = None
 
 

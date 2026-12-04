@@ -107,6 +107,8 @@ services:
     networks:
       - imga-prod-internal
       - caddy-public
+      - source-messaging
+      - source-commerce
     # Sprint 8.3.1: batch upload payload'ları host'taki /var/imga/uploads'a
     # düşer (worker stream eder, 24h cleanup cron eskiyenleri siler).
     # Sprint 8.3.2: rapor çıktıları /var/imga/reports'a, aynı 24h cleanup.
@@ -184,6 +186,8 @@ services:
         mode: 0400
     networks:
       - imga-prod-internal
+      - source-messaging
+      - source-commerce
     # Same upload + report mounts as the api so the worker can read
     # the CSV/XLSX the API wrote on POST /analyze/batch.
     volumes:
@@ -342,6 +346,14 @@ networks:
   # önceden oluşturulmuş. api + web bu network'e join eder ki Caddy onlara
   # `imga-prod-api:8000` ve `imga-prod-web:3000` olarak ulaşabilsin.
   caddy-public:
+    external: true
+  # Read-only access to the internal source databases (data connections).
+  # Both networks are created by the other products' own stacks.
+  source-messaging:
+    name: mesai-prod-internal
+    external: true
+  source-commerce:
+    name: vdd-asakai-production_vdd-asakai-prod-internal
     external: true
 
 volumes:

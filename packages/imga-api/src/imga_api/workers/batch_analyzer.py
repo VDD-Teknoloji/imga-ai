@@ -286,7 +286,6 @@ async def process_batch_job(job_id: UUID, context: WorkerContext) -> None:
     # built on; tests construct a fresh context per call to keep loop
     # ownership consistent).
     async with context.global_semaphore, context.lock_for(tenant_id):
-        log.info("batch worker: starting job %s (tenant %s)", job_id, tenant_id)
         try:
             await _run_job(job_id, tenant_id, context)
         except Exception as exc:
@@ -346,17 +345,14 @@ async def _run_job(
     # rationale as the per-chunk timer.
     job_started_at = time.monotonic()
 
-    # Initial transition: queued → processing.
-    # mark_processing is idempotent: it returns the row untouched if the
-    # status is no longer QUEUED. The cancel endpoint runs in a separate
-    # transaction, so a job cancelled while it sat in the scheduler queue
-    # comes back here with status=CANCELLED — bail without parsing the
-    # file or holding the BERT pipeline.
     async with context.admin_session_factory() as admin_session, admin_session.begin():
         await set_current_tenant(admin_session, tenant_id)
         audit = AuditService(admin_session)
         batch_service = BatchAnalyzeService(admin_session, audit)
-        job = await batch_service.mark_processing(job_id)
+        job = await batch_service.claim_for_analysis(job_id)
+        if job is None:
+            return
+        log.info("batch worker: starting job %s (tenant %s)", job_id, tenant_id)
         if job.status != BatchJobStatus.PROCESSING:
             log.info(
                 "batch worker: job %s already in terminal state %s; skipping",
@@ -889,7 +885,11 @@ async def _write_empty_reviews(
     row_moment = datetime.now(UTC)
     fact_rows: list[dict[str, Any]] = []
     skipped = 0
-    if empty_rows and empty_rows[0].connection_id is not None and empty_rows[0].external_id is not None:
+    if (
+        empty_rows
+        and empty_rows[0].connection_id is not None
+        and empty_rows[0].external_id is not None
+    ):
         if existing is None:
             existing = await written_connector_ids(
                 app_session, tenant_id, empty_rows[0].connection_id, empty_rows
@@ -1288,11 +1288,11 @@ async def _process_chunk(
         tenant_config = await config_service.get_config(tenant_id)
         tenant_mode = str(tenant_config["automation_mode"])
         existing: set[str | None] = set()
-        connection_id = chunk[0].connection_id if chunk and chunk[0].external_id is not None else None
+        connection_id = (
+            chunk[0].connection_id if chunk and chunk[0].external_id is not None else None
+        )
         if connection_id is not None:
-            existing = await written_connector_ids(
-                app_session, tenant_id, connection_id, chunk
-            )
+            existing = await written_connector_ids(app_session, tenant_id, connection_id, chunk)
 
         # 2026-08-18 (migration 0042) WS2 — boş metinli satırlar burada
         # yazılır: BERT/LLM'e hiç girmediler, hash'e de girmediler

@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from imga_core import AnalysisPipeline, AnalysisResult
 from imga_db import set_current_tenant
 from imga_db.models import (
+    AnalyzeBatchJob,
     AuditLog,
     BatchJobStatus,
     DataConnection,
@@ -28,6 +29,7 @@ from imga_db.models import (
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# isort: split
 from imga_api.services.audit_service import AuditService
 from imga_api.services.batch_service import BatchAnalyzeService
 from imga_api.services.connection_sync import create_manual_run, finish_run, stage_records
@@ -43,7 +45,8 @@ from imga_api.workers.batch_analyzer import WorkerContext
 from imga_api.workers.cleanup import reap_stale_uploads
 from imga_api.workers.connection_sync import _scheduled_days, process_connection_run
 from imga_api.workers.file_parser import ParsedRow, iter_rows
-from tests.batch_helpers import fetch_job, login_token, run_worker, upload_csv, write_csv
+
+from .batch_helpers import fetch_job, login_token, run_worker, upload_csv, write_csv
 
 
 def _records() -> list[SourceRecord]:
@@ -164,11 +167,13 @@ async def test_worker_persists_source_identity_and_disconnect_preserves_reviews(
         ) == [None, None]
 
 
+@pytest.mark.parametrize("already_processing", [False, True])
 async def test_manual_upload_cannot_activate_connector_profile(
     batch_client: TestClient,
     semi_auto_tenant: tuple[User, UUID, str],
     admin_session: AsyncSession,
     tmp_path: Path,
+    already_processing: bool,
 ) -> None:
     user, tenant_id, password = semi_auto_tenant
     path = tmp_path / "connector-looking.csv"
@@ -179,8 +184,16 @@ async def test_manual_upload_cannot_activate_connector_profile(
     )
     assert response.status_code == 201, response.text
     job_id = UUID(response.json()["job_id"])
+    if already_processing:
+        async with admin_session.begin():
+            await set_current_tenant(admin_session, tenant_id)
+            service = BatchAnalyzeService(admin_session, AuditService(admin_session))
+            started = await service.mark_processing(job_id)
+            assert started.status == BatchJobStatus.PROCESSING
+            admin_session.expunge(started)
     await run_worker(batch_client, job_id)
     job = await fetch_job(admin_session, job_id)
+    assert job.status == BatchJobStatus.COMPLETED
     assert job.import_profile is None and job.duplicates_skipped == 1
     async with admin_session.begin():
         await set_current_tenant(admin_session, tenant_id)
@@ -245,6 +258,77 @@ async def _import_reviews(
         )
         assert run.batch_job_id is not None
         return run.id, run.batch_job_id
+
+
+async def test_two_worker_contexts_claim_the_same_connector_batch_once(
+    connector_worker: WorkerContext,
+    semi_auto_tenant: tuple[User, UUID, str],
+    admin_session: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user, tenant_id, _ = semi_auto_tenant
+    records = _records()
+    _, job_id = await _import_reviews(admin_session, tenant_id, user.id, records, tmp_path)
+    second_worker = await batch_analyzer.build_worker_context(
+        pipeline=copy(connector_worker.pipeline),
+        tenant_config_cache=TTLCache(maxsize=10, ttl=60),
+        settings=connector_worker.settings,
+    )
+    queued_reads = asyncio.Barrier(2)
+    get_job = BatchAnalyzeService.get_job
+
+    async def read_together(
+        service: BatchAnalyzeService, target: UUID, *, lock: bool = False
+    ) -> AnalyzeBatchJob:
+        job = await get_job(service, target, lock=lock)
+        if job.id == job_id and job.status == BatchJobStatus.QUEUED and not lock:
+            await asyncio.wait_for(queued_reads.wait(), timeout=10)
+        return job
+
+    entered, resume = asyncio.Event(), asyncio.Event()
+    model = connector_worker.pipeline.analyze_batch_async
+
+    async def hold_analysis(texts: list[str], **kwargs: Any) -> list[AnalysisResult]:
+        entered.set()
+        await resume.wait()
+        return await model(texts, **kwargs)
+
+    analyze = AsyncMock(side_effect=hold_analysis)
+    monkeypatch.setattr(BatchAnalyzeService, "get_job", read_together)
+    workers = [connector_worker, second_worker]
+    for context in workers:
+        monkeypatch.setattr(context.pipeline, "analyze_batch_async", analyze)
+    deliveries = [asyncio.create_task(batch_analyzer.process_batch_job(job_id, c)) for c in workers]
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        returned, _ = await asyncio.wait(
+            deliveries, return_when=asyncio.FIRST_COMPLETED, timeout=10
+        )
+        assert len(returned) == 1 and analyze.await_count == 1
+        ongoing = await fetch_job(admin_session, job_id)
+        assert ongoing.status == BatchJobStatus.PROCESSING and ongoing.processed_rows == 0
+    finally:
+        resume.set()
+        try:
+            await asyncio.wait_for(asyncio.gather(*deliveries), timeout=20)
+        finally:
+            await second_worker.dispose()
+    assert analyze.await_count == len(records)
+    completed = await fetch_job(admin_session, job_id)
+    assert completed.status == BatchJobStatus.COMPLETED and completed.failed_rows == 0
+    assert completed.processed_rows == completed.succeeded_rows == len(records)
+    async with admin_session.begin():
+        reviews = await admin_session.scalars(
+            select(Review.external_id)
+            .where(Review.batch_job_id == job_id)
+            .order_by(Review.external_id)
+        )
+        assert list(reviews) == [record.external_id for record in records]
+        transitions = await admin_session.scalars(
+            select(AuditLog.action).where(AuditLog.resource_id == job_id)
+        )
+        assert sorted(transitions) == ["batch.completed", "batch.created", "batch.processing"]
 
 
 async def test_cancel_during_inference_then_reimport_writes_one_review(
@@ -408,7 +492,7 @@ async def test_write_time_unique_conflict_keeps_sibling_and_rolls_back_side_effe
 
 
 @pytest.mark.parametrize("previous_successes", [0, 1])
-async def test_worker_recovery_counts_reviewed_rows_once_across_checkpoint(
+async def test_queued_job_counts_reviewed_rows_once_across_checkpoint(
     previous_successes: int,
     connector_worker: WorkerContext,
     semi_auto_tenant: tuple[User, UUID, str],
@@ -433,7 +517,7 @@ async def test_worker_recovery_counts_reviewed_rows_once_across_checkpoint(
     _, job_id = await _import_reviews(admin_session, tenant_id, user.id, records, tmp_path)
     async with admin_session.begin():
         await set_current_tenant(admin_session, tenant_id)
-        job = await service.mark_processing(job_id)
+        job = await service.get_job(job_id)
         # A crash can leave a committed Review ahead of its progress write.
         owned = await admin_session.scalar(
             select(Review).where(Review.batch_job_id == earlier_job, Review.external_id == "r:1")

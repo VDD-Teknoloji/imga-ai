@@ -17,7 +17,10 @@ from sqlalchemy.orm import Session, SessionTransaction
 
 from imga_api.services.audit_service import AuditService
 from imga_api.services.batch_service import BatchAnalyzeService
+from imga_api.services.connector_adapter import ConnectorResult
 from imga_api.services.connector_page_store import ConnectorPageStore
+from imga_api.services.customer_profiles import import_profiles
+from imga_api.services.internal_connector import RECORD_STREAMS
 from imga_api.services.source_record import SourceRecord, write_canonical_csv
 from imga_api.services.trendyol_connection_lock import lock_trendyol_connection
 from imga_api.services.trendyol_connector import AUTH_ERRORS, preferred_error
@@ -78,6 +81,50 @@ async def new_run(
         connection.last_sync_at = now
     await db.flush()
     return run
+
+
+async def new_internal_run(
+    db: AsyncSession, connection: DataConnection, trigger: str, user_id: UUID | None
+) -> DataSyncRun:
+    streams = connection.config.get("streams", list(RECORD_STREAMS[connection.kind]))
+    if not isinstance(streams, list) or not all(isinstance(s, str) for s in streams):
+        raise ValueError("invalid internal streams")
+    return await new_run(
+        db,
+        connection,
+        trigger,
+        user_id,
+        kinds=streams,
+        lookback_days=int(str(connection.config.get("backfill_days", 365))),
+        auto_create_tickets=False,
+    )
+
+
+async def apply_internal_result(
+    db: AsyncSession,
+    connection: DataConnection,
+    run: DataSyncRun,
+    result: ConnectorResult,
+    before: dict[str, object],
+) -> None:
+    imported = 0
+    if result.profiles:
+        imported = await import_profiles(
+            db, run.tenant_id, run.triggered_by_user_id, result.profiles, daily_snapshot=True
+        )
+    # An older batch can release records and request a replay while this fetch is in flight.
+    cursor = dict(connection.cursor)
+    for stream, position in result.cursors.items():
+        if cursor.get(stream) == before.get(stream):
+            cursor[stream] = position
+    connection.cursor = cursor
+    run.stats = {
+        **run.stats,
+        "cursor_before": before,
+        "has_more": result.has_more,
+        "profiles_fetched": len(result.profiles),
+        "profiles_imported": imported,
+    }
 
 
 async def create_manual_run(
@@ -184,6 +231,20 @@ def finish_run(
     connection.lease_until = None
     if kinds == ["reviews"] or connection.status == "paused":
         return
+    if connection.kind in ("messai", "asakai"):
+        connection.last_error = error if status == "failed" else None
+        connection.status = (
+            "error" if error in ("source_not_configured", "source_tenant_not_found") else "active"
+        )
+        if status != "failed":
+            connection.last_success_at = now
+        if connection.sync_interval_minutes is not None:
+            connection.next_sync_at = (
+                now
+                if run.stats.get("has_more") and status != "failed"
+                else now + timedelta(minutes=connection.sync_interval_minutes)
+            )
+        return
     connection.last_error = provider_error or (error if status == "failed" else None)
     complete = (
         status != "failed" and not run.stats.get("partial") and not run.stats.get("truncated")
@@ -204,6 +265,21 @@ def finish_run(
     )
     if connection.sync_interval_minutes is not None and (run.trigger == "schedule" or both_kinds):
         connection.next_sync_at = now + timedelta(minutes=connection.sync_interval_minutes)
+
+
+async def known_record_ids(
+    db: AsyncSession, tenant_id: UUID, connection_id: UUID, kind: str, ids: list[str]
+) -> set[str]:
+    return set(
+        await db.scalars(
+            select(DataSourceRecord.external_id).where(
+                DataSourceRecord.tenant_id == tenant_id,
+                DataSourceRecord.connection_id == connection_id,
+                DataSourceRecord.record_kind == kind,
+                DataSourceRecord.external_id.in_(ids),
+            )
+        )
+    )
 
 
 async def _reserve_oldest(
@@ -291,6 +367,7 @@ async def stage_records(
     max_rows: int = BatchSettings().max_rows,
     errors: dict[str, str] | None = None,
     skipped_invalid: int = 0,
+    known_counts: dict[str, int] | None = None,
 ) -> None:
     path = upload_dir / str(run.tenant_id) / str(uuid4()) / f"{connection.kind}.csv"
     if isinstance(records, ConnectorPageStore):
@@ -314,6 +391,7 @@ async def stage_records(
         new_count, deferred, counts = await _reserve_oldest(db, run, ordered, max_rows, path)
         if not isinstance(records, ConnectorPageStore):
             counts = Counter(r.kind for r in records)
+        counts.update(known_counts or {})
         run.stats = {
             **run.stats,
             "fetched": dict(counts),
@@ -327,7 +405,10 @@ async def stage_records(
         run.new_count = new_count
         run.skipped_existing_count = run.fetched_count - new_count - deferred
         if not new_count:
-            finish_run(connection, run, "empty", "no_new_records")
+            if run.stats.get("profiles_imported"):
+                finish_run(connection, run, "done")
+            else:
+                finish_run(connection, run, "empty", "no_new_records")
             return
         batch = await BatchAnalyzeService(db, AuditService(db)).create_job(
             tenant_id=run.tenant_id,

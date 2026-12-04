@@ -29,6 +29,25 @@ class DataConnection(Base, TimestampMixin):
             "tenant_id", "kind", "external_account_id", name="uq_data_connections_account"
         ),
         CheckConstraint(
+            "external_account_id = (CASE kind WHEN 'messai' THEN external_account_id::uuid::text "
+            "WHEN 'asakai' THEN external_account_id::bigint::text ELSE external_account_id END)",
+            name="ck_internal_source_canonical",
+        ),
+        Index(
+            "uq_internal_source_account",
+            "kind",
+            "external_account_id",
+            unique=True,
+            postgresql_where=text("kind IN ('messai','asakai')"),
+        ),
+        Index(
+            "uq_internal_source_tenant_kind",
+            "tenant_id",
+            "kind",
+            unique=True,
+            postgresql_where=text("kind IN ('messai','asakai')"),
+        ),
+        CheckConstraint(
             "kind IN ('trendyol','messai','asakai','adgents')", name="ck_connection_kind"
         ),
         CheckConstraint("status IN ('active','paused','error')", name="ck_connection_status"),

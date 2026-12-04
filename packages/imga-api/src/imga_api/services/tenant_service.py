@@ -21,8 +21,11 @@ from uuid import UUID
 from imga_db.models import (
     AnalyzeBatchJob,
     AutomationMode,
+    BatchJobStatus,
     Category,
     CategoryTaxonomy,
+    DataConnection,
+    DataSyncRun,
     LlmCallAudit,
     Review,
     Tenant,
@@ -32,11 +35,13 @@ from imga_db.models import (
     TenantPlanTier,
 )
 from imga_db.seeds import DEFAULT_COMPANY_TAXONOMY
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.services.audit_service import AuditService
+from imga_api.services.connection_sync import ACTIVE_STATES
+from imga_api.services.connector_batch import release_unreviewed
 from imga_api.services.engagement_service import (
     DEFAULT_BANDS,
     add_months,
@@ -392,12 +397,51 @@ class TenantService:
         stay in place (CASCADE is on the FK side, not the soft-delete
         flag), so super-admin can restore by clearing deleted_at via a
         future endpoint or DB op."""
-        tenant = await self._session.get(Tenant, tenant_id)
+        tenant = await self._session.get(
+            Tenant, tenant_id, with_for_update={"key_share": True}, populate_existing=True
+        )
         if tenant is None:
             raise TenantNotFoundError(f"tenant {tenant_id} not found")
-        if tenant.deleted_at is not None:
-            return tenant  # idempotent
-        tenant.deleted_at = datetime.now(UTC)
+        already_deleted = tenant.deleted_at is not None
+        now = datetime.now(UTC)
+        if not already_deleted:
+            tenant.deleted_at = now
+        cancelled = (
+            await self._session.scalars(
+                update(AnalyzeBatchJob)
+                .where(
+                    AnalyzeBatchJob.tenant_id == tenant_id,
+                    AnalyzeBatchJob.connection_id.is_not(None),
+                    AnalyzeBatchJob.status.in_((BatchJobStatus.QUEUED, BatchJobStatus.PROCESSING)),
+                )
+                .values(
+                    status=BatchJobStatus.CANCELLED,
+                    cancelled_at=now,
+                    completed_at=now,
+                    last_error="tenant_deleted",
+                )
+                .returning(AnalyzeBatchJob)
+            )
+        ).all()
+        for batch in cancelled:
+            await release_unreviewed(self._session, batch)
+        await self._session.execute(
+            update(DataConnection)
+            .where(DataConnection.tenant_id == tenant_id)
+            .values(status="paused", next_sync_at=None, lease_until=None)
+        )
+        await self._session.execute(
+            update(DataSyncRun)
+            .where(DataSyncRun.tenant_id == tenant_id, DataSyncRun.status.in_(ACTIVE_STATES))
+            .values(
+                status="failed",
+                error_code="tenant_deleted",
+                error_message="tenant_deleted",
+                finished_at=now,
+            )
+        )
+        if already_deleted:
+            return tenant
         await self._audit.log(
             action="tenant.delete",
             resource_type="tenant",

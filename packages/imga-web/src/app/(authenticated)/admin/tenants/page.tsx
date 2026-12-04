@@ -1,6 +1,6 @@
 "use client";
 
-import { Building2, Cpu, MailPlus, Pencil, Percent, Plus, Trash2 } from "lucide-react";
+import { Building2, Cpu, MailPlus, Pencil, Percent, Plug, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
@@ -11,7 +11,7 @@ import { TenantEditDialog } from "@/components/admin/tenant-edit-dialog";
 import { TenantEngagementDialog } from "@/components/admin/tenant-engagement-dialog";
 import { TenantInviteDialog } from "@/components/admin/tenant-invite-dialog";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -162,7 +162,7 @@ function AdminTenantsBody() {
                     {formatUsd(tenant.cost_30d_usd)}
                   </TableCell>
                   <TableCell className="text-right">
-                    <div className="flex justify-end gap-1">
+                    <div className="flex flex-wrap justify-end gap-1">
                       <Button
                         size="sm"
                         variant="ghost"
@@ -193,6 +193,14 @@ function AdminTenantsBody() {
                         <Cpu className="size-3.5" aria-hidden />
                         <span className="hidden sm:inline">{t("admin.tenants.action.llm")}</span>
                       </Button>
+                      <Link
+                        href={`/admin/tenants/${tenant.id}/data-connections`}
+                        className={buttonVariants({ size: "sm", variant: "ghost" })}
+                        title={t("admin.connections.title")}
+                      >
+                        <Plug className="size-3.5" aria-hidden />
+                        <span className="sr-only sm:not-sr-only">{t("admin.connections.title")}</span>
+                      </Link>
                       <Button
                         size="sm"
                         variant="ghost"

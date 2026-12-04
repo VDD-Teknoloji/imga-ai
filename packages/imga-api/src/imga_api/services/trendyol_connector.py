@@ -35,6 +35,7 @@ from openpyxl import load_workbook
 from openpyxl.cell.read_only import EmptyCell, ReadOnlyCell
 from pydantic import SecretStr
 
+from imga_api.services.connector_adapter import ConnectorResult
 from imga_api.services.source_record import SourcePageStore, SourceRecord
 from imga_api.services.trendyol_mask import CONTROL_CHARS, MAX_TEXT
 from imga_api.services.trendyol_mask import clean_text as _clean
@@ -80,13 +81,7 @@ class TrendyolCredentials:
 
 
 @dataclass(slots=True)
-class TrendyolResult:
-    records: list[SourceRecord] = field(default_factory=list)
-    partial: bool = False
-    truncated: bool = False
-    errors: dict[str, str] = field(default_factory=dict)
-    skipped_invalid: int = 0
-
+class TrendyolResult(ConnectorResult):
     @property
     def counts(self) -> dict[str, int]:
         counts = {"questions": 0, "claims": 0}

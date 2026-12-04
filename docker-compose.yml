@@ -88,6 +88,10 @@ services:
       IMGA_LLM_PROVIDER: "${IMGA_LLM_PROVIDER:-gemini}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       IMGA_GEMINI_MODEL: "${IMGA_GEMINI_MODEL:-gemini-2.5-flash}"
+      IMGA_PARTNER_LLM_PROVIDER: "${IMGA_PARTNER_LLM_PROVIDER:-}"
+      IMGA_PLATFORM_LLM_PROVIDER: "${IMGA_PLATFORM_LLM_PROVIDER:-}"
+      IMGA_PLATFORM_LLM_MODEL: "${IMGA_PLATFORM_LLM_MODEL:-}"
+      IMGA_PLATFORM_LLM_KEY: "${IMGA_PLATFORM_LLM_KEY:-}"
       # main.py reads this to switch batch dispatch onto the arq queue
       # (api-worker below) instead of the in-process APScheduler path —
       # unset, root-cause auto-generation after upload never fires
