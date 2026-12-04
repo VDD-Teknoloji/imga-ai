@@ -143,6 +143,11 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
             # 2026-08-10 — deneyim türü; ayni "required disinda,
             # nullable yok" disiplini (p ile ayni sebep).
             "e": {"type": "string"},
+            # Yolculuk aşaması. İstem "j" ister ve parse okur, ama şemaya
+            # bağlı çözümleme listede olmayan anahtarı yazdırmıyor:
+            # 2026-12-04'te 599 satırın hiçbirinde j dolmadı (p 168, e 190).
+            # p ve e ile aynı disiplin; kod doğrulaması parse tarafında.
+            "j": {"type": "string"},
             "l": {"type": "string", "enum": ["ar", "ur", "en", "tr", "other", "und"]},
         },
     },

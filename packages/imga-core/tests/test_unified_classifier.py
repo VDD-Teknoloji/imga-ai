@@ -968,6 +968,23 @@ async def test_openrouter_chunk_retry_recovers_from_truncation(
 # --- 2026-10-14 — müşteri yolculuğu aşaması ("j") ---------------------------
 
 
+def test_response_schema_allows_every_optional_field_the_parser_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from imga_core.llm.unified_classifier import _RESPONSE_SCHEMA
+
+    item = _RESPONSE_SCHEMA["items"]
+    assert set(item["properties"]) == {"i", "s", "sc", "c", "cc", "p", "e", "j", "l"}
+    assert item["properties"]["j"] == {"type": "string"}
+    assert item["required"] == ["i", "s", "sc", "c", "cc"]
+
+    post = _mock_openrouter_posts(monkeypatch, _openrouter_body("[]", "stop"))
+    engine = GeminiUnifiedEngine(_keys(), model_name="test-model", provider="openrouter")
+    engine._generate_raw_openrouter("key", "prompt", UnifiedBatchStats())
+    sent = post.call_args.kwargs["json"]["response_format"]["json_schema"]["schema"]
+    assert "j" in sent["items"]["properties"]
+
+
 def test_build_prompt_requests_journey_stage_codes() -> None:
     from imga_core.journey import JOURNEY_STAGES
     from imga_core.llm.unified_classifier import _build_prompt
