@@ -176,6 +176,7 @@ services:
           tests/test_word_cloud_generator.py \
           tests/test_insights_routes.py \
           tests/test_root_cause.py \
+          tests/test_commerce_insights.py \
           tests/test_action_items_routes.py \
           tests/test_trend_alerts_routes.py \
           tests/test_webhook_dispatcher.py \
