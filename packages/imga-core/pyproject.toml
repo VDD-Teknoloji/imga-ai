@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "imga-core"
-version = "0.1.4"
+version = "0.1.5"
 description = "Core Turkish customer-review sentiment analysis pipeline (BERT + heuristic overrides)."
 readme = "README.md"
 requires-python = ">=3.11"
