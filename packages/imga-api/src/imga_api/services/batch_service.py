@@ -26,7 +26,7 @@ from imga_core.llm import (
     LLMError,
 )
 from imga_db.models import AnalyzeBatchJob, BatchJobStatus, Review, Tenant
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.llm.prompts.quality_report_v1 import (
@@ -164,8 +164,10 @@ class BatchAnalyzeService:
     # Read
     # ------------------------------------------------------------------
 
-    async def get_job(self, job_id: UUID) -> AnalyzeBatchJob:
-        job = await self._session.get(AnalyzeBatchJob, job_id)
+    async def get_job(self, job_id: UUID, *, lock: bool = False) -> AnalyzeBatchJob:
+        job = await self._session.get(
+            AnalyzeBatchJob, job_id, with_for_update=lock, populate_existing=lock
+        )
         if job is None:
             raise BatchJobNotFoundError(f"batch job {job_id} not found")
         return job
@@ -194,11 +196,7 @@ class BatchAnalyzeService:
         stmt = (
             select(AnalyzeBatchJob.id)
             .where(AnalyzeBatchJob.tenant_id == tenant_id)
-            .where(
-                AnalyzeBatchJob.status.in_(
-                    [BatchJobStatus.QUEUED, BatchJobStatus.PROCESSING]
-                )
-            )
+            .where(AnalyzeBatchJob.status.in_([BatchJobStatus.QUEUED, BatchJobStatus.PROCESSING]))
             .limit(1)
         )
         return (await self._session.execute(stmt)).scalar_one_or_none() is not None
@@ -208,12 +206,33 @@ class BatchAnalyzeService:
     # ------------------------------------------------------------------
 
     async def mark_processing(self, job_id: UUID) -> AnalyzeBatchJob:
+        job = await self.claim_for_analysis(job_id)
+        return job if job is not None else await self.get_job(job_id, lock=True)
+
+    async def claim_for_analysis(self, job_id: UUID) -> AnalyzeBatchJob | None:
         job = await self.get_job(job_id)
-        if job.status != BatchJobStatus.QUEUED:
-            return job  # idempotent — worker may retry
-        job.status = BatchJobStatus.PROCESSING
-        job.started_at = datetime.now(UTC)
-        await self._session.flush()
+        if job.import_profile == "connector_v1":
+            claimed = await self._session.scalar(
+                update(AnalyzeBatchJob)
+                .where(
+                    AnalyzeBatchJob.id == job_id,
+                    AnalyzeBatchJob.tenant_id == job.tenant_id,
+                    AnalyzeBatchJob.import_profile == "connector_v1",
+                    AnalyzeBatchJob.status == BatchJobStatus.QUEUED,
+                )
+                .values(status=BatchJobStatus.PROCESSING, started_at=datetime.now(UTC))
+                .returning(AnalyzeBatchJob)
+                .execution_options(populate_existing=True)
+            )
+            if claimed is None:
+                return None
+            job = claimed
+        else:
+            if job.status != BatchJobStatus.QUEUED:
+                return job
+            job.status = BatchJobStatus.PROCESSING
+            job.started_at = datetime.now(UTC)
+            await self._session.flush()
         await self._audit.log(
             action="batch.processing",
             resource_type="batch_job",
@@ -288,9 +307,7 @@ class BatchAnalyzeService:
         raises BatchJobNotCancellableError so the API can return 409."""
         job = await self.get_job(job_id)
         if job.status not in (BatchJobStatus.QUEUED, BatchJobStatus.PROCESSING):
-            raise BatchJobNotCancellableError(
-                f"job {job_id} is in terminal state {job.status}"
-            )
+            raise BatchJobNotCancellableError(f"job {job_id} is in terminal state {job.status}")
         job.status = BatchJobStatus.CANCELLED
         job.cancelled_at = datetime.now(UTC)
         job.completed_at = job.cancelled_at
@@ -526,9 +543,7 @@ class QualityReportService:
 
         key_selection = await load_active_llm_keys(self._session, tenant_id)
         if key_selection is None:
-            raise NoCredentialsError(
-                "Tenant has no active LLM API keys configured"
-            )
+            raise NoCredentialsError("Tenant has no active LLM API keys configured")
         keys = key_selection.keys
         rotator = GeminiKeyRotator(keys)
         provider_name = key_selection.provider
@@ -616,9 +631,7 @@ class QualityReportService:
         try:
             async with auditor:
                 try:
-                    (response, token_usage), _key_used = (
-                        await rotator.call_with_rotation(_call)
-                    )
+                    (response, token_usage), _key_used = await rotator.call_with_rotation(_call)
                 except AllKeysExhaustedError as exc:
                     auditor.record_failure(
                         error_type="all_keys_exhausted",
@@ -638,12 +651,8 @@ class QualityReportService:
                     )
                     raise
                 auditor.record_success(
-                    input_tokens=(
-                        token_usage.get("input") if token_usage else None
-                    ),
-                    output_tokens=(
-                        token_usage.get("output") if token_usage else None
-                    ),
+                    input_tokens=(token_usage.get("input") if token_usage else None),
+                    output_tokens=(token_usage.get("output") if token_usage else None),
                 )
         except AllKeysExhaustedError:
             await mark_keys_failed(self._session, failed_invalid_key_ids)
@@ -656,9 +665,7 @@ class QualityReportService:
 
         assessment = str(response.get("assessment", "")).strip()
         if not assessment:
-            raise QualityReportResponseInvalidError(
-                "quality report response missing 'assessment'"
-            )
+            raise QualityReportResponseInvalidError("quality report response missing 'assessment'")
 
         summary_payload = {
             "assessment": assessment,
@@ -726,18 +733,10 @@ class QualityReportService:
             select(
                 Review.entered_by,
                 func.count().label("total"),
-                func.count()
-                .filter(Review.quality_flag == "duplicate")
-                .label("duplicate"),
-                func.count()
-                .filter(Review.quality_flag == "empty")
-                .label("empty"),
-                func.count()
-                .filter(Review.quality_flag == "informational")
-                .label("informational"),
-                func.count()
-                .filter(Review.quality_flag == "meaningless")
-                .label("meaningless"),
+                func.count().filter(Review.quality_flag == "duplicate").label("duplicate"),
+                func.count().filter(Review.quality_flag == "empty").label("empty"),
+                func.count().filter(Review.quality_flag == "informational").label("informational"),
+                func.count().filter(Review.quality_flag == "meaningless").label("meaningless"),
             )
             .where(Review.batch_job_id == job_id)
             .where(Review.deleted_at.is_(None))

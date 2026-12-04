@@ -2,7 +2,7 @@ import asyncio
 from collections.abc import Awaitable
 from datetime import datetime, timedelta
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from imga_db.models import (
     AnalyzeBatchJob,
@@ -18,6 +18,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from imga_api.services.internal_connector import scan_floor
 from imga_api.services.review_service import ReviewBridgeResult
 from imga_api.workers.file_parser import ParsedRow, iter_rows
 
@@ -126,6 +127,28 @@ async def release_unreviewed(db: AsyncSession, job: AnalyzeBatchJob) -> None:
         job.succeeded_rows = job.total_rows - job.failed_rows
         if missing:
             run.stats = {**run.stats, "partial": True, "unreviewed_kinds": sorted(missing)}
+    if missing and connection.kind in ("messai", "asakai"):
+        before = run.stats.get("cursor_before")
+        if not isinstance(before, dict):
+            before = {}
+        lower = run.started_at - timedelta(days=int(str(run.stats["lookback_days"])))
+        cursor = dict(connection.cursor)
+        for kind in missing:
+            floor = scan_floor(before.get(kind), lower)
+            position = cursor.get(kind)
+            if not isinstance(position, dict):
+                position = {"ts": lower.isoformat(), "id": ""}
+            pending = position.get("retry_from")
+            if isinstance(pending, str):
+                floor = min(floor, datetime.fromisoformat(pending))
+            # Distinguish two releases at the same floor during an in-flight replay.
+            cursor[kind] = {
+                **position,
+                "retry_from": floor.isoformat(),
+                "retry_token": str(uuid4()),
+            }
+        connection.cursor = cursor
+        return
     kinds = missing.keys() & {"questions", "claims"}
     if kinds:
         start = run.started_at - timedelta(days=int(str(run.stats["lookback_days"])))

@@ -226,6 +226,8 @@ services:
           tests/test_twitter_import.py \
           tests/test_connector_batch_profile.py \
           tests/test_connection_sync.py \
+          tests/test_internal_connectors.py \
+          tests/test_internal_connection_management.py \
           tests/test_connector_migration.py \
           tests/test_trendyol_connector.py \
           tests/test_trendyol_routes.py \

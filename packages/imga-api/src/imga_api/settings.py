@@ -11,7 +11,7 @@ from the orchestrator.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from imga_core.config import (
@@ -19,6 +19,7 @@ from imga_core.config import (
     DEFAULT_MAX_SHIPPING_DAYS,
     DEFAULT_MAX_WAREHOUSE_DAYS,
 )
+from pydantic import SecretStr
 
 
 def _load_dotenv() -> None:
@@ -148,10 +149,10 @@ class Settings:
     rules_path: Path | None = None
     max_shipping_days: int = DEFAULT_MAX_SHIPPING_DAYS
     max_warehouse_days: int = DEFAULT_MAX_WAREHOUSE_DAYS
-    jwt: JWTSettings = JWTSettings()
-    cookies: CookieSettings = CookieSettings()
-    batch: BatchSettings = BatchSettings()
-    report: ReportSettings = ReportSettings()
+    jwt: JWTSettings = field(default_factory=JWTSettings)
+    cookies: CookieSettings = field(default_factory=CookieSettings)
+    batch: BatchSettings = field(default_factory=BatchSettings)
+    report: ReportSettings = field(default_factory=ReportSettings)
     # Sprint 9.0.6 D — gate the legacy public demo endpoints
     # (/analyze, /analyze/batch, /classify, /metrics) that pre-date
     # the tenant-scoped surface. Default false: production servers
@@ -180,6 +181,8 @@ class Settings:
     # değil sunucuya aittir; imga.ai pazarlama sitesinin TWITTERAPI_IO_KEY'i
     # ile aynı hesaptan gelir.
     twitterapi_io_key: str | None = None
+    source_messai_dsn: SecretStr | None = None
+    source_asakai_dsn: SecretStr | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -188,6 +191,10 @@ class Settings:
         def _opt_path(name: str) -> Path | None:
             raw = os.environ.get(name)
             return Path(raw) if raw else None
+
+        def _source_dsn(name: str) -> SecretStr | None:
+            value = os.environ.get(name, "").strip()
+            return SecretStr(value) if value else None
 
         def _int(name: str, default: int) -> int:
             raw = os.environ.get(name)
@@ -304,4 +311,6 @@ class Settings:
             token_pepper=token_pepper_raw,
             environment=env_name,
             twitterapi_io_key=os.environ.get("IMGA_TWITTERAPI_IO_KEY") or None,
+            source_messai_dsn=_source_dsn("IMGA_SOURCE_MESSAI_DSN"),
+            source_asakai_dsn=_source_dsn("IMGA_SOURCE_ASAKAI_DSN"),
         )

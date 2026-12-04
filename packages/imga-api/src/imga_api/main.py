@@ -92,6 +92,7 @@ from imga_api.routes import tenant_trendyol as tenant_trendyol_routes
 from imga_api.routes import tenant_twitter as tenant_twitter_routes
 from imga_api.routes import tickets as tickets_routes
 from imga_api.routes.admin import audit_logs as admin_audit_logs_routes
+from imga_api.routes.admin import data_connections as admin_data_connections_routes
 from imga_api.routes.admin import (
     engagement_bands as admin_engagement_bands_routes,
 )
@@ -306,9 +307,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from imga_api.workers.connection_sync import connector_sync_tick
 
         scheduler.add_job(
-            connector_sync_tick, "interval", minutes=10,
+            connector_sync_tick,
+            "interval",
+            minutes=10,
             args=[{"worker_context": worker_context, "scheduler": scheduler}],
-            id="connector-sync-tick", max_instances=1, coalesce=True,
+            id="connector-sync-tick",
+            max_instances=1,
+            coalesce=True,
         )
 
     try:
@@ -459,6 +464,7 @@ app.include_router(tenant_llm_credentials_routes.router)
 app.include_router(tenant_strategic_reports_routes.router)
 app.include_router(tenant_pending_webhooks_routes.router)
 app.include_router(admin_tenant_routes.router)
+app.include_router(admin_data_connections_routes.router)
 app.include_router(admin_engagement_bands_routes.router)
 app.include_router(admin_invitation_routes.router)
 app.include_router(admin_llm_credentials_routes.router)
