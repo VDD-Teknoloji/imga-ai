@@ -37,6 +37,7 @@ _URL = "/tenants/me/insights/commerce"
 _RETURNS = {"lens": "returns", "days": 90}
 _MAIL = "ornek@example.invalid"
 _PHONE = "+1 202 555 0143"
+_NAME = "Deniz Örnek"
 
 
 def _headers(client: TestClient, user: SeededUser, tenant: UUID) -> dict[str, str]:
@@ -239,7 +240,7 @@ async def test_generation_isolated_masked_and_resolved_on_read(
     e2e_client: TestClient, e2e_seed: E2ESeed, admin_session: AsyncSession, model: AsyncMock
 ) -> None:
     tenant, other = e2e_seed.acme_tenant_id, e2e_seed.beta_tenant_id
-    body = f"Kapak   kırık.\n{_MAIL} {_PHONE} " + "ambalaj " * 70
+    body = f"Kapak   kırık.\nAdım {_NAME}. {_MAIL} {_PHONE} " + "ambalaj " * 70
     anchor = _review(tenant, body, sentiment_label="NEGATIF", product_line="Örnek kutu")
     foreign = _review(other, "Diğer kümenin bağımsız tanığı.", sentiment_label="NEGATIF")
     async with admin_session.begin():
@@ -293,16 +294,16 @@ async def test_generation_isolated_masked_and_resolved_on_read(
     assert set(evidence) == {"review_id", "date", "channel", "quote"}
     assert evidence["review_id"] == str(anchor.id) and evidence["channel"] == "mesaj"
     assert evidence["date"].startswith(anchor.review_date.date().isoformat())
-    assert evidence["quote"].startswith("Kapak kırık. [e-posta] [telefon] ambalaj")
+    assert evidence["quote"].startswith("Kapak kırık. Adım [ad]. [e-posta] [telefon] ambalaj")
     assert len(evidence["quote"]) <= 240
     kwargs = model.await_args_list[0].kwargs
     prompt = kwargs["system_prompt"] + "\n" + kwargs["user_prompt"]
-    for private in (_MAIL, _PHONE, foreign.text, str(foreign.id), finding["quote"]):
+    for private in (_MAIL, _PHONE, _NAME, foreign.text, str(foreign.id), finding["quote"]):
         assert private not in prompt and private not in response.text
     entries = [line for line in kwargs["user_prompt"].splitlines() if re.match(r"^\[\d+\] ", line)]
     assert len(entries) == 10
     excerpt = entries[0].split(" | ")[-1]
-    assert excerpt.startswith("Kapak kırık. [e-posta] [telefon] ambalaj")
+    assert excerpt.startswith("Kapak kırık. Adım [ad]. [e-posta] [telefon] ambalaj")
     assert len(excerpt) <= 400
     async with admin_session.begin():
         stored = (
