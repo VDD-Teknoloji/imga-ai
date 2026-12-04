@@ -11,15 +11,23 @@ Ağ yok: motorun ``_generate_sync``'i monkeypatch'lenir. Kapsam:
 
 from __future__ import annotations
 
-import pytest
+import json
+import logging
+from typing import Never
+from unittest.mock import Mock
 
+import httpx
+import pytest
 from imga_core.analyzers.base import SentimentAnalyzer
+from imga_core.language_policy import MENA_DIRECTIVE
 from imga_core.llm.base import LLMProviderError
-from imga_core.llm.errors import InvalidKeyError, RateLimitError
+from imga_core.llm.errors import AllKeysExhaustedError, InvalidKeyError, RateLimitError
 from imga_core.llm.key_rotation import GeminiKey
 from imga_core.llm.unified_classifier import (
     FewShotExample,
     GeminiUnifiedEngine,
+    PerspectiveOptions,
+    UnifiedBatchStats,
     UnifiedPrediction,
     _build_prompt,
     _map_sdk_error,
@@ -52,10 +60,22 @@ def test_build_prompt_includes_few_shot_and_categories() -> None:
 
 
 @pytest.mark.asyncio
-async def test_engine_preserves_order_and_fills_missing(monkeypatch) -> None:
-    engine = GeminiUnifiedEngine(_keys(), model_name="test-model", call_batch_size=2)
+@pytest.mark.parametrize("provider", ["gemini", "openrouter"])
+async def test_engine_preserves_order_and_fills_missing(
+    monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    engine = GeminiUnifiedEngine(
+        _keys(), model_name="test-model", provider=provider, call_batch_size=2
+    )
 
-    def fake_generate(api_key, prompt, chunk, categories, stats, options=None):
+    def fake_generate(
+        api_key: str,
+        prompt: str,
+        chunk: list[str],
+        categories: list[str],
+        stats: UnifiedBatchStats,
+        *_options: object,
+    ) -> dict[int, UnifiedPrediction]:
         stats.calls += 1
         out = {}
         for i, text in enumerate(chunk):
@@ -88,9 +108,205 @@ async def test_engine_preserves_order_and_fills_missing(monkeypatch) -> None:
     assert predictions[1].sentiment_label == "POZITIF"
     # Atlanan index nötr/belirsiz ile doldurulur — satır kaybı yok.
     assert predictions[2].sentiment_label == "NÖTR"
+    assert predictions[2].sentiment_score == 0.0
     assert predictions[2].category == "belirsiz"
+    assert predictions[2].category_confidence == 0.0
     assert predictions[3].sentiment_label == "NEGATIF"
     assert stats.calls == 2  # 4 metin / batch 2
+
+
+def _rows_json(*rows: tuple[int, str], language: str | None = None) -> str:
+    return json.dumps(
+        [
+            {"i": i, "s": "POZITIF", "sc": 0.8, "c": category, "cc": 0.9, "l": language}
+            for i, category in rows
+        ]
+    )
+
+
+def _row_response(*rows: tuple[int, str], language: str | None = None) -> dict[str, object]:
+    return _openrouter_body(_rows_json(*rows, language=language), "stop")
+
+
+def _sent_prompts(post: Mock) -> list[str]:
+    return [call.kwargs["json"]["messages"][0]["content"] for call in post.call_args_list]
+
+
+@pytest.mark.asyncio
+async def test_mixed_batch_latin_subcall_and_reask_use_tr_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = GeminiUnifiedEngine(
+        _keys(), model_name="m", provider="openrouter", call_batch_size=2, concurrency=1
+    )
+    texts = ["x" * 6001, "sample-b", "نص ج"]
+    categories = ["a", "b", "c"]
+    post = _mock_openrouter_posts(
+        monkeypatch,
+        _row_response((1, "b")),
+        _row_response((0, "c"), language="ar"),
+        _row_response((0, "a")),
+    )
+    monkeypatch.setattr("imga_core.llm.unified_classifier._ROTATION_RETRY_DELAYS", ())
+
+    predictions, stats = await engine.classify_unified_batch_async(
+        texts, available_categories=categories
+    )
+
+    assert [row.category for row in predictions] == categories
+    prompts = _sent_prompts(post)
+    assert [MENA_DIRECTIVE in prompt for prompt in prompts] == [False, True, False]
+    assert prompts == [
+        _build_prompt(chunk, categories, ()) for chunk in (texts[:2], texts[2:], texts[:1])
+    ]
+    clipped_row = f"\n0: {texts[0][:600]}\n"
+    assert clipped_row in prompts[0] and clipped_row in prompts[2]
+    assert stats.calls == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reask_answers", "reasks"),
+    [
+        ([[(1, "d"), (0, "a")]], [[0, 3]]),
+        ([[(0, "a")], [(0, "d")]], [[0, 3], [3]]),
+    ],
+)
+async def test_multilingual_reasks_only_missing_rows_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+    reask_answers: list[list[tuple[int, str]]],
+    reasks: list[list[int]],
+) -> None:
+    engine = GeminiUnifiedEngine(
+        _keys(), model_name="m", provider="openrouter", call_batch_size=2, concurrency=1
+    )
+    texts = ["sample-a", "sample-b", "sample-c", "sample-d", "نص"]
+    categories = ["a", "b", "c", "d", "e"]
+    post = _mock_openrouter_posts(
+        monkeypatch,
+        _row_response((1, "b")),
+        _row_response((0, "c")),
+        _row_response((0, "e"), language="ar"),
+        *(_row_response(*rows) for rows in reask_answers),
+    )
+    monkeypatch.setattr("imga_core.llm.unified_classifier._ROTATION_RETRY_DELAYS", ())
+
+    predictions, stats = await engine.classify_unified_batch_async(
+        texts, available_categories=categories
+    )
+
+    assert [prediction.category for prediction in predictions] == categories
+    expected = [texts[:2], texts[2:4], texts[4:]]
+    expected.extend([texts[i] for i in indices] for indices in reasks)
+    assert _sent_prompts(post) == [_build_prompt(chunk, categories, ()) for chunk in expected]
+    assert stats.calls == len(expected)
+
+
+@pytest.mark.asyncio
+async def test_multilingual_omission_after_two_reasks(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = GeminiUnifiedEngine(
+        _keys(), model_name="m", provider="openrouter", call_batch_size=4, concurrency=1
+    )
+    texts = ["sample-a", "sample-b", "sample-c", "sample-d", "نص"]
+    post = _mock_openrouter_posts(
+        monkeypatch,
+        _row_response((0, "a")),
+        _row_response((0, "a"), language="ar"),
+        _row_response((0, "a")),
+        _row_response((0, "a")),
+    )
+    monkeypatch.setattr("imga_core.llm.unified_classifier._ROTATION_RETRY_DELAYS", ())
+
+    with pytest.raises(LLMProviderError, match=r"^MENA classification omitted an input row$"):
+        await engine.classify_unified_batch_async(texts, available_categories=["a"])
+
+    assert _sent_prompts(post) == [
+        _build_prompt(chunk, ["a"], ()) for chunk in (texts[:4], texts[4:], texts[1:4], texts[2:4])
+    ]
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "imga_core.llm.unified_classifier" and record.levelno == logging.WARNING
+    ]
+    assert warnings == [
+        "MENA classification re-ask round=1 missing_rows=3",
+        "MENA classification re-ask round=2 missing_rows=2",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_empty_latin_reask_propagates_no_usable_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = GeminiUnifiedEngine(
+        _keys(), model_name="m", provider="openrouter", call_batch_size=2, concurrency=1
+    )
+    texts = ["sample-a", "sample-b", "نص"]
+    post = _mock_openrouter_posts(
+        monkeypatch,
+        _row_response((1, "a")),
+        _row_response((0, "a"), language="ar"),
+        _row_response(),
+    )
+    monkeypatch.setattr("imga_core.llm.unified_classifier._ROTATION_RETRY_DELAYS", ())
+
+    with pytest.raises(AllKeysExhaustedError) as exc:
+        await engine.classify_unified_batch_async(texts, available_categories=["a"])
+
+    assert isinstance(exc.value.__cause__, LLMProviderError)
+    assert str(exc.value.__cause__) == "Gemini unified response contained no usable entries"
+    assert post.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_arabic_script_omission_retries_the_whole_chunk_through_rotation(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = GeminiUnifiedEngine(_keys(), model_name="m", provider="openrouter")
+    texts = ["نص", "sample-b"]
+    incomplete = _row_response((0, "a"), language="ar")
+    post = _mock_openrouter_posts(monkeypatch, incomplete, incomplete)
+    monkeypatch.setattr("imga_core.llm.unified_classifier._ROTATION_RETRY_DELAYS", (0.0,))
+
+    with pytest.raises(AllKeysExhaustedError) as exc:
+        await engine.classify_unified_batch_async(texts, available_categories=["a"])
+
+    assert isinstance(exc.value.__cause__, LLMProviderError)
+    assert str(exc.value.__cause__) == "MENA response omitted input rows"
+    assert _sent_prompts(post) == [_build_prompt(texts, ["a"], ())] * 2
+    assert any("rotation exhausted" in message for message in caplog.messages)
+    assert not any("re-ask" in message for message in caplog.messages)
+
+
+@pytest.mark.asyncio
+async def test_gemini_mixed_batch_does_not_reask_missing_latin_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = GeminiUnifiedEngine(
+        _keys(),
+        model_name="m",
+        analysis_profile="tr",
+        provider="gemini",
+        call_batch_size=2,
+        concurrency=1,
+    )
+    texts = ["sample-a", "sample-b", "نص"]
+    raw = Mock(
+        side_effect=[
+            _rows_json((0, "a")),
+            _rows_json((0, "a"), language="ar"),
+            _rows_json((0, "a")),
+        ]
+    )
+    monkeypatch.setattr(engine, "_generate_raw_gemini", raw)
+    monkeypatch.setattr("imga_core.llm.unified_classifier._ROTATION_RETRY_DELAYS", ())
+    with pytest.raises(LLMProviderError, match=r"^MENA classification omitted an input row$"):
+        await engine.classify_unified_batch_async(texts, available_categories=["a"])
+    assert [call.args[1] for call in raw.call_args_list] == [
+        _build_prompt(chunk, ["a"], ()) for chunk in (texts[:2], texts[2:])
+    ]
 
 
 def test_map_sdk_error_vocabulary() -> None:
@@ -115,15 +331,13 @@ class _StubUnifiedEngine:
 
     async def classify_unified_batch_async(
         self,
-        texts,
+        texts: list[str],
         *,
-        available_categories,
-        few_shot=(),
-        perspective_options=None,
-        category_descriptions=None,
-    ):
-        from imga_core.llm.unified_classifier import UnifiedBatchStats
-
+        available_categories: list[str],
+        few_shot: tuple[FewShotExample, ...] = (),
+        perspective_options: PerspectiveOptions | None = None,
+        category_descriptions: dict[str, str] | None = None,
+    ) -> tuple[list[UnifiedPrediction], UnifiedBatchStats]:
         predictions = [
             UnifiedPrediction(
                 sentiment_label="POZITIF",
@@ -138,7 +352,7 @@ class _StubUnifiedEngine:
 
 
 class _NeverCalledAnalyzer(SentimentAnalyzer):
-    def analyze_batch(self, texts):  # pragma: no cover — çağrılmamalı
+    def analyze_batch(self, texts: list[str]) -> Never:  # pragma: no cover — çağrılmamalı
         raise AssertionError("unified yolda BERT çağrılmamalı")
 
 
@@ -191,19 +405,18 @@ def test_build_prompt_lists_subcategories_per_main_category() -> None:
     assert "- belirsiz:" not in prompt
 
 
-def _parse_with_raw(raw: str, options=None):
+def _parse_with_raw(
+    raw: str, options: PerspectiveOptions | None = None
+) -> dict[int, UnifiedPrediction]:
     """``_generate_sync``'i ham JSON üstünde koştur (ağ yok)."""
     engine = GeminiUnifiedEngine(_keys(), model_name="test-model")
-    from imga_core.llm.unified_classifier import UnifiedBatchStats
-
-    stats = UnifiedBatchStats()
-    engine._generate_raw_gemini = lambda api_key, prompt, s: raw  # type: ignore[method-assign]
+    engine._generate_raw_gemini = lambda api_key, prompt, stats: raw  # type: ignore[method-assign]
     return engine._generate_sync(
         "key",
         "prompt",
         ["metin"],
         ["kargo", "faturalama", "belirsiz"],
-        stats,
+        UnifiedBatchStats(),
         options,
     )
 
@@ -294,7 +507,6 @@ def test_parse_accepts_json_with_leading_prose() -> None:
 
 def test_parse_still_rejects_garbage() -> None:
     import pytest
-
     from imga_core.llm.base import LLMProviderError
 
     with pytest.raises(LLMProviderError):
@@ -312,7 +524,7 @@ def test_hard_timeout_is_provider_aware() -> None:
 
 @pytest.mark.asyncio
 async def test_rotation_exhaustion_is_retried_before_giving_up(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """21k vakasi 2. perde: ~870 cagrida tek bir saglayici takilmasi
     tek-anahtarli rotasyonu tuketip isi olduruyordu. Chunk 3 denemeye
@@ -321,7 +533,7 @@ async def test_rotation_exhaustion_is_retried_before_giving_up(
     engine = GeminiUnifiedEngine(_keys(), model_name="m", provider="openrouter", call_batch_size=4)
     calls = {"n": 0}
 
-    def flaky(api_key, prompt, chunk, categories, stats, options=None):
+    def flaky(*_args: object) -> dict[int, UnifiedPrediction]:
         calls["n"] += 1
         if calls["n"] < 3:
             raise LLMProviderError("transient upstream stall")
@@ -339,9 +551,7 @@ async def test_rotation_exhaustion_is_retried_before_giving_up(
     async def no_sleep(_delay: float) -> None:
         return None
 
-    import imga_core.llm.unified_classifier as uc
-
-    monkeypatch.setattr(uc.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr("imga_core.llm.unified_classifier.asyncio.sleep", no_sleep)
 
     predictions, _stats = await engine.classify_unified_batch_async(
         ["harika urun"], available_categories=["kargo", "belirsiz"]
@@ -352,13 +562,11 @@ async def test_rotation_exhaustion_is_retried_before_giving_up(
 
 @pytest.mark.asyncio
 async def test_rotation_exhaustion_raises_after_final_attempt(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from imga_core.llm.errors import AllKeysExhaustedError
-
     engine = GeminiUnifiedEngine(_keys(), model_name="m", call_batch_size=4)
 
-    def always_down(api_key, prompt, chunk, categories, stats, options=None):
+    def always_down(*_args: object) -> Never:
         raise LLMProviderError("hard down")
 
     monkeypatch.setattr(engine, "_generate_sync", always_down)
@@ -366,62 +574,267 @@ async def test_rotation_exhaustion_raises_after_final_attempt(
     async def no_sleep(_delay: float) -> None:
         return None
 
-    import imga_core.llm.unified_classifier as uc
-
-    monkeypatch.setattr(uc.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr("imga_core.llm.unified_classifier.asyncio.sleep", no_sleep)
 
     with pytest.raises(AllKeysExhaustedError):
         await engine.classify_unified_batch_async(["metin"], available_categories=["kargo"])
 
 
-def test_openrouter_payload_bounds_max_tokens(monkeypatch) -> None:
-    """max_tokens gonderilmeyince OpenRouter model maksimumunu (65k)
-    varsayip dusuk bakiyede her istegi 402 ile kesiyordu (afford
-    kontrolu). Cikti tavani acikca sinirlanir."""
-    import httpx
+def _openrouter_body(content: str, finish: str) -> dict[str, object]:
+    return {
+        "provider": "test-upstream",
+        "choices": [{"message": {"content": content}, "finish_reason": finish}],
+        "usage": {
+            "prompt_tokens": 47,
+            "completion_tokens": 83,
+            "completion_tokens_details": {"reasoning_tokens": 62},
+        },
+    }
 
-    captured: dict = {}
 
-    class _FakeResp:
-        status_code = 200
+def _mock_openrouter_posts(monkeypatch: pytest.MonkeyPatch, *bodies: dict[str, object]) -> Mock:
+    post = Mock(side_effect=[httpx.Response(200, json=body) for body in bodies])
+    monkeypatch.setattr(httpx.Client, "post", post)
+    return post
 
-        def json(self):
-            return {
-                "choices": [{"message": {"content": "[]"}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-            }
 
-        @property
-        def text(self):
-            return "[]"
+@pytest.fixture
+def attempt_log(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> pytest.LogCaptureFixture:
+    clock = Mock()
+    clock.monotonic.side_effect = [10.0, 11.26]
+    monkeypatch.setattr("imga_core.llm.unified_classifier.time", clock)
+    caplog.set_level(logging.DEBUG, logger="imga_core.llm.unified_classifier")
+    return caplog
 
-    class _FakeClient:
-        def __init__(self, *a, **k): ...
-        def __enter__(self):
-            return self
 
-        def __exit__(self, *a):
-            return False
+def _assert_attempt_log(caplog: pytest.LogCaptureFixture, fields: str) -> None:
+    records = [
+        record for record in caplog.records if record.name == "imga_core.llm.unified_classifier"
+    ]
+    for record in records:
+        for marker in ("prompt-marker", "answer-marker", "key-marker"):
+            assert marker not in record.getMessage()
+    assert [record.getMessage() for record in records if record.levelno == logging.INFO] == [
+        f"openrouter unified call model=test-model {fields} seconds=1.3"
+    ]
 
-        def post(self, url, headers=None, json=None):
-            captured.update(json or {})
-            return _FakeResp()
 
-    monkeypatch.setattr(httpx, "Client", _FakeClient)
-    from imga_core.llm.unified_classifier import (
-        _OPENROUTER_MAX_OUTPUT_TOKENS,
-        GeminiUnifiedEngine,
-        UnifiedBatchStats,
+@pytest.mark.parametrize("content", ["", "partial-answer-marker"], ids=["empty", "partial"])
+def test_openrouter_truncated_response(
+    monkeypatch: pytest.MonkeyPatch, attempt_log: pytest.LogCaptureFixture, content: str
+) -> None:
+    post = _mock_openrouter_posts(monkeypatch, _openrouter_body(content, "length"))
+    engine = GeminiUnifiedEngine(_keys(), model_name="test-model", provider="openrouter")
+    stats = UnifiedBatchStats()
+    with pytest.raises(LLMProviderError, match="truncated") as err:
+        engine._generate_raw_openrouter("key-marker", "prompt-marker", stats)
+
+    for detail in ("finish_reason=length", "output_tokens=83", "max_tokens=32768"):
+        assert detail in str(err.value)
+    assert stats == UnifiedBatchStats(calls=0, failed_calls=1, input_tokens=47, output_tokens=83)
+    payload = post.call_args.kwargs["json"]
+    assert payload["max_tokens"] == 32768
+    assert "reasoning" not in payload
+    _assert_attempt_log(
+        attempt_log,
+        "upstream=test-upstream status=200 finish=length input_tokens=47 "
+        "output_tokens=83 reasoning_tokens=62 outcome=LLMProviderError",
     )
 
-    engine = GeminiUnifiedEngine(_keys(), model_name="m", provider="openrouter")
-    import contextlib
 
-    with contextlib.suppress(Exception):
-        # icerik parse'i test disi; payload yakalandiktan sonrasi onemsiz
-        engine._generate_raw_openrouter("k", "p", UnifiedBatchStats())
-    assert captured.get("max_tokens") == _OPENROUTER_MAX_OUTPUT_TOKENS
-    assert captured["max_tokens"] <= 16384
+def test_openrouter_success_logs_only_metadata(
+    monkeypatch: pytest.MonkeyPatch, attempt_log: pytest.LogCaptureFixture
+) -> None:
+    _mock_openrouter_posts(monkeypatch, _openrouter_body("answer-marker", "stop"))
+    engine = GeminiUnifiedEngine(_keys(), model_name="test-model", provider="openrouter")
+    stats = UnifiedBatchStats()
+    raw = engine._generate_raw_openrouter("key-marker", "prompt-marker", stats)
+    assert raw == "answer-marker"
+    assert stats == UnifiedBatchStats(calls=1, failed_calls=0, input_tokens=47, output_tokens=83)
+    _assert_attempt_log(
+        attempt_log,
+        "upstream=test-upstream status=200 finish=stop input_tokens=47 "
+        "output_tokens=83 reasoning_tokens=62 outcome=ok",
+    )
+
+
+def test_openrouter_stats_accept_numeric_strings_but_log_missing_counts(
+    monkeypatch: pytest.MonkeyPatch, attempt_log: pytest.LogCaptureFixture
+) -> None:
+    body = _openrouter_body("answer-marker", "stop")
+    body["usage"] = {"prompt_tokens": "47", "completion_tokens": "83"}
+    _mock_openrouter_posts(monkeypatch, body)
+    engine = GeminiUnifiedEngine(_keys(), model_name="test-model", provider="openrouter")
+    stats = UnifiedBatchStats()
+    engine._generate_raw_openrouter("key-marker", "prompt-marker", stats)
+    assert (stats.input_tokens, stats.output_tokens) == (47, 83)
+    _assert_attempt_log(
+        attempt_log,
+        "upstream=test-upstream status=200 finish=stop input_tokens=- "
+        "output_tokens=- reasoning_tokens=- outcome=ok",
+    )
+
+
+def test_openrouter_empty_response_logs_finish_and_handles_invalid_usage(
+    monkeypatch: pytest.MonkeyPatch, attempt_log: pytest.LogCaptureFixture
+) -> None:
+    body = _openrouter_body(" ", "content_filter")
+    body.update(provider=17, usage={"completion_tokens": "83", "completion_tokens_details": []})
+    _mock_openrouter_posts(monkeypatch, body)
+    engine = GeminiUnifiedEngine(_keys(), model_name="test-model", provider="openrouter")
+    stats = UnifiedBatchStats()
+    with pytest.raises(
+        LLMProviderError, match=r"Empty response text from OpenRouter.*content_filter"
+    ):
+        engine._generate_raw_openrouter("key-marker", "prompt-marker", stats)
+    assert stats == UnifiedBatchStats(calls=0, failed_calls=1, output_tokens=83)
+    _assert_attempt_log(
+        attempt_log,
+        "upstream=- status=200 finish=content_filter input_tokens=- "
+        "output_tokens=- reasoning_tokens=- outcome=LLMProviderError",
+    )
+
+
+@pytest.mark.parametrize("no_choices", [False, True], ids=["empty-content", "no-choices"])
+def test_openrouter_unusable_answer_still_counts_usage(
+    monkeypatch: pytest.MonkeyPatch, no_choices: bool
+) -> None:
+    body = _openrouter_body("", "stop")
+    if no_choices:
+        body["choices"] = []
+    _mock_openrouter_posts(monkeypatch, body)
+    engine = GeminiUnifiedEngine(_keys(), model_name="test-model", provider="openrouter")
+    stats = UnifiedBatchStats()
+    with pytest.raises(
+        LLMProviderError, match="no choices" if no_choices else "Empty response text"
+    ):
+        engine._generate_raw_openrouter("key-marker", "prompt-marker", stats)
+    assert stats == UnifiedBatchStats(calls=0, failed_calls=1, input_tokens=47, output_tokens=83)
+
+
+@pytest.mark.parametrize(
+    ("content", "finish", "error_type", "message"),
+    [
+        ("valid", "stop", ValueError, "invalid literal for int() with base 10: 'answer-marker'"),
+        (
+            "partial",
+            "length",
+            LLMProviderError,
+            "OpenRouter unified call truncated (finish_reason=length, output_tokens=83, max_tokens=32768)",
+        ),
+        (
+            "",
+            "stop",
+            LLMProviderError,
+            "OpenRouter unified call failed: Empty response text from OpenRouter (finish_reason=stop)",
+        ),
+    ],
+    ids=["valid-content", "truncated", "empty-content"],
+)
+def test_openrouter_invalid_token_count_preserves_response_error(
+    monkeypatch: pytest.MonkeyPatch,
+    attempt_log: pytest.LogCaptureFixture,
+    content: str,
+    finish: str,
+    error_type: type[Exception],
+    message: str,
+) -> None:
+    body = _openrouter_body(content, finish)
+    body["usage"] = {"prompt_tokens": "answer-marker", "completion_tokens": 83}
+    _mock_openrouter_posts(monkeypatch, body)
+    engine = GeminiUnifiedEngine(_keys(), model_name="test-model", provider="openrouter")
+    stats = UnifiedBatchStats()
+    with pytest.raises(error_type) as err:
+        engine._generate_raw_openrouter("key-marker", "prompt-marker", stats)
+    assert str(err.value) == message
+    assert stats == UnifiedBatchStats(calls=0, failed_calls=1)
+    _assert_attempt_log(
+        attempt_log,
+        f"upstream=test-upstream status=200 finish={finish} input_tokens=- "
+        f"output_tokens=83 reasoning_tokens=- outcome={error_type.__name__}",
+    )
+
+
+@pytest.mark.parametrize(
+    ("reply", "error_type", "message", "status", "outcome"),
+    [
+        (httpx.Response(429), RateLimitError, "Rate limit exceeded", "429", "RateLimitError"),
+        (
+            httpx.ReadTimeout("answer-marker"),
+            LLMProviderError,
+            "OpenRouter unified call failed: answer-marker",
+            "-",
+            "ReadTimeout",
+        ),
+        (
+            httpx.Response(200, text="answer-marker"),
+            LLMProviderError,
+            "OpenRouter unified call failed: OpenRouter returned non-JSON body: 'answer-marker'",
+            "200",
+            "MalformedResponseError",
+        ),
+        (
+            httpx.Response(503, text="answer-marker"),
+            LLMProviderError,
+            "OpenRouter API call failed: HTTP 503 answer-marker",
+            "503",
+            "LLMProviderError",
+        ),
+        (
+            httpx.Response(200, json={"error": {"message": "answer-marker"}}),
+            LLMProviderError,
+            "OpenRouter API call failed: answer-marker",
+            "200",
+            "LLMProviderError",
+        ),
+    ],
+    ids=["http-429", "read-timeout", "non-json", "http-503", "error-envelope"],
+)
+def test_openrouter_failed_attempt_logs_original_error_and_status(
+    monkeypatch: pytest.MonkeyPatch,
+    attempt_log: pytest.LogCaptureFixture,
+    reply: httpx.Response | httpx.ReadTimeout,
+    error_type: type[Exception],
+    message: str,
+    status: str,
+    outcome: str,
+) -> None:
+    monkeypatch.setattr(httpx.Client, "post", Mock(side_effect=[reply]))
+    engine = GeminiUnifiedEngine(_keys(), model_name="test-model", provider="openrouter")
+    stats = UnifiedBatchStats()
+    with pytest.raises(error_type) as err:
+        engine._generate_raw_openrouter("key-marker", "prompt-marker", stats)
+    assert str(err.value) == message
+    if isinstance(reply, httpx.ReadTimeout):
+        assert err.value.__cause__ is reply
+    assert stats == UnifiedBatchStats(calls=0, failed_calls=1)
+    _assert_attempt_log(
+        attempt_log,
+        f"upstream=- status={status} finish=- input_tokens=- "
+        f"output_tokens=- reasoning_tokens=- outcome={outcome}",
+    )
+
+
+@pytest.mark.asyncio
+async def test_openrouter_chunk_retry_recovers_from_truncation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    post = _mock_openrouter_posts(
+        monkeypatch,
+        _openrouter_body('[{"i":0,"s":"NEGATIF","sc":-1,"c":"kargo","cc":1}]', "length"),
+        _openrouter_body('[{"i":0,"s":"POZITIF","sc":1,"c":"kargo","cc":1}]', "stop"),
+    )
+    monkeypatch.setattr("imga_core.llm.unified_classifier._ROTATION_RETRY_DELAYS", (0.0,))
+    engine = GeminiUnifiedEngine(_keys(), model_name="test-model", provider="openrouter")
+    predictions, stats = await engine.classify_unified_batch_async(
+        ["test"], available_categories=["kargo"]
+    )
+    assert post.call_count == 2
+    assert [row.sentiment_label for row in predictions] == ["POZITIF"]
+    assert (stats.calls, stats.failed_calls) == (1, 1)
+    assert (stats.input_tokens, stats.output_tokens) == (94, 166)
 
 
 # --- 2026-10-14 — müşteri yolculuğu aşaması ("j") ---------------------------
