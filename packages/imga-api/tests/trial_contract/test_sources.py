@@ -94,7 +94,12 @@ def send(
 
 @pytest.mark.parametrize(
     ("first_source", "second_source"),
-    [("excel", "twitter"), ("twitter", "google_play"), ("google_play", "app_store")],
+    [
+        ("excel", "twitter"),
+        ("twitter", "google_play"),
+        ("google_play", "app_store"),
+        ("app_store", "trendyol"),
+    ],
 )
 def test_source_changes_produce_distinct_results(
     source_client: tuple[TestClient, str], first_source: str, second_source: str
