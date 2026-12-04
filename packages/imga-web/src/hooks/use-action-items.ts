@@ -1,7 +1,12 @@
 // Sprint 8.3.10 — action items CRUD + extract-from-report hook.
 // Sprint 9.1 A — archive (soft delete), restore, audit-timeline.
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type UseMutationOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 
 import { apiRequest } from "@/lib/api-client";
 import type {
@@ -58,7 +63,12 @@ export function useActionItems(filters: ListFilters = {}) {
   });
 }
 
-export function useCreateActionItem() {
+export function useCreateActionItem(
+  options?: Pick<
+    UseMutationOptions<ActionItem, Error, ActionItemCreateRequest>,
+    "mutationFn" | "networkMode"
+  >,
+) {
   const qc = useQueryClient();
   return useMutation<ActionItem, Error, ActionItemCreateRequest>({
     mutationFn: (body) =>
@@ -66,6 +76,7 @@ export function useCreateActionItem() {
         method: "POST",
         body,
       }),
+    ...options,
     onSuccess: () => qc.invalidateQueries({ queryKey: QUERY_KEY }),
   });
 }

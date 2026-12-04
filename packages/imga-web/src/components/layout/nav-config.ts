@@ -41,6 +41,7 @@ export interface NavItem {
   label: string;
   href: string;
   icon: LucideIcon;
+  exact?: boolean;
   /** Sprint 9.9 — Madde 3 (UML feedback): bazı item'lar görsel
    *  olarak kendi mini-grubu gibi durmalı (Manuel Analiz + Toplu
    *  Yükleme = "Veri Yükle"). `subgroup` aynı stringi taşıyan
@@ -100,7 +101,8 @@ export const NAV_SECTIONS: ReadonlyArray<NavSection> = [
     items: [
       // 2026-10-15 — veri asistanı: soruya kanıtlı yanıt (/assistant).
       { label: "assistant.nav", href: "/assistant", icon: Bot },
-      { label: "shell.nav.insights", href: "/insights", icon: TrendingUp },
+      { label: "shell.nav.insights", href: "/insights", icon: TrendingUp, exact: true },
+      { label: "shell.nav.commerceInsights", href: "/insights/commerce", icon: ShoppingBag },
       // WS4 (2026-08-18) — dönem karşılaştırma, İçgörüler'in yanında.
       { label: "shell.nav.compare", href: "/compare", icon: ArrowLeftRight },
       // Madde 4 — "Analizler" → "Analiz Arşivi"

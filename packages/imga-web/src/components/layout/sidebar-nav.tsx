@@ -165,7 +165,7 @@ function SidebarSection({
             ) : null}
             <SidebarNavLink
               item={item}
-              isActive={isActiveLink(pathname, item.href)}
+                isActive={isActiveLink(pathname, item)}
               collapsed={collapsed}
               indented={indented}
               onNavigate={onNavigate}
@@ -177,8 +177,8 @@ function SidebarSection({
   );
 }
 
-function isActiveLink(pathname: string, href: string): boolean {
-  if (href === "/") return pathname === "/";
+function isActiveLink(pathname: string, { href, exact }: NavItem): boolean {
+  if (exact || href === "/") return pathname === href;
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
