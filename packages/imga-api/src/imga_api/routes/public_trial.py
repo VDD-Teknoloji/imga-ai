@@ -73,7 +73,7 @@ router = APIRouter(prefix="/public/trial", tags=["Public Trial"])
 # probing directly) doesn't drag the server through a 100 MB CSV.
 TRIAL_MAX_FILE_BYTES = 1 * 1024 * 1024
 _TRIAL_UPLOAD_NAMESPACE = UUID("95df4939-1fab-4329-bde7-ca109db85884")
-TrialSource = Literal["excel", "twitter", "google_play", "app_store"]
+TrialSource = Literal["excel", "twitter", "google_play", "app_store", "trendyol"]
 
 
 class TrialAnalyzeResponse(BaseModel):
