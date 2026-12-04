@@ -437,6 +437,11 @@ async def test_missing_key_and_invalid_evidence(
             [("Ambalaj", [2, 3, 4])],
             id="textual-references",
         ),
+        pytest.param(
+            [_finding(1) | {"title": "Amba\x00laj\ud800"}],
+            [("Ambalaj", [1])],
+            id="unstorable-characters",
+        ),
     ],
 )
 async def test_generation_stores_normalised_findings(

@@ -66,7 +66,10 @@ export function CommerceStatsContent({ stats }: { stats: CommerceStats }) {
                 label: product,
                 count,
                 negative,
-                href: `/reviews?${new URLSearchParams({ product_lines: product })}`,
+                // The archive filter reads this parameter as a comma-separated list.
+                href: product.includes(",")
+                  ? undefined
+                  : `/reviews?${new URLSearchParams({ product_lines: product })}`,
               }))}
             />
           )}

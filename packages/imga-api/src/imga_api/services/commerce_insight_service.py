@@ -86,7 +86,11 @@ def _commerce_prompts(
 
 
 def _bounded_text(value: object, limit: int) -> str:
-    return _masked_line(value)[:limit] if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        return ""
+    # jsonb rejects NUL and lone surrogates; a model answer can carry both as JSON escapes.
+    storable = value.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+    return _masked_line(storable)[:limit]
 
 
 def _ref_number(ref: object) -> int | None:
