@@ -20,14 +20,18 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     CHAR,
+    CheckConstraint,
     Computed,
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
+    Index,
     SmallInteger,
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -70,6 +74,35 @@ class ReviewDecision(StrEnum):
 
 class Review(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "reviews"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "connection_id"],
+            ["data_connections.tenant_id", "data_connections.id"],
+            name="fk_review_connection_scope",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        CheckConstraint("star_rating BETWEEN 1 AND 5", name="ck_reviews_star_rating"),
+        Index(
+            "uq_reviews_connection_external",
+            "tenant_id",
+            "connection_id",
+            "external_id",
+            unique=True,
+            postgresql_where=text("external_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_reviews_connection_id",
+            "connection_id",
+            postgresql_where=text("connection_id IS NOT NULL"),
+        ),
+    )
+
+    external_id: Mapped[str | None] = mapped_column(String(160))
+    star_rating: Mapped[int | None] = mapped_column(SmallInteger)
+    connection_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("data_connections.id", name="fk_review_connection", ondelete="SET NULL")
+    )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
     tenant_id: Mapped[UUID] = mapped_column(

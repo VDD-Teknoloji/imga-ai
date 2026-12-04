@@ -36,6 +36,7 @@ from imga_api.routes import auth as auth_routes
 from imga_api.routes import invitations as public_invitation_routes
 from imga_api.routes import metric_definitions as metric_definitions_routes
 from imga_api.routes import public_trial as public_trial_routes
+from imga_api.routes import public_trial_trendyol as public_trial_trendyol_routes
 from imga_api.routes import tenant_action_items as tenant_action_items_routes
 from imga_api.routes import tenant_analytics as tenant_analytics_routes
 from imga_api.routes import tenant_analyze as tenant_analyze_routes
@@ -87,6 +88,7 @@ from imga_api.routes import (
     tenant_ticket_routing as tenant_ticket_routing_routes,
 )
 from imga_api.routes import tenant_trend_alerts as tenant_trend_alerts_routes
+from imga_api.routes import tenant_trendyol as tenant_trendyol_routes
 from imga_api.routes import tenant_twitter as tenant_twitter_routes
 from imga_api.routes import tickets as tickets_routes
 from imga_api.routes.admin import audit_logs as admin_audit_logs_routes
@@ -300,6 +302,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         app.state.arq_pool = None
 
+    if app.state.arq_pool is None:
+        from imga_api.workers.connection_sync import connector_sync_tick
+
+        scheduler.add_job(
+            connector_sync_tick, "interval", minutes=10,
+            args=[{"worker_context": worker_context, "scheduler": scheduler}],
+            id="connector-sync-tick", max_instances=1, coalesce=True,
+        )
+
     try:
         yield
     finally:
@@ -421,6 +432,7 @@ app.include_router(tenant_batch_routes.router)
 app.include_router(tenant_batch_progress_routes.router)
 # "Twitter'dan Çek" — X'ten çekip aynı batch pipeline'a veren uç.
 app.include_router(tenant_twitter_routes.router)
+app.include_router(tenant_trendyol_routes.router)
 app.include_router(tenant_reviews_routes.router)
 app.include_router(tenant_reports_routes.router)
 app.include_router(tenant_analytics_routes.router)
@@ -459,6 +471,7 @@ app.include_router(admin_audit_logs_routes.router)
 app.include_router(public_invitation_routes.router)
 # Sprint 9.7 — imga.ai marketing-site trial proxy.
 app.include_router(public_trial_routes.router)
+app.include_router(public_trial_trendyol_routes.router)
 # Sprint 9.2 A — public KPI metric registry.
 app.include_router(metric_definitions_routes.router)
 # Sprint 9.3 — governance + dimensions + decisions + prompt templates.

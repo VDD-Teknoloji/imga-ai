@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from imga_core.parsers import detect_nps_column, parse_nps_value
 from imga_core.text_utils import normalize_turkish
@@ -57,6 +58,7 @@ from imga_api.services.smart_parser.detectors.turkish_date import (
     DATE_HEADER_PATTERNS,
     parse_date_value,
 )
+from imga_api.services.source_record import CONNECTOR_COLUMNS
 
 
 class FileParseError(Exception):
@@ -163,6 +165,20 @@ class ParsedRow:
     source_url: str | None = None
     source_meta: dict[str, int] | None = None
     customer_external_id: str | None = None
+    external_id: str | None = None
+    connection_id: UUID | None = None
+    star_rating: int | None = None
+
+    @property
+    def connector_fields(self) -> dict[str, object]:
+        if self.external_id is None:
+            return {}
+        fields: dict[str, object] = {"external_id": self.external_id}
+        if self.connection_id is not None:
+            fields["connection_id"] = self.connection_id
+        if self.star_rating is not None:
+            fields["star_rating"] = self.star_rating
+        return fields
 
 
 _CUSTOMER_ID_HEADERS = {
@@ -805,6 +821,35 @@ def _iter_xlsx(
         workbook.close()
 
 
+def _iter_connector_csv(path: Path, connection_id: UUID | None) -> Iterator[ParsedRow]:
+    with path.open("r", encoding="utf-8-sig", newline="") as fh:
+        reader = csv.reader(fh)
+        header = next(reader, [])
+        if tuple(header) != CONNECTOR_COLUMNS:
+            raise FileParseError("Bağlantı dosyasının başlıkları geçersiz.")
+        for number, cells in enumerate(reader, start=1):
+            if len(cells) != len(CONNECTOR_COLUMNS):
+                raise FileParseError(f"Bağlantı dosyasının {number}. satırı geçersiz.")
+            text, date, source, url, channel, product, _, external_id, stars = cells
+            if not external_id or len(external_id) > 160:
+                raise FileParseError(f"{number}. satırda dış kimlik geçersiz.")
+            if stars and stars not in ("1", "2", "3", "4", "5"):
+                raise FileParseError(f"{number}. satırda yıldız puanı geçersiz.")
+            yield ParsedRow(
+                row_number=number,
+                text=text,
+                source=source,
+                review_date=parse_date_value(date),
+                source_url=parse_source_url(url),
+                channel=channel or None,
+                product_line=product or None,
+                customer_external_id=_customer_id(header, cells),
+                external_id=external_id,
+                connection_id=connection_id,
+                star_rating=int(stars) if stars else None,
+            )
+
+
 def iter_rows(
     path: Path,
     *,
@@ -813,6 +858,8 @@ def iter_rows(
     dimension_mapping: dict[str, str] | None = None,
     fact_mapping: dict[str, str] | None = None,
     date_column: str | None = None,
+    import_profile: str | None = None,
+    connection_id: UUID | None = None,
 ) -> Iterator[ParsedRow]:
     """Stream rows from a CSV or XLSX upload.
 
@@ -840,6 +887,8 @@ def iter_rows(
     rows. ``ParsedRow.review_date`` is None whenever neither path
     resolves a column or the row's own cell doesn't parse.
     """
+    if import_profile == "connector_v1":
+        return _iter_connector_csv(path, connection_id)
     suffix = path.suffix.lower()
     if suffix == ".csv":
         return _iter_csv(

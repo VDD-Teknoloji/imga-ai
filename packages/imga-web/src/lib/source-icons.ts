@@ -22,6 +22,7 @@ import {
   Mail,
   MessageSquare,
   Phone,
+  ShoppingBag,
   Star,
   Store,
   type LucideIcon,
@@ -32,6 +33,7 @@ import { XLogo } from "@/components/icons/x-logo";
 const SOURCE_PATTERNS: readonly RegExp[] = [
   /mail|e-?posta|eposta/,
   /twitter|\bx\b/,
+  /trendyol/,
   /widget|feedback|form|anket/,
   /store|mağaza|magaza|shop/,
   /phone|telefon|çağrı|cagri|call ?center/,
@@ -44,6 +46,7 @@ const SOURCE_PATTERNS: readonly RegExp[] = [
 export const SOURCE_ICONS: readonly LucideIcon[] = [
   Mail,
   XLogo,
+  ShoppingBag,
   MessageSquare,
   Store,
   Phone,

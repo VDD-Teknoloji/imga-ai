@@ -26,7 +26,18 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -49,6 +60,24 @@ class AnalyzeBatchJob(Base):
     a separate cron, but ``file_path`` survives as audit trail."""
 
     __tablename__ = "analyze_batch_jobs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "connection_id"],
+            ["data_connections.tenant_id", "data_connections.id"],
+            name="fk_batch_connection_scope",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        UniqueConstraint("tenant_id", "connection_id", "id", name="uq_batch_connection_id"),
+        Index(
+            "ix_batch_connection_id", "connection_id", postgresql_where=text("connection_id IS NOT NULL")
+        ),
+    )
+
+    import_profile: Mapped[str | None] = mapped_column(String(32))
+    connection_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("data_connections.id", name="fk_batch_connection", ondelete="SET NULL")
+    )
 
     id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), primary_key=True, default=uuid4

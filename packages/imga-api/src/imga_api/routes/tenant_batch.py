@@ -27,6 +27,7 @@ from fastapi import (
     UploadFile,
     status,
 )
+from fastapi.responses import JSONResponse
 from imga_core.llm import AllKeysExhaustedError, LLMError
 from imga_core.text_utils import normalize_turkish
 from imga_db.models import AnalyzeBatchJob, BatchJobStatus, UserTenantRole
@@ -841,7 +842,7 @@ async def cancel_batch(
     ),
     responses={
         404: {"description": "Job not found."},
-        409: {"description": "Job not in a retryable state."},
+        409: {"description": "Job not in a retryable state or belongs to a data connection."},
     },
 )
 async def retry_batch(
@@ -849,13 +850,18 @@ async def retry_batch(
     request: Request,
     current: Annotated[CurrentUser, _TenantMember],
     app_session: Annotated[AsyncSession, Depends(get_app_session)],
-) -> BatchJobResponse:
+) -> BatchJobResponse | JSONResponse:
     _require_active_tenant(current)
     async with app_session.begin():
         await bind_tenant(app_session, current)
         audit = AuditService(app_session)
         service = BatchAnalyzeService(app_session, audit)
         try:
+            job = await service.get_job(job_id)
+            if job.connection_id is not None:
+                return JSONResponse(
+                    {"code": "connector_batch_not_retryable"}, status_code=status.HTTP_409_CONFLICT
+                )
             job = await service.retry_job(
                 job_id=job_id,
                 actor_user_id=current.user_id,
