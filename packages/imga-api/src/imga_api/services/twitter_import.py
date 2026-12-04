@@ -56,6 +56,35 @@ MIN_TEXT_LENGTH = 5
 MIN_TERM_LENGTH = 2
 
 _URL_RE = re.compile(r"https?://\S+")
+_KNOWN_TLDS = (
+    "com.tr",
+    "net.tr",
+    "org.tr",
+    "gov.tr",
+    "edu.tr",
+    "com",
+    "net",
+    "org",
+    "io",
+    "co",
+    "app",
+    "dev",
+    "ai",
+    "info",
+    "biz",
+    "tv",
+    "me",
+    "ly",
+    "tr",
+)
+_STRICT_URL_RE = re.compile(
+    r"(?<![\w-])(?<![\w-]\.)(?:(?:[a-z][a-z0-9+.-]*://|www\.)\S+"
+    r"|(?P<host>(?P<labels>[\w-]+(?:\.[\w-]+)*?)\."
+    rf"(?:{'|'.join(map(re.escape, _KNOWN_TLDS))}))"
+    r"(?![\w-]|\.[\w-])(?::\d+)?(?:[/?#]\S*)?)",
+    re.IGNORECASE,
+)
+_MENTION_RE = re.compile(r"@\w+")
 _LEADING_MENTIONS_RE = re.compile(r"^(?:@\w+\s+)+")
 _WS_RE = re.compile(r"\s+")
 # item["url"]'den id çıkarımı — KVKK: yalnız sayısal id alınır, hesap
@@ -420,18 +449,58 @@ def is_collab_hashtag(raw_text: str) -> bool:
     return False
 
 
+def _strict_text_and_hosts(raw_text: str) -> tuple[str, set[str]]:
+    literal_hosts: set[str] = set()
+
+    def replace_link(match: re.Match[str]) -> str:
+        labels = match.group("labels")
+        if labels is None or (match.start() and raw_text[match.start() - 1] == "@"):
+            return " "
+        literal_hosts.add(normalize_header(match.group("host")))
+        return " " + labels.replace(".", " ") + " "
+
+    return _STRICT_URL_RE.sub(replace_link, raw_text), literal_hosts
+
+
+def _matches_token_start(folded: str, term: str, literal_hosts: set[str]) -> bool:
+    needle = normalize_header(term)
+    if re.search(r"(?:^|[\W_])" + re.escape(needle), folded):
+        return True
+    # destek.n11.com için n11.com da geçerli; yalnız TLD bir marka terimi sayılmaz.
+    if "." not in needle or needle in _KNOWN_TLDS:
+        return False
+    return any(host == needle or host.endswith("." + needle) for host in literal_hosts)
+
+
 def tweet_matches_terms(
     raw_text: str,
     terms: SearchTerms,
     official_handle: str | None,
     *,
     in_reply_to: str | None = None,
+    strict_match: bool = False,
 ) -> bool:
     """Alaka kuralı: pozitif terimlerden biri HAM metinde (mention'lar
     atılmadan önce) geçiyor ya da gönderi resmi hesaba yazılmış
     (``@hesap`` metinde ya da yanıt hedefi). Karşılaştırma büyük/küçük
     harf, Türkçe İ/ı ve aksan duyarsız düz alt-dizi eşleşmesidir —
-    "Karaca'nın" da "#karacahome" da eşleşir."""
+    "Karaca'nın" da "#karacahome" da eşleşir. Demo modunda bağlantı
+    yolları ve hesap adları terim sayılmaz; çıplak alan adlarındaki
+    marka sözcükleri korunur."""
+    if strict_match:
+        without_urls, literal_hosts = _strict_text_and_hosts(raw_text)
+        own_text = normalize_header(_MENTION_RE.sub(" ", without_urls))
+        if any(_matches_token_start(own_text, term, literal_hosts) for term in terms.negative):
+            return False
+        if any(_matches_token_start(own_text, term, literal_hosts) for term in terms.positive):
+            return True
+        handle = (official_handle or "").lstrip("@").strip().lower()
+        if not handle:
+            return False
+        if in_reply_to and normalize_header(in_reply_to.lstrip("@")) == normalize_header(handle):
+            return True
+        return re.search(rf"(?<!\w)@{re.escape(handle)}(?!\w)", without_urls.lower()) is not None
+
     folded = normalize_header(raw_text)
     for term in terms.positive:
         if normalize_header(term) in folded:
@@ -453,12 +522,16 @@ async def fetch_tweets(
     exclude_handle: str | None = None,
     on_page: Callable[[TwitterFetchProgress], Awaitable[None]] | None = None,
     max_pages: int = MAX_PAGES,
+    strict_match: bool = False,
+    deadline: float | None = None,
 ) -> TwitterFetchResult:
     """En yeni tweetlerden ``count`` temiz metin + tarih + bağlantı topla.
 
     İlk sayfa hatası ``TwitterFetchError`` olarak yükselir; sonraki
     sayfalardaki hatalar eldeki kısmi sonuçla sessizce döner (yarım
     veri, sıfır veriden iyidir — batch pipeline gerisini halleder).
+    ``deadline`` olay döngüsünün saatindedir. Süre dolunca tamamlanan
+    sayfalar döner; ilk sayfa henüz alınmamışsa ``TimeoutError`` yükselir.
     Sırayla iki filtre uygulanır: önce ``is_collab_hashtag``
     (``excluded_collab``'a sayılır — işbirlikli/sponsorlu bir gönderi
     marka hakkında olsa bile müşteri sesi değildir, alaka hakemine hiç
@@ -488,85 +561,99 @@ async def fetch_tweets(
     oldest_at: datetime | None = None
     newest_at: datetime | None = None
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(25.0)) as client:
-        while len(tweets) < count and pages < max_pages:
-            params: dict[str, str] = {"query": query, "queryType": "Latest"}
-            if cursor:
-                params["cursor"] = cursor
-            try:
-                resp = await client.get(SEARCH_URL, params=params, headers={"x-api-key": api_key})
-                resp.raise_for_status()
-                payload = resp.json()
-            except (httpx.HTTPError, ValueError) as exc:
-                if pages == 0:
-                    raise TwitterFetchError(str(exc)) from exc
-                break
-
-            batch = payload.get("tweets") or []
-            fetched_total += len(batch)
-            for item in batch:
-                raw_text = str(item.get("text") or "")
-                if is_collab_hashtag(raw_text):
-                    excluded_collab += 1
-                    continue
-                reply_to = item.get("inReplyToUsername")
-                if not tweet_matches_terms(
-                    raw_text,
-                    terms,
-                    exclude_handle,
-                    in_reply_to=str(reply_to) if reply_to else None,
-                ):
-                    filtered_out += 1
-                    continue
-                cleaned = clean_tweet_text(raw_text)
-                key = cleaned.lower()
-                if len(cleaned) >= MIN_TEXT_LENGTH and key not in seen:
-                    seen.add(key)
-                    created_at = parse_tweet_created_at(
-                        item.get("createdAt") or item.get("created_at")
-                    )
-                    if created_at is not None:
-                        if oldest_at is None or created_at < oldest_at:
-                            oldest_at = created_at
-                        if newest_at is None or created_at > newest_at:
-                            newest_at = created_at
-                    tweets.append(
-                        TwitterTweet(
-                            text=cleaned,
-                            created_at=created_at,
-                            url=tweet_url_from_item(item),
-                            raw_text=_WS_RE.sub(" ", raw_text).strip(),
-                            like_count=_coerce_engagement_count(item.get("likeCount")),
-                            retweet_count=_coerce_engagement_count(item.get("retweetCount")),
-                            reply_count=_coerce_engagement_count(item.get("replyCount")),
-                            view_count=_coerce_engagement_count(item.get("viewCount")),
-                        )
-                    )
-                    if len(tweets) >= count:
-                        break
-            pages += 1
-
-            if on_page is not None:
+    budget = asyncio.timeout_at(deadline)
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(25.0)) as client, budget:
+            while len(tweets) < count and pages < max_pages:
+                if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+                    if pages == 0:
+                        raise TimeoutError
+                    break
+                params: dict[str, str] = {"query": query, "queryType": "Latest"}
+                if cursor:
+                    params["cursor"] = cursor
                 try:
-                    await on_page(
-                        TwitterFetchProgress(
-                            pages_done=pages,
-                            fetched_total=fetched_total,
-                            tweets_found=len(tweets),
-                            filtered_out=filtered_out,
-                            excluded_collab=excluded_collab,
-                            oldest_tweet_at=oldest_at,
-                            newest_tweet_at=newest_at,
-                        )
+                    resp = await client.get(
+                        SEARCH_URL, params=params, headers={"x-api-key": api_key}
                     )
-                except Exception:
-                    _logger.warning("twitter fetch: on_page hook failed (non-fatal)", exc_info=True)
+                    resp.raise_for_status()
+                    payload = resp.json()
+                except (httpx.HTTPError, ValueError) as exc:
+                    if pages == 0:
+                        raise TwitterFetchError(str(exc)) from exc
+                    break
 
-            if not payload.get("has_next_page") or not payload.get("next_cursor"):
-                exhausted = True
-                break
-            cursor = str(payload["next_cursor"])
-            await asyncio.sleep(PAGE_DELAY_SECONDS)
+                batch = payload.get("tweets") or []
+                fetched_total += len(batch)
+                for item in batch:
+                    raw_text = str(item.get("text") or "")
+                    if is_collab_hashtag(raw_text):
+                        excluded_collab += 1
+                        continue
+                    reply_to = item.get("inReplyToUsername")
+                    if not tweet_matches_terms(
+                        raw_text,
+                        terms,
+                        exclude_handle,
+                        in_reply_to=str(reply_to) if reply_to else None,
+                        strict_match=strict_match,
+                    ):
+                        filtered_out += 1
+                        continue
+                    cleaned = clean_tweet_text(raw_text)
+                    key = cleaned.lower()
+                    if len(cleaned) >= MIN_TEXT_LENGTH and key not in seen:
+                        seen.add(key)
+                        created_at = parse_tweet_created_at(
+                            item.get("createdAt") or item.get("created_at")
+                        )
+                        if created_at is not None:
+                            if oldest_at is None or created_at < oldest_at:
+                                oldest_at = created_at
+                            if newest_at is None or created_at > newest_at:
+                                newest_at = created_at
+                        tweets.append(
+                            TwitterTweet(
+                                text=cleaned,
+                                created_at=created_at,
+                                url=tweet_url_from_item(item),
+                                raw_text=_WS_RE.sub(" ", raw_text).strip(),
+                                like_count=_coerce_engagement_count(item.get("likeCount")),
+                                retweet_count=_coerce_engagement_count(item.get("retweetCount")),
+                                reply_count=_coerce_engagement_count(item.get("replyCount")),
+                                view_count=_coerce_engagement_count(item.get("viewCount")),
+                            )
+                        )
+                        if len(tweets) >= count:
+                            break
+                pages += 1
+
+                if on_page is not None:
+                    try:
+                        await on_page(
+                            TwitterFetchProgress(
+                                pages_done=pages,
+                                fetched_total=fetched_total,
+                                tweets_found=len(tweets),
+                                filtered_out=filtered_out,
+                                excluded_collab=excluded_collab,
+                                oldest_tweet_at=oldest_at,
+                                newest_tweet_at=newest_at,
+                            )
+                        )
+                    except Exception:
+                        _logger.warning(
+                            "twitter fetch: on_page hook failed (non-fatal)", exc_info=True
+                        )
+
+                if not payload.get("has_next_page") or not payload.get("next_cursor"):
+                    exhausted = True
+                    break
+                cursor = str(payload["next_cursor"])
+                await asyncio.sleep(PAGE_DELAY_SECONDS)
+    except TimeoutError:
+        if not budget.expired() or pages == 0:
+            raise
 
     return TwitterFetchResult(
         tweets=tweets,

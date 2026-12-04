@@ -1,5 +1,6 @@
 """Protected demo adapters must use the same Twitter services as the SaaS."""
 
+import asyncio
 from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,7 +13,12 @@ from imga_api.routes import public_trial_twitter as adapter
 from imga_api.routes.public_trial import router
 from imga_api.services.llm_credentials import NoCredentialsError
 from imga_api.services.trial_analysis_service import TRIAL_TENANT_ID
-from imga_api.services.twitter_brand_service import BrandSearchPlan, RelevanceVerdict
+from imga_api.services.twitter_brand_service import (
+    BrandPlanError,
+    BrandSearchPlan,
+    RelevanceLabel,
+    RelevanceVerdict,
+)
 from imga_api.services.twitter_import import TwitterFetchResult, TwitterTweet, build_search_query
 
 KEY = "local-twitter-contract-key"
@@ -69,8 +75,43 @@ def test_plan_uses_fixed_trial_tenant(client: TestClient, monkeypatch: pytest.Mo
     assert result.status_code == 200
     assert planner.call_args.args[1] == TRIAL_TENANT_ID
     assert planner.call_args.kwargs["actor_user_id"] is None
+    assert planner.call_args.kwargs["trial_mode"] is True
+    assert result.json()["plan_source"] == "llm"
     assert result.json()["bare_name_ambiguous"] is True
     assert "-cem karaca" in result.json()["term"]
+
+
+@pytest.mark.parametrize(
+    ("error", "invalid_status"),
+    [
+        (NoCredentialsError("missing"), 503),
+        (BrandPlanError("api_error", "failed"), 502),
+        (TimeoutError(), 502),
+    ],
+)
+def test_plan_fallback_uses_sanitized_brand_and_supplied_handle(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, error: Exception, invalid_status: int
+) -> None:
+    monkeypatch.setattr(adapter, "plan_brand_search", AsyncMock(side_effect=error))
+    brand = '--"Türk, Telekom"'
+    result = client.post(
+        "/public/trial/twitter/plan", headers=HEADERS, json={"brand": brand, "handle": " @destek "}
+    )
+    assert result.status_code == 200
+    assert result.json() == {
+        "brand": brand,
+        "brand_summary": "",
+        "include": ["Türk Telekom"],
+        "exclude": [],
+        "handle": "destek",
+        "bare_name_ambiguous": False,
+        "notes": None,
+        "term": "Türk Telekom",
+        "query_preview": build_search_query("Türk Telekom", "destek"),
+        "plan_source": "fallback",
+    }
+    invalid = client.post("/public/trial/twitter/plan", headers=HEADERS, json={"brand": "--"})
+    assert invalid.status_code == invalid_status
 
 
 def test_fetch_applies_shared_relevance_and_returns_safe_details(
@@ -84,26 +125,48 @@ def test_fetch_applies_shared_relevance_and_returns_safe_details(
             raw_text="@karacaonline Ürün çok iyi",
             like_count=2,
         ),
-        TwitterTweet("Alakasız yorum", None),
+        TwitterTweet("Alakasız yorum", None, raw_text="@private_user Alakasız yorum"),
     ]
-    fetcher = AsyncMock(
-        return_value=TwitterFetchResult(tweets, 20, 1, True, filtered_out=10, excluded_collab=8)
+
+    async def partial_fetch(*, deadline: float, **kwargs: object) -> TwitterFetchResult:
+        assert deadline - asyncio.get_running_loop().time() == pytest.approx(90, abs=1)
+        return TwitterFetchResult(tweets, 20, 1, False, filtered_out=10, excluded_collab=8)
+
+    fetcher = AsyncMock(side_effect=partial_fetch)
+    judge = AsyncMock(
+        return_value=RelevanceVerdict(
+            [True, False], 1, 0, dropped=1, labels=["customer_voice", "other_entity"]
+        )
     )
-    judge = AsyncMock(return_value=RelevanceVerdict([True, False], 1, 0, dropped=1))
     monkeypatch.setattr(adapter, "fetch_tweets", fetcher)
     monkeypatch.setattr(adapter, "judge_tweet_relevance", judge)
     result = client.post("/public/trial/twitter/fetch", headers=HEADERS, json=BODY)
     assert result.status_code == 200, result.text
     assert fetcher.call_args.kwargs["max_pages"] == 20
+    assert fetcher.call_args.kwargs["count"] == 20
+    assert fetcher.call_args.kwargs["strict_match"] is True
     assert fetcher.call_args.kwargs["exclude_handle"] == "karacaonline"
     assert judge.call_args.args[1] == TRIAL_TENANT_ID
+    assert judge.call_args.kwargs["mode"] == "customer_voice"
     assert judge.call_args.kwargs["tweets"][0].startswith("@karacaonline")
     data = result.json()
     assert data["texts"] == ["Ürün çok iyi"]
     assert data["details"]["filtered_by_ai"] == 1
     assert data["details"]["kept"] == 1
+    assert data["details"]["relevance_status"] == "judged"
+    assert data["details"]["relevance_mode"] == "customer_voice"
+    assert data["details"]["ai_check_skipped"] is False
+    assert data["details"]["candidates"] == 2
+    assert data["details"]["pages"] == 1
+    assert data["details"]["exhausted"] is False
+    assert data["details"]["unjudged"] == 0
+    assert data["details"]["judge_breakdown"] == {"brand_content": 0, "other_entity": 1, "noise": 0}
+    assert data["details"]["removed_samples"] == [
+        {"reason": "other_entity", "text": "Alakasız yorum"}
+    ]
     assert data["details"]["tweets"][0]["like_count"] == 2
     assert "raw_text" not in result.text and "author" not in result.text
+    assert "@private_user" not in result.text
     assert (
         client.post(
             "/public/trial/twitter/fetch", headers=HEADERS, json={**BODY, "count": 101}
@@ -112,8 +175,9 @@ def test_fetch_applies_shared_relevance_and_returns_safe_details(
     )
 
 
-def test_missing_ai_credentials_are_disclosed(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("error", [NoCredentialsError("missing"), TimeoutError()])
+def test_unavailable_judge_returns_no_candidates(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     monkeypatch.setattr(
         adapter,
@@ -122,10 +186,101 @@ def test_missing_ai_credentials_are_disclosed(
             return_value=TwitterFetchResult([TwitterTweet("Marka yorumu", None)], 1, 1, True)
         ),
     )
-    monkeypatch.setattr(
-        adapter, "judge_tweet_relevance", AsyncMock(side_effect=NoCredentialsError("missing"))
-    )
+    monkeypatch.setattr(adapter, "judge_tweet_relevance", AsyncMock(side_effect=error))
     result = client.post("/public/trial/twitter/fetch", headers=HEADERS, json=BODY)
     assert result.status_code == 200
-    assert result.json()["details"]["ai_check_skipped"] is True
-    assert result.json()["details"]["kept"] == 1
+    assert result.json()["texts"] == []
+    details = result.json()["details"]
+    assert details["tweets"] == details["removed_samples"] == []
+    assert details["relevance_status"] == "unavailable"
+    assert details["relevance_mode"] == "customer_voice"
+    assert details["ai_check_skipped"] is True
+    assert details["kept"] == details["filtered_by_ai"] == 0
+    assert details["candidates"] == details["unjudged"] == 1
+
+
+def test_fetch_drops_unjudged_and_spreads_removed_samples(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labels: list[RelevanceLabel | None] = [
+        *(["brand_content"] * 14),
+        "other_entity",
+        "noise",
+        "noise",
+        None,
+        "customer_voice",
+        None,
+    ]
+    tweets = [TwitterTweet(f"Yorum {i}", None) for i in range(len(labels))]
+    monkeypatch.setattr(
+        adapter, "fetch_tweets", AsyncMock(return_value=TwitterFetchResult(tweets, 20, 1, True))
+    )
+    verdict = RelevanceVerdict(
+        [label == "customer_voice" for label in labels], 1, 0, dropped=17, labels=labels, unjudged=2
+    )
+    monkeypatch.setattr(adapter, "judge_tweet_relevance", AsyncMock(return_value=verdict))
+    result = client.post("/public/trial/twitter/fetch", headers=HEADERS, json=BODY)
+    assert result.status_code == 200
+    assert result.json()["texts"] == ["Yorum 18"]
+    details = result.json()["details"]
+    assert details["relevance_status"] == "partial"
+    assert details["ai_check_skipped"] is True
+    assert details["candidates"] == 20
+    assert details["unjudged"] == 2
+    assert details["filtered_by_ai"] == 17
+    assert details["judge_breakdown"] == {"brand_content": 14, "other_entity": 1, "noise": 2}
+    samples = details["removed_samples"]
+    assert len(samples) == 12
+    assert {sample["reason"] for sample in samples} == {"brand_content", "other_entity", "noise"}
+    for sample in samples:
+        index = int(sample["text"].split()[-1])
+        assert sample == {"text": tweets[index].text, "reason": labels[index]}
+
+
+def test_fetch_keeps_original_order_and_caps_after_judging(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tweets = [TwitterTweet(f"Yorum {i}", None) for i in range(200)]
+    labels: list[RelevanceLabel | None] = ["brand_content", *(["customer_voice"] * 199)]
+    fetcher = AsyncMock(return_value=TwitterFetchResult(tweets, 200, 10, False))
+    judge = AsyncMock(
+        return_value=RelevanceVerdict([False] + [True] * 199, 8, 1, dropped=1, labels=labels)
+    )
+    monkeypatch.setattr(adapter, "fetch_tweets", fetcher)
+    monkeypatch.setattr(adapter, "judge_tweet_relevance", judge)
+    result = client.post(
+        "/public/trial/twitter/fetch", headers=HEADERS, json={**BODY, "count": 100}
+    )
+    assert result.status_code == 200
+    assert fetcher.call_args.kwargs["count"] == len(judge.call_args.kwargs["tweets"]) == 200
+    assert result.json()["texts"] == [t.text for t in tweets[1:101]]
+    details = result.json()["details"]
+    assert details["relevance_status"] == "judged"
+    assert details["ai_check_skipped"] is False
+    assert details["kept"] == 100
+    assert details["filtered_by_ai"] == 1
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_fetch_without_judge_call(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    tweets = [] if enabled else [TwitterTweet("Marka yorumu", None)]
+    fetcher = AsyncMock(return_value=TwitterFetchResult(tweets, len(tweets), 1, True))
+    judge = AsyncMock()
+    monkeypatch.setattr(adapter, "fetch_tweets", fetcher)
+    monkeypatch.setattr(adapter, "judge_tweet_relevance", judge)
+    result = client.post(
+        "/public/trial/twitter/fetch", headers=HEADERS, json={**BODY, "relevance_check": enabled}
+    )
+    assert result.status_code == 200
+    judge.assert_not_awaited()
+    assert fetcher.call_args.kwargs["count"] == (20 if enabled else 10)
+    assert fetcher.call_args.kwargs["strict_match"] is True
+    assert result.json()["texts"] == [tweet.text for tweet in tweets]
+    details = result.json()["details"]
+    assert details["relevance_status"] == ("judged" if enabled else "disabled")
+    assert details["relevance_mode"] == ("customer_voice" if enabled else "none")
+    assert details["candidates"] == details["unjudged"] == details["filtered_by_ai"] == 0
+    assert details["ai_check_skipped"] is False
+    assert details["removed_samples"] == []

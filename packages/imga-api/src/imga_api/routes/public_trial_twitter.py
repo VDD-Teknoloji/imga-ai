@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict
+from itertools import zip_longest
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -16,13 +17,17 @@ from imga_api.services.llm_credentials import NoCredentialsError
 from imga_api.services.trial_analysis_service import TRIAL_TENANT_ID
 from imga_api.services.twitter_brand_service import (
     BrandPlanError,
+    BrandSearchPlan,
+    RelevanceLabel,
     compose_term,
     judge_tweet_relevance,
     normalize_handle,
     plan_brand_search,
+    sanitize_term,
 )
 from imga_api.services.twitter_import import (
     TwitterFetchError,
+    TwitterTweet,
     build_search_query,
     fetch_tweets,
     parse_search_terms,
@@ -55,22 +60,37 @@ async def plan(
     body: PlanInput, session: Annotated[AsyncSession, Depends(get_admin_session)]
 ) -> dict[str, Any]:
     await bind_trial(session)
+    brand = body.brand.strip()
+    source = "llm"
     try:
         async with asyncio.timeout(60):
             result = await plan_brand_search(
                 session,
                 TRIAL_TENANT_ID,
-                brand=body.brand.strip(),
+                brand=brand,
                 handle=body.handle,
                 actor_user_id=None,
+                trial_mode=True,
             )
-    except NoCredentialsError as exc:
-        raise HTTPException(503, "planning_unavailable") from exc
-    except (BrandPlanError, TimeoutError) as exc:
-        raise HTTPException(502, "planning_failed") from exc
+    except (NoCredentialsError, BrandPlanError, TimeoutError) as exc:
+        term = sanitize_term(brand)
+        if term is None:
+            if isinstance(exc, NoCredentialsError):
+                raise HTTPException(503, "planning_unavailable") from exc
+            raise HTTPException(502, "planning_failed") from exc
+        result = BrandSearchPlan(
+            brand=brand,
+            brand_summary="",
+            include=[term],
+            exclude=[],
+            handle=normalize_handle(body.handle),
+            bare_name_ambiguous=False,
+        )
+        source = "fallback"
     term = compose_term(result.include, result.exclude)
     return {
         **asdict(result),
+        "plan_source": source,
         "term": term,
         "query_preview": build_search_query(term, result.handle),
     }
@@ -82,6 +102,52 @@ async def preview(body: SearchInput) -> dict[str, str]:
     if not terms.positive:
         raise HTTPException(422, "invalid_terms")
     return {"query_preview": build_search_query(body.term, normalize_handle(body.handle))}
+
+
+def _select_tweets(
+    tweets: list[TwitterTweet], labels: list[RelevanceLabel | None] | None, count: int
+) -> tuple[list[TwitterTweet], dict[str, object]]:
+    removed: dict[str, list[str]] = {"brand_content": [], "other_entity": [], "noise": []}
+    unjudged = 0
+    if labels is None:
+        kept = tweets[:count]
+        status = "disabled"
+    else:
+        kept = []
+        for tweet, label in zip(tweets, labels, strict=True):
+            if label is None:
+                unjudged += 1
+            elif label == "customer_voice":
+                if len(kept) < count:
+                    kept.append(tweet)
+            else:
+                removed[label].append(tweet.text)
+        if unjudged == 0:
+            status = "judged"
+        elif unjudged == len(tweets):
+            status = "unavailable"
+        else:
+            status = "partial"
+
+    samples = []
+    for row in zip_longest(*removed.values()):
+        for reason, excerpt in zip(removed, row, strict=True):
+            if excerpt is not None:
+                samples.append({"text": excerpt, "reason": reason})
+        if len(samples) >= 12:
+            break
+    breakdown = {reason: len(texts) for reason, texts in removed.items()}
+    return kept, {
+        "relevance_status": status,
+        "relevance_mode": "none" if labels is None else "customer_voice",
+        "candidates": 0 if labels is None else len(labels),
+        "unjudged": unjudged,
+        "judge_breakdown": breakdown,
+        "removed_samples": samples[:12],
+        "filtered_by_ai": sum(breakdown.values()),
+        "ai_check_skipped": status in ("unavailable", "partial"),
+        "kept": len(kept),
+    }
 
 
 @router.post("/fetch")
@@ -98,20 +164,30 @@ async def fetch(
         raise HTTPException(422, "invalid_terms")
     handle = normalize_handle(body.handle)
     await bind_trial(session)
+    start = asyncio.get_running_loop().time()
+    deadline = start + 150
     try:
-        async with asyncio.timeout(150):
+        async with asyncio.timeout_at(deadline):
             result = await fetch_tweets(
                 api_key=key,
                 term=body.term,
-                count=body.count,
+                count=min(200, 2 * body.count) if body.relevance_check else body.count,
                 exclude_handle=handle,
                 max_pages=20,
+                strict_match=True,
+                deadline=start + 90,
             )
-            kept = result.tweets
-            skipped = False
-            filtered_by_ai = 0
-            if body.relevance_check and kept:
-                try:
+    except TwitterFetchError as exc:
+        raise HTTPException(502, "twitter_failed") from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, "twitter_timeout") from exc
+
+    labels: list[RelevanceLabel | None] | None = None
+    if body.relevance_check:
+        labels = []
+        if result.tweets:
+            try:
+                async with asyncio.timeout_at(deadline):
                     verdict = await judge_tweet_relevance(
                         session,
                         TRIAL_TENANT_ID,
@@ -120,22 +196,14 @@ async def fetch(
                         include=list(terms.positive),
                         exclude=list(terms.negative),
                         handle=handle,
-                        tweets=[tweet.raw_text or tweet.text for tweet in kept],
+                        tweets=[tweet.raw_text or tweet.text for tweet in result.tweets],
                         actor_user_id=None,
+                        mode="customer_voice",
                     )
-                    kept = [
-                        tweet
-                        for tweet, relevant in zip(kept, verdict.relevant, strict=True)
-                        if relevant
-                    ]
-                    filtered_by_ai = verdict.dropped
-                    skipped = verdict.failed_batches > 0
-                except NoCredentialsError:
-                    skipped = True
-    except TwitterFetchError as exc:
-        raise HTTPException(502, "twitter_failed") from exc
-    except TimeoutError as exc:
-        raise HTTPException(504, "twitter_timeout") from exc
+                labels = verdict.labels
+            except (NoCredentialsError, TimeoutError):
+                labels = [None] * len(result.tweets)
+    kept, relevance = _select_tweets(result.tweets, labels, body.count)
     return {
         "texts": [tweet.text for tweet in kept],
         "details": {
@@ -149,10 +217,8 @@ async def fetch(
             "pages": result.pages,
             "filtered_out": result.filtered_out,
             "excluded_collab": result.excluded_collab,
-            "filtered_by_ai": filtered_by_ai,
             "relevance_check": body.relevance_check,
-            "ai_check_skipped": skipped,
-            "kept": len(kept),
+            **relevance,
             "exhausted": result.exhausted,
             "oldest_tweet_at": result.oldest_tweet_at,
             "newest_tweet_at": result.newest_tweet_at,

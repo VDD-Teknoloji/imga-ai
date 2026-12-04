@@ -94,7 +94,7 @@ def _build_client(api_key: str, timeout_seconds: float) -> Any:
     """
     if _genai_module is None:
         raise ImportError(
-            "google-genai is not installed. " "Install with: pip install 'imga-core[gemini]'"
+            "google-genai is not installed. Install with: pip install 'imga-core[gemini]'"
         )
     return _genai_module.Client(
         api_key=api_key,
@@ -127,7 +127,7 @@ class GeminiProvider(LLMProvider):
             raise ValueError("Gemini API key is required")
         if _genai_module is None:
             raise ImportError(
-                "google-genai is not installed. " "Install with: pip install 'imga-core[gemini]'"
+                "google-genai is not installed. Install with: pip install 'imga-core[gemini]'"
             )
 
         self._api_key = api_key
@@ -334,6 +334,7 @@ class GeminiProvider(LLMProvider):
         temperature: float = 0.15,
         top_p: float = 0.9,
         max_output_tokens: int = 8192,
+        reasoning_enabled: bool | None = None,
     ) -> tuple[dict[str, Any], dict[str, int] | None]:
         return await self._generate_structured(
             api_key=api_key,
@@ -522,7 +523,7 @@ class GeminiProvider(LLMProvider):
                         raise
                     delay = _TRANSIENT_RETRY_BASE_SECONDS * (2**attempt)
                     _logger.warning(
-                        "Gemini transient error (attempt %d/%d); " "retrying in %.1fs",
+                        "Gemini transient error (attempt %d/%d); retrying in %.1fs",
                         attempt + 1,
                         _TRANSIENT_RETRY_ATTEMPTS,
                         delay,

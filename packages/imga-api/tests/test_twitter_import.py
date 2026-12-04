@@ -17,9 +17,11 @@ modülünde değil — 2026-09-02'den beri o zincir arka planda koşuyor). Kapsa
 
 from __future__ import annotations
 
+import asyncio
 import csv
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,9 +31,6 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from imga_db.models import User, UserTenantRole
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from imga_api.cache.redis_client import set_redis_client
 from imga_api.main import app
 from imga_api.routes import tenant_twitter
@@ -56,6 +55,9 @@ from imga_api.services.twitter_import import (
     tweet_url_from_item,
 )
 from imga_api.workers import batch_analyzer, twitter_fetch
+from imga_db.models import User, UserTenantRole
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from tests.batch_helpers import fetch_job, login_token
 
 # --- Redis ilerleme HASH'i — event-loop'a bağlı olmayan stub ----------
@@ -213,6 +215,101 @@ def test_tweet_matches_when_addressed_to_official_handle() -> None:
 def test_tweet_matches_is_accent_insensitive() -> None:
     terms = SearchTerms(positive=("çaydanlık",), negative=())
     assert tweet_matches_terms("caydanlik sızdırıyor", terms, None)
+
+
+@pytest.mark.parametrize(
+    ("post", "reply_to", "matches"),
+    [
+        ("destroy yazıyor", None, False),
+        ("2Troy ve öTroy", None, False),
+        ("#KIZILAYA bugün gittim", None, True),
+        ("kart_Troy artık çalışıyor", None, True),
+        ("Bebeto'nun tadı değişmiş", None, True),
+        ("@baska_troy ve @TroyDestekEkibi cevap yazdı", None, False),
+        ("Bu bağlantıyı açın https://ornek.com/@troydestek/troy", None, False),
+        ("Bu adresi gördüm www.ornek.com/troy", None, False),
+        ("Bu adresi gördüm t.co/troy", None, False),
+        ("Bu adresi gördüm x.com/@troydestek", None, False),
+        ("Bu adresi gördüm example.org/troy", None, False),
+        ("Bu adresi gördüm troy.example.org", None, True),
+        ("Bu adresi gördüm example.org?brand=troy", None, False),
+        ("Bu adresi gördüm example.org#troy", None, False),
+        ("posta@troydestek.com adresine yazdım", None, False),
+        ("Yardım eder misiniz @TROYDESTEK?", None, True),
+        ("Yardım eder misiniz?", "@TroyDestek", True),
+        ("Yardım eder misiniz?", "troydestek2", False),
+        ("@TroyDestek konser biletleri hazır mı?", None, False),
+        ("Troy bu konser biletlerini nereden alıyor?", None, False),
+        ("Troy bu önkonser biletini kabul ediyor", None, True),
+        ("Troy @konser biletimi geri alın", None, True),
+    ],
+)
+def test_strict_match_uses_own_text_or_exact_official_account(
+    post: str, reply_to: str | None, matches: bool
+) -> None:
+    terms = parse_search_terms("troy, kızılay, bebeto, -konser bilet")
+    assert (
+        tweet_matches_terms(post, terms, "@troydestek", in_reply_to=reply_to, strict_match=True)
+        is matches
+    )
+
+
+@pytest.mark.parametrize(
+    ("term", "post", "matches"),
+    [
+        ("turkcell", "Turkcell.Hat kapanmıyor", True),
+        ("turkcell", "bitti.Turkcell hat yok", True),
+        ("n11", "n11.com kötü", True),
+        ("n11.com", "n11.com kötü", True),
+        ("sahibinden", "sahibinden.com'da ilan verdim", True),
+        ("turkcell", "turkcell.com.tr'den fatura ödedim", True),
+        ("turkcell", "kampanya için https://example.com/turkcell-firsat", False),
+        ("turkcell", "detay: ftp://turkcell.com/dosya", False),
+        ("turkcell", "detay: www.haber.com/turkcell-zam", False),
+        ("turkcell", "bit.ly/turkcell-kampanya", False),
+        ("turkcell", "...bit.ly/turkcell-kampanya", False),
+        ("turkcell", "...www.haber.com/turkcell-zam", False),
+        ("turkcell", "...https://turkcell.com", False),
+        ("turkcell", "example.com/turkcell", False),
+        ("turkcell", "@turkcelldestek yardım", False),
+        ("fatura, -turkcell", "turkcell.com.tr'den fatura ödedim", False),
+        ("kart, -n11.com", "n11.com'da kart çalışmıyor", False),
+        ("kart, -n11.com", "kart bilgim için bit.ly/n11.com", True),
+        ("n11.com", "destek.n11.com açılmıyor", True),
+        ("n11.com", "n11.com.baska.org açılmıyor", False),
+        ("n11.com", "n11.org ve com.info açılmıyor", False),
+        ("n11.com", "www.n11.com açılmıyor", False),
+        ("com", "turkcell.com.tr'den fatura ödedim", False),
+        ("com.tr", "turkcell.com.tr'den fatura ödedim", False),
+        ("n11", "posta@n11.com adresine yazdım", False),
+    ],
+)
+def test_strict_match_distinguishes_sentence_dots_and_domains(
+    term: str, post: str, matches: bool
+) -> None:
+    assert tweet_matches_terms(post, parse_search_terms(term), None, strict_match=True) is matches
+
+
+@pytest.mark.parametrize(
+    ("term", "post"), [("turkcell", "example.com/turkcell"), ("karaca", "@karacadestek yardım")]
+)
+def test_non_strict_match_accepts_raw_link_and_mention_substrings(term: str, post: str) -> None:
+    assert tweet_matches_terms(post, parse_search_terms(term), None, strict_match=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("strict", "filtered_out"), [(True, 3), (False, 0)])
+async def test_fetch_tweets_counts_strict_matches_only_when_requested(
+    monkeypatch: pytest.MonkeyPatch, strict: bool, filtered_out: int
+) -> None:
+    texts = ["destroy yazıyor", "selam @x_troy", "troy konseri", "Troy kart çalışıyor"]
+    page = {"tweets": [{"text": text} for text in texts]}
+    transport = httpx.MockTransport(lambda _request: httpx.Response(200, json=page))
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
+
+    result = await fetch_tweets(api_key="k", term="troy, -konser", count=10, strict_match=strict)
+    assert result.filtered_out == filtered_out
+    assert [tweet.text for tweet in result.tweets] == (texts[-1:] if strict else texts)
 
 
 def test_tweet_url_from_item_strips_handle_via_id() -> None:
@@ -475,6 +572,74 @@ async def test_fetch_tweets_on_page_hook_exception_is_swallowed(
 
     result = await fetch_tweets(api_key="k", term="karaca", count=10, on_page=bad_hook)
     assert len(result.tweets) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_page", [1, 2, None])
+async def test_fetch_tweets_page_deadline(
+    monkeypatch: pytest.MonkeyPatch, blocked_page: int | None
+) -> None:
+    cursors: list[str | None] = []
+    cancelled: list[int] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        cursor = request.url.params.get("cursor")
+        cursors.append(cursor)
+        page = 1 if cursor is None else 2
+        if page == blocked_page:
+            try:
+                await asyncio.sleep(0.25)
+            except asyncio.CancelledError:
+                cancelled.append(page)
+                raise
+        return httpx.Response(
+            200,
+            json={
+                "tweets": [{"text": f"Karaca yorumu {page}"}],
+                "has_next_page": page == 1,
+                "next_cursor": "c2" if page == 1 else "",
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
+    monkeypatch.setattr("imga_api.services.twitter_import.PAGE_DELAY_SECONDS", 0)
+    deadline = asyncio.get_running_loop().time() + 0.1 if blocked_page else None
+    fetch = fetch_tweets(api_key="k", term="karaca", count=10, deadline=deadline)
+    if blocked_page == 1:
+        with pytest.raises(TimeoutError):
+            await fetch
+        assert cursors == [None]
+    else:
+        result = await fetch
+        assert cursors == [None, "c2"]
+        if blocked_page == 2:
+            assert result.pages == result.fetched_total == 1
+            assert [t.text for t in result.tweets] == ["Karaca yorumu 1"]
+            assert not result.exhausted
+        else:
+            assert result.pages == result.fetched_total == 2
+            assert [t.text for t in result.tweets] == ["Karaca yorumu 1", "Karaca yorumu 2"]
+            assert result.exhausted
+            assert result == await fetch_tweets(api_key="k", term="karaca", count=10)
+            assert cursors == [None, "c2"] * 2
+    assert cancelled == ([blocked_page] if blocked_page else [])
+
+
+@pytest.mark.asyncio
+async def test_fetch_tweets_expired_deadline_requests_no_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        pytest.fail("expired collection started a page")
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(handler))
+    )
+    with pytest.raises(TimeoutError):
+        await fetch_tweets(
+            api_key="k", term="karaca", count=10, deadline=asyncio.get_running_loop().time()
+        )
 
 
 def test_clean_tweet_text_strips_urls_and_leading_mentions() -> None:
