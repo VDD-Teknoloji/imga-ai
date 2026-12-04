@@ -51,6 +51,7 @@ from imga_api.routes import (
 from imga_api.routes import (
     tenant_business_dimensions as tenant_business_dimensions_routes,
 )
+from imga_api.routes import tenant_commerce_insights as tenant_commerce_insights_routes
 from imga_api.routes import tenant_config as tenant_config_routes
 from imga_api.routes import (
     tenant_decision_audit as tenant_decision_audit_routes,
@@ -449,6 +450,7 @@ app.include_router(tenant_sla_rules_routes.router)
 # Kategori bazlı ticket yönlendirme kuralları + e-posta outbox penceresi.
 app.include_router(tenant_ticket_routing_routes.router)
 app.include_router(tenant_insights_routes.router)
+app.include_router(tenant_commerce_insights_routes.router)
 app.include_router(tenant_executive_briefings_routes.router)
 app.include_router(tenant_briefing_schedules_routes.router)
 app.include_router(tenant_action_items_routes.router)
