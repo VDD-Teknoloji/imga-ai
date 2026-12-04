@@ -277,12 +277,14 @@ async def test_generation_isolated_masked_and_resolved_on_read(
         "generated_at",
         "period",
         "review_count",
+        "sample_count",
         "model_label",
         "summary",
         "findings",
     }
     assert set(report["period"]) == {"start", "end"}
     assert report["review_count"] == 10 and report["model_label"] == "test-model"
+    assert report["sample_count"] == 10
     assert len(report["findings"]) == 1
     displayed = report["findings"][0]
     assert displayed["products"] == ["Örnek kutu"]
