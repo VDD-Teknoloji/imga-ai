@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -35,7 +36,7 @@ from imga_api.services.llm_credentials import (
     mark_keys_failed,
 )
 from imga_api.services.llm_provider_factory import build_structured_provider, resolve_model_name
-from imga_api.services.pii_mask import mask_pii
+from imga_api.services.pii_mask import NAME_PLACEHOLDER, mask_pii
 from imga_api.services.strategic_constants import (
     company_size_label,
     industry_label,
@@ -44,6 +45,11 @@ from imga_api.services.strategic_constants import (
 )
 
 PROMPT_VERSION = "v1"
+# Customers introduce themselves in messages; the shared mask has no rule for that.
+_INTRODUCED_NAME = re.compile(
+    r"\b((?i:adım(?: soyadım)?|ismim|my name is)[\s:]+)"
+    r"[A-ZÇĞİÖŞÜ][^\W\d_]*(?:\s+[A-ZÇĞİÖŞÜ][^\W\d_]*){0,2}"
+)
 
 
 class InsightInvalidError(Exception):
@@ -51,7 +57,8 @@ class InsightInvalidError(Exception):
 
 
 def _masked_line(text: str) -> str:
-    return " ".join(mask_pii(text).split())
+    masked = _INTRODUCED_NAME.sub(rf"\g<1>{NAME_PLACEHOLDER}", mask_pii(text))
+    return " ".join(masked.split())
 
 
 def _commerce_prompts(
