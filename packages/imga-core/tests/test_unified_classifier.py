@@ -79,7 +79,7 @@ async def test_engine_preserves_order_and_fills_missing(
         stats.calls += 1
         out = {}
         for i, text in enumerate(chunk):
-            if "atla" in text:
+            if "atla" in text and len(chunk) > 1:
                 continue  # model bu index'i atladı
             negative = "kötü" in text
             out[i] = UnifiedPrediction(
@@ -87,13 +87,6 @@ async def test_engine_preserves_order_and_fills_missing(
                 sentiment_score=-0.8 if negative else 0.8,
                 category="kargo",
                 category_confidence=0.9,
-            )
-        if not out:
-            out[0] = UnifiedPrediction(
-                sentiment_label="NÖTR",
-                sentiment_score=0.0,
-                category="belirsiz",
-                category_confidence=0.0,
             )
         return out
 
@@ -106,13 +99,13 @@ async def test_engine_preserves_order_and_fills_missing(
     assert len(predictions) == 4
     assert predictions[0].sentiment_label == "NEGATIF"
     assert predictions[1].sentiment_label == "POZITIF"
-    # Atlanan index nötr/belirsiz ile doldurulur — satır kaybı yok.
-    assert predictions[2].sentiment_label == "NÖTR"
-    assert predictions[2].sentiment_score == 0.0
-    assert predictions[2].category == "belirsiz"
-    assert predictions[2].category_confidence == 0.0
+    if provider == "openrouter":
+        assert predictions[2] == UnifiedPrediction("POZITIF", 0.8, "kargo", 0.9)
+        assert stats.calls == 3
+    else:
+        assert predictions[2] == UnifiedPrediction("NÖTR", 0.0, "belirsiz", 0.0)
+        assert stats.calls == 2
     assert predictions[3].sentiment_label == "NEGATIF"
-    assert stats.calls == 2  # 4 metin / batch 2
 
 
 def _rows_json(*rows: tuple[int, str], language: str | None = None) -> str:
@@ -130,6 +123,146 @@ def _row_response(*rows: tuple[int, str], language: str | None = None) -> dict[s
 
 def _sent_prompts(post: Mock) -> list[str]:
     return [call.kwargs["json"]["messages"][0]["content"] for call in post.call_args_list]
+
+
+def _classifier_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "imga_core.llm.unified_classifier" and record.levelno == logging.WARNING
+    ]
+
+
+@pytest.mark.asyncio
+async def test_openrouter_latin_reasks_only_missing_rows_in_order(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = GeminiUnifiedEngine(
+        _keys(), model_name="m", provider="openrouter", call_batch_size=3, concurrency=1
+    )
+    texts = ["sample-a", "sample-b", "sample-c", "sample-d"]
+    categories = ["a", "b", "c", "d"]
+    post = _mock_openrouter_posts(
+        monkeypatch,
+        _row_response((1, "b")),
+        _row_response((0, "d")),
+        _row_response((1, "c"), (0, "a")),
+    )
+
+    predictions, _ = await engine.classify_unified_batch_async(
+        texts, available_categories=categories
+    )
+
+    assert _sent_prompts(post) == [
+        _build_prompt(chunk, categories, ())
+        for chunk in (texts[:3], texts[3:], [texts[0], texts[2]])
+    ]
+    assert predictions == [
+        UnifiedPrediction("POZITIF", 0.8, category, 0.9) for category in categories
+    ]
+    assert _classifier_warnings(caplog) == [
+        "unified classification re-ask round=1 missing_rows=2 total_rows=4"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_openrouter_latin_fills_rows_after_two_reasks(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = GeminiUnifiedEngine(_keys(), model_name="m", provider="openrouter")
+    post = _mock_openrouter_posts(
+        monkeypatch, _row_response((0, "a")), _row_response((0, "b")), _row_response((0, "c"))
+    )
+    monkeypatch.setattr("imga_core.llm.unified_classifier._ROTATION_RETRY_DELAYS", ())
+
+    predictions, _ = await engine.classify_unified_batch_async(
+        ["sample-a", "sample-b", "sample-c", "sample-d", "sample-e"],
+        available_categories=["a", "b", "c"],
+    )
+
+    assert post.call_count == 3
+    assert [row.category for row in predictions[:3]] == ["a", "b", "c"]
+    assert predictions[3:] == [UnifiedPrediction("NÖTR", 0.0, "belirsiz", 0.0)] * 2
+    assert _classifier_warnings(caplog) == [
+        "unified classification re-ask round=1 missing_rows=4 total_rows=5",
+        "unified classification re-ask round=2 missing_rows=3 total_rows=5",
+        "unified classification filled rows=2 total_rows=5 with the neutral fallback",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_openrouter_latin_failed_reask_keeps_received_rows(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = GeminiUnifiedEngine(
+        _keys(), model_name="m", provider="openrouter", call_batch_size=3, concurrency=1
+    )
+    post = _mock_openrouter_posts(
+        monkeypatch,
+        _row_response((0, "a")),
+        _row_response((0, "d")),
+        _row_response((0, "b"), (1, "c"), (2, "e")),
+        _row_response(),
+    )
+    monkeypatch.setattr("imga_core.llm.unified_classifier._ROTATION_RETRY_DELAYS", ())
+
+    predictions, _ = await engine.classify_unified_batch_async(
+        ["sample-a", "sample-b", "sample-c", "sample-d", "sample-e", "sample-f"],
+        available_categories=["a", "b", "c", "d", "e"],
+    )
+
+    assert post.call_count == 4
+    assert [row.category for row in predictions[:-1]] == ["a", "b", "c", "d", "e"]
+    assert predictions[-1] == UnifiedPrediction("NÖTR", 0.0, "belirsiz", 0.0)
+    assert _classifier_warnings(caplog) == [
+        "unified classification re-ask round=1 missing_rows=4 total_rows=6",
+        "unified classification re-ask round=1 failed error=AllKeysExhaustedError",
+        "unified classification filled rows=1 total_rows=6 with the neutral fallback",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_openrouter_latin_initial_failure_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = GeminiUnifiedEngine(_keys(), model_name="m", provider="openrouter")
+    post = _mock_openrouter_posts(monkeypatch, _row_response())
+    monkeypatch.setattr("imga_core.llm.unified_classifier._ROTATION_RETRY_DELAYS", ())
+
+    with pytest.raises(AllKeysExhaustedError) as exc:
+        await engine.classify_unified_batch_async(["sample-a"], available_categories=["a"])
+
+    assert isinstance(exc.value.__cause__, LLMProviderError)
+    assert str(exc.value.__cause__) == "Gemini unified response contained no usable entries"
+    assert post.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_gemini_latin_fills_missing_row_without_reask(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = GeminiUnifiedEngine(
+        _keys(), model_name="m", provider="gemini", call_batch_size=2, concurrency=1
+    )
+    texts = ["sample-a", "sample-b", "sample-c"]
+    categories = ["a", "c"]
+    raw = Mock(side_effect=[_rows_json((0, "a")), _rows_json((0, "c"))])
+    monkeypatch.setattr(engine, "_generate_raw_gemini", raw)
+    monkeypatch.setattr("imga_core.llm.unified_classifier._ROTATION_RETRY_DELAYS", ())
+
+    predictions, _ = await engine.classify_unified_batch_async(
+        texts, available_categories=categories
+    )
+
+    assert [call.args[1] for call in raw.call_args_list] == [
+        _build_prompt(chunk, categories, ()) for chunk in (texts[:2], texts[2:])
+    ]
+    assert predictions == [
+        UnifiedPrediction("POZITIF", 0.8, "a", 0.9),
+        UnifiedPrediction("NÖTR", 0.0, "belirsiz", 0.0),
+        UnifiedPrediction("POZITIF", 0.8, "c", 0.9),
+    ]
+    assert _classifier_warnings(caplog) == [
+        "unified classification filled rows=1 total_rows=3 with the neutral fallback"
+    ]
 
 
 @pytest.mark.asyncio
@@ -225,14 +358,9 @@ async def test_multilingual_omission_after_two_reasks(
     assert _sent_prompts(post) == [
         _build_prompt(chunk, ["a"], ()) for chunk in (texts[:4], texts[4:], texts[1:4], texts[2:4])
     ]
-    warnings = [
-        record.getMessage()
-        for record in caplog.records
-        if record.name == "imga_core.llm.unified_classifier" and record.levelno == logging.WARNING
-    ]
-    assert warnings == [
-        "MENA classification re-ask round=1 missing_rows=3",
-        "MENA classification re-ask round=2 missing_rows=2",
+    assert _classifier_warnings(caplog) == [
+        "unified classification re-ask round=1 missing_rows=3 total_rows=5",
+        "unified classification re-ask round=2 missing_rows=2 total_rows=5",
     ]
 
 

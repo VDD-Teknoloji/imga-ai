@@ -329,9 +329,12 @@ class GeminiUnifiedEngine:
         perspective_options: PerspectiveOptions | None = None,
         category_descriptions: dict[str, str] | None = None,
     ) -> tuple[list[UnifiedPrediction], UnifiedBatchStats]:
-        """Tüm metinler için birleşik tahmin. Herhangi bir alt-çağrı
-        kalıcı olarak başarısızsa exception fırlatır — kısmi/sessiz
-        sonuç dönmez (çağıran fallback zincirine geçer)."""
+        """Tüm metinler için birleşik tahmin döndürür.
+
+        İlk turdaki çağrı hataları tüm gruplarda yayılır. Çok dilli gruplarda
+        yeniden deneme hataları ve eksik satırlar da hata verir. Diğer
+        gruplarda eksik kalan satırlar nötr/belirsiz ile doldurulur.
+        """
         if not texts:
             return [], UnifiedBatchStats()
         if not available_categories:
@@ -344,7 +347,7 @@ class GeminiUnifiedEngine:
         )
         semaphore = self._mena_semaphore if multilingual else asyncio.Semaphore(self._concurrency)
         call_size = min(self._call_batch_size, 10) if multilingual else self._call_batch_size
-        reask_missing_rows = multilingual and self._provider == "openrouter"
+        reask_missing_rows = self._provider == "openrouter"
         results: dict[int, UnifiedPrediction] = {}
 
         async def _one_call(indices: list[int]) -> None:
@@ -368,9 +371,10 @@ class GeminiUnifiedEngine:
                 if not pending:
                     break
                 _logger.warning(
-                    "MENA classification re-ask round=%d missing_rows=%d",
+                    "unified classification re-ask round=%d missing_rows=%d total_rows=%d",
                     round_number,
                     len(pending),
+                    len(texts),
                 )
             tasks = [
                 asyncio.create_task(_one_call(pending[offset : offset + call_size]))
@@ -378,11 +382,18 @@ class GeminiUnifiedEngine:
             ]
             try:
                 await asyncio.gather(*tasks)
-            except BaseException:
+            except BaseException as exc:
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
-                raise
+                if round_number == 0 or multilingual or not isinstance(exc, Exception):
+                    raise
+                _logger.warning(
+                    "unified classification re-ask round=%d failed error=%s",
+                    round_number,
+                    type(exc).__name__,
+                )
+                break
 
         stats.duration_ms = int((time.monotonic() - started) * 1000)
 
@@ -402,6 +413,13 @@ class GeminiUnifiedEngine:
                     category_confidence=0.0,
                 )
             ordered.append(prediction)
+        filled_rows = len(texts) - len(results)
+        if filled_rows:
+            _logger.warning(
+                "unified classification filled rows=%d total_rows=%d with the neutral fallback",
+                filled_rows,
+                len(texts),
+            )
         return ordered, stats
 
     async def _call_with_rotation(
