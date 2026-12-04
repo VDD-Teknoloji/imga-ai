@@ -96,12 +96,14 @@ class BertSentimentAnalyzer(SentimentAnalyzer):
 
         pipe = self._ensure_loaded()
         clean_inputs = [t if isinstance(t, str) and t else " " for t in texts]
+        sorted_indices = sorted(range(len(clean_inputs)), key=lambda i: len(clean_inputs[i]))
         raw_predictions: list[dict[str, Any]] = pipe(
-            clean_inputs,
+            [clean_inputs[i] for i in sorted_indices],
             batch_size=self.batch_size,
             truncation=True,
         )
-        return [_to_prediction(raw) for raw in raw_predictions]
+        predictions_by_index = dict(zip(sorted_indices, raw_predictions, strict=True))
+        return [_to_prediction(predictions_by_index[i]) for i in range(len(clean_inputs))]
 
 
 def _to_prediction(raw: dict[str, Any]) -> AnalyzerPrediction:
