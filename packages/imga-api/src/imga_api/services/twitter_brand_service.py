@@ -726,10 +726,13 @@ def parse_customer_voice_response(
 def _warn_empty_verdicts(
     data: dict[str, Any],
     *,
+    tweets: list[str],
     start_index: int,
     size: int,
     output_tokens: int | None,
 ) -> None:
+    normalized_posts = {tweet.strip().casefold() for tweet in tweets}
+
     def preview(value: object) -> str:
         if isinstance(value, dict):
             return f"object(len={len(value)})"
@@ -737,7 +740,9 @@ def _warn_empty_verdicts(
             return f"array(len={len(value)})"
         if isinstance(value, str):
             normalized = value.casefold().replace(" ", "_").replace("-", "_")
-            if re.fullmatch(r"[\w#.-]{1,30}", value) or normalized in _RELEVANCE_LABELS:
+            if value.strip().casefold() not in normalized_posts and (
+                re.fullmatch(r"[\w#.-]{1,30}", value) or normalized in _RELEVANCE_LABELS
+            ):
                 return repr(value)
             return f"str(len={len(value)},words={len(value.split())})"
         return repr(value)[:30]
@@ -919,6 +924,7 @@ async def judge_tweet_relevance(
                         empty += 1
                         _warn_empty_verdicts(
                             outcome.response,
+                            tweets=[tweets[idx] for idx in batch],
                             start_index=start,
                             size=len(batch),
                             output_tokens=outcome.usage.get("output") if outcome.usage else None,

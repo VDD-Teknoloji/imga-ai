@@ -361,7 +361,7 @@ class OpenRouterProvider(LLMProvider):
             reason,
             output_tokens if type(output_tokens) is int else "-",
         )
-        _check_finish_reason(reason)
+        _check_finish_reason(body)
         raw = _first_choice_content(body)
         cleaned = _strip_markdown_fences(raw)
         try:
@@ -470,11 +470,11 @@ def _first_choice_content(body: dict[str, Any]) -> str:
 def _decode_after_stray_prefix(cleaned: str) -> dict[str, Any] | None:
     decoder = json.JSONDecoder()
     for offset, char in enumerate(cleaned[1:17], start=1):
-        if char != "{":
+        if char != "{" or "}" in cleaned[:offset] or "]" in cleaned[:offset]:
             continue
         try:
             value, end = decoder.raw_decode(cleaned, offset)
-        except json.JSONDecodeError:
+        except ValueError:
             continue
         if isinstance(value, dict) and not cleaned[end:].strip():
             _logger.warning(
@@ -484,8 +484,12 @@ def _decode_after_stray_prefix(cleaned: str) -> dict[str, Any] | None:
     return None
 
 
-def _check_finish_reason(reason: str) -> None:
-    reason = reason.lower()
+def _check_finish_reason(body: dict[str, Any]) -> None:
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    reason = str(first.get("finish_reason") or "").lower()
     if reason == "length":
         _logger.error(
             "OpenRouter response truncated (finish_reason=length); "

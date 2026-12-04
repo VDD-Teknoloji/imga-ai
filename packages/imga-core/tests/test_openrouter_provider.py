@@ -239,7 +239,16 @@ async def test_generate_structured_recovers_short_stray_prefix(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "content", ['{"{"ok":true} trailing', '{"' + "x" * 15 + '{"ok":true}', '{"[{"ok":true}]']
+    "content",
+    [
+        '{"{"ok":true} trailing',
+        '{"' + "x" * 15 + '{"ok":true}',
+        '{"[{"ok":true}]',
+        '{"verdicts":[]}{"verdicts":[{"i":1,"relevant":false}]}',
+        '{}{"ok":true}',
+        '[1]{"{"ok":true}',
+        pytest.param('{"{"n":' + "9" * 5000 + "}", id="integer-over-digit-limit"),
+    ],
 )
 async def test_generate_structured_rejects_unrecoverable_stray_prefix(
     monkeypatch: pytest.MonkeyPatch, content: str
