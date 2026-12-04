@@ -28,15 +28,19 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from pathlib import Path
+from typing import Any, Literal
 from uuid import UUID
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from imga_db.models import (
     AnalyzeBatchJob,
     BatchJobStatus,
+    Review,
     User,
 )
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.workers import batch_analyzer
@@ -57,7 +61,8 @@ async def _shared_test_context(
     pipeline + the batch_client's settings. Concurrency tests share
     one context across N parallel ``process_batch_job`` calls so the
     Semaphore + tenant Lock semantics are exercised end-to-end."""
-    test_app = batch_client.app  # type: ignore[attr-defined]
+    test_app = batch_client.app
+    assert isinstance(test_app, FastAPI)
     return await batch_analyzer.build_worker_context(
         pipeline=test_app.state.pipeline,
         tenant_config_cache=test_app.state.tenant_config_cache,
@@ -131,6 +136,7 @@ async def test_global_semaphore_caps_parallelism_at_two(
     semi_auto_tenant: tuple[User, UUID, str],
     admin_session: AsyncSession,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Three jobs across three tenants with global_concurrency=2 must
     leave one job waiting on the semaphore. We assert this via overlap
@@ -160,6 +166,19 @@ async def test_global_semaphore_caps_parallelism_at_two(
 
         # Shared context so the global Semaphore caps all three jobs.
         context = await _shared_test_context(batch_client)
+        assert context.chunk_pool_semaphore is None
+        entered: set[UUID] = set()
+        parallel = asyncio.Event()
+        process_chunk = batch_analyzer._process_chunk
+
+        async def observe(**kwargs: Any) -> None:
+            entered.add(kwargs["tenant_id"])
+            if len(entered) >= 2:
+                parallel.set()
+            await asyncio.wait_for(parallel.wait(), timeout=10)
+            await process_chunk(**kwargs)
+
+        monkeypatch.setattr(batch_analyzer, "_process_chunk", observe)
         try:
             await asyncio.gather(
                 batch_analyzer.process_batch_job(ja, context),
@@ -179,7 +198,7 @@ async def test_global_semaphore_caps_parallelism_at_two(
         # otherwise three jobs ran in parallel, violating the cap.
         ordered = sorted(jobs, key=_started_at)
         third_start = _started_at(ordered[2])
-        first_complete = _completed_at(ordered[0])
+        first_complete = min(_completed_at(job) for job in ordered[:2])
         assert third_start >= first_complete, (
             "global semaphore limit=2 violated: "
             "all three jobs ran simultaneously"
@@ -187,6 +206,47 @@ async def test_global_semaphore_caps_parallelism_at_two(
     finally:
         await cleanup_tenant(admin_session, b_user.id, b_tid)
         await cleanup_tenant(admin_session, c_user.id, c_tid)
+
+
+async def test_cancel_upload_waiting_for_chunk_capacity_writes_no_reviews(
+    batch_client: TestClient,
+    semi_auto_tenant: tuple[User, UUID, str],
+    admin_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    user, tenant_id, password = semi_auto_tenant
+    token = login_token(batch_client, user.email, password, tenant_id)
+    response = upload_csv(
+        batch_client, token=token, path=_twenty_row_csv(tmp_path, "waiting.csv"), text_column="yorum"
+    )
+    job_id = UUID(response.json()["job_id"])
+    context = await _shared_test_context(batch_client)
+    waiting = asyncio.Event()
+
+    class BusyPool(asyncio.Semaphore):
+        async def acquire(self) -> Literal[True]:
+            waiting.set()
+            return await super().acquire()
+
+    context.chunk_concurrency = 2
+    capacity = BusyPool(0)
+    context.chunk_pool_semaphore = capacity
+    work = asyncio.create_task(batch_analyzer.process_batch_job(job_id, context))
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=10)
+        cancelled = batch_client.delete(
+            f"/tenants/me/analyze/batch/{job_id}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert cancelled.status_code == 200
+    finally:
+        capacity.release()
+        await work
+        await context.dispose()
+    job = await fetch_job(admin_session, job_id)
+    assert job.status == BatchJobStatus.CANCELLED and job.processed_rows == 0
+    async with admin_session.begin():
+        assert not await admin_session.scalar(select(Review.id).where(Review.batch_job_id == job_id))
 
 
 # --- helpers --------------------------------------------------------------

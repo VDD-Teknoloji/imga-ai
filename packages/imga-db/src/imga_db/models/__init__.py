@@ -12,6 +12,7 @@ from imga_db.models.briefing_schedule import BriefingSchedule
 from imga_db.models.category import Category, TenantCategory
 from imga_db.models.category_taxonomy import CategoryTaxonomy
 from imga_db.models.comment import TicketComment, TicketCommentKind
+from imga_db.models.data_connection import DataConnection, DataSourceRecord, DataSyncRun
 from imga_db.models.decision_audit_log import DecisionAuditLog
 from imga_db.models.email_outbox import (
     EmailOutbox,
@@ -87,7 +88,10 @@ __all__ = [
     "CategoryTaxonomy",
     "CustomerAccount",
     "CustomerObservation",
+    "DataConnection",
     "DataPurgeAudit",
+    "DataSourceRecord",
+    "DataSyncRun",
     "DecisionAuditLog",
     "EmailOutbox",
     "EmailOutboxEventType",

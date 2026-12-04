@@ -21,6 +21,7 @@ sağlama toplamı tutuyorsa maskelenir.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 NAME_PLACEHOLDER = "[ad]"
 EMAIL_PLACEHOLDER = "[e-posta]"
@@ -28,7 +29,8 @@ PHONE_PLACEHOLDER = "[telefon]"
 ID_PLACEHOLDER = "[kimlik no]"
 IBAN_PLACEHOLDER = "[iban]"
 
-_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# Consume a mailbox's entire possible local part even when no valid domain follows.
+_EMAIL_RE = re.compile(r"[\w.+-]+(@[\w-]+(?:\.[\w-]+)+)?")
 
 # TR: +90 5xx xxx xx xx / 0 5xx ... / 0212 ... (10 hane + zorunlu önek).
 _TR_PHONE_RE = re.compile(
@@ -85,6 +87,9 @@ _SENT_BY_RE = re.compile(
 _SENT_TO_RE = re.compile(
     rf"(\bsent by \[ad\] to\s+)({_TR_WORD}(?:\s+{_TR_WORD}){{0,3}})(?=\s+(?:in|for|on|at)\b|[\s,.;:!?)]|$)"
 )
+_RECIPIENT_AFTER_SENDER = re.compile(
+    rf"\s+to\s+({_TR_WORD}(?:\s+{_TR_WORD}){{0,3}})(?=\s+(?:in|for|on|at)\b|[\s,.;:!?)]|$)"
+)
 
 
 def _tckn_valid(digits: str) -> bool:
@@ -107,13 +112,43 @@ def _mask_named(match: re.Match[str]) -> str:
     return f"{lead} {NAME_PLACEHOLDER}"
 
 
+def pii_spans(text: str) -> Iterator[tuple[int, int, str]]:
+    if "@" in text:
+        for match in _EMAIL_RE.finditer(text):
+            if match[1]:
+                yield *match.span(), EMAIL_PLACEHOLDER
+    for pattern, label in (
+        (_IBAN_RE, IBAN_PLACEHOLDER),
+        (_TR_PHONE_RE, PHONE_PLACEHOLDER),
+        (_INTL_PHONE_RE, PHONE_PLACEHOLDER),
+    ):
+        for match in pattern.finditer(text):
+            yield *match.span(), label
+    for match in _ELEVEN_DIGITS_RE.finditer(text):
+        if _tckn_valid(match[0]):
+            yield *match.span(), ID_PLACEHOLDER
+    for pattern in (_SALUTATION_RE, _SIGNATURE_RE, _SENT_BY_RE):
+        for match in pattern.finditer(text):
+            if match[2].split()[0].rstrip(".,").lower() in _SALUTATION_STOP:
+                continue
+            yield *match.span(2), NAME_PLACEHOLDER
+            if pattern is _SENT_BY_RE and match[1].lower() == "sent by":
+                recipient = _RECIPIENT_AFTER_SENDER.match(text, match.end(2))
+                if recipient:
+                    yield *recipient.span(1), NAME_PLACEHOLDER
+    for match in _SENT_TO_RE.finditer(text):
+        yield *match.span(2), NAME_PLACEHOLDER
+
+
 def mask_pii(text: str) -> str:
     """E-posta, telefon, TCKN, IBAN ve yüksek isabetli ad kalıplarını yer
     tutucuyla değiştirir. Yer tutucular sabit Türkçe ("[ad]" vb.); web
     tarafı yerelleştirir. İdempotent — maskeli metin değişmeden döner."""
     if not text:
         return text
-    out = _EMAIL_RE.sub(EMAIL_PLACEHOLDER, text)
+    out = text
+    if "@" in text:
+        out = _EMAIL_RE.sub(lambda m: EMAIL_PLACEHOLDER if m[1] else m[0], text)
     out = _IBAN_RE.sub(IBAN_PLACEHOLDER, out)
     out = _TR_PHONE_RE.sub(PHONE_PLACEHOLDER, out)
     out = _INTL_PHONE_RE.sub(PHONE_PLACEHOLDER, out)

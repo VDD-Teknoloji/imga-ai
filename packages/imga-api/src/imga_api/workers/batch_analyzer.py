@@ -83,6 +83,12 @@ from imga_api.services.batch_service import (
     BatchProgress,
 )
 from imga_api.services.company_intelligence import analysis_profile as configured_analysis_profile
+from imga_api.services.connector_batch import (
+    create_connector_review,
+    insert_connector_review,
+    reconcile_reviewed_rows,
+    written_connector_ids,
+)
 from imga_api.services.data_quality import classify_data_quality, detect_content_type
 from imga_api.services.fact_parsing import build_fact_row
 from imga_api.services.review_service import ReviewService
@@ -361,6 +367,8 @@ async def _run_job(
         file_path = Path(job.file_path)
         text_column = job.text_column
         source_column = job.source_column
+        import_profile = job.import_profile
+        connection_id = job.connection_id
         # 2026-08-20 (migration 0044) — operatörün Step-2'de elle seçtiği
         # tarih kolonu; boşsa file_parser'ın (güçlendirilmiş) otomatik
         # tespitine düşülür. Bkz. aşağıdaki uyarı bloğu + iter_rows çağrısı.
@@ -465,7 +473,16 @@ async def _run_job(
             dimension_mapping=dimension_mapping,
             fact_mapping=fact_mapping,
             date_column=date_column,
+            import_profile=import_profile,
+            connection_id=connection_id,
         )
+        if import_profile == "connector_v1":
+            async with context.app_session_factory() as session, session.begin():
+                await set_current_tenant(session, tenant_id)
+                existing = await reconcile_reviewed_rows(session, job, file_path)
+            rows_iter = (row for row in rows_iter if row.external_id not in existing)
+            # Parallel chunks can commit out of order; persisted external IDs identify completed rows.
+            resume_from_row = 0
     except (FileParseError, UnknownColumnError) as exc:
         await _record_catastrophic_failure(job_id, tenant_id, context, reason=str(exc))
         return
@@ -850,7 +867,8 @@ async def _write_empty_reviews(
     empty_rows: list[Any],  # list[ParsedRow]
     tenant_mode: str,
     triggered_by_user_id: UUID | None,
-) -> None:
+    existing: set[str | None] | None = None,
+) -> int:
     """2026-08-18 (migration 0042) WS2 — persist one Review row per
     empty-text ``ParsedRow``: ``quality_flag='empty'``, sentiment
     NÖTR/0.0, ``primary_category='belirsiz'``, confidence 0.0,
@@ -870,7 +888,17 @@ async def _write_empty_reviews(
     branches in ``_process_chunk``."""
     row_moment = datetime.now(UTC)
     fact_rows: list[dict[str, Any]] = []
+    skipped = 0
+    if empty_rows and empty_rows[0].connection_id is not None and empty_rows[0].external_id is not None:
+        if existing is None:
+            existing = await written_connector_ids(
+                app_session, tenant_id, empty_rows[0].connection_id, empty_rows
+            )
+        empty_rows = sorted(empty_rows, key=lambda row: row.external_id)
     for parsed in empty_rows:
+        if existing and parsed.external_id in existing:
+            skipped += 1
+            continue
         review_id = uuid4()
         review = Review(
             id=review_id,
@@ -901,13 +929,20 @@ async def _write_empty_reviews(
             source_url=parsed.source_url,
             content_type=None,  # boş metin hiçbir zaman soru olamaz
             source_meta=parsed.source_meta,
+            **parsed.connector_fields,
         )
-        app_session.add(review)
+        if parsed.connection_id is not None and parsed.external_id is not None:
+            if not await insert_connector_review(app_session, review):
+                skipped += 1
+                continue
+        else:
+            app_session.add(review)
         if parsed.facts:
             fact_row = build_fact_row(parsed.facts)
             if fact_row is not None:
                 fact_rows.append({"review_id": review_id, "tenant_id": tenant_id, **fact_row})
     await _upsert_review_facts(app_session, fact_rows)
+    return skipped
 
 
 async def _process_chunk(
@@ -1122,7 +1157,7 @@ async def _process_chunk(
                         context.tenant_config_cache,
                     )
                     fallback_tenant_config = await fallback_config_service.get_config(tenant_id)
-                    await _write_empty_reviews(
+                    duplicates = await _write_empty_reviews(
                         fallback_session,
                         tenant_id=tenant_id,
                         job_id=job_id,
@@ -1139,7 +1174,8 @@ async def _process_chunk(
                     processed_delta=len(chunk),
                     succeeded_delta=empty_succeeded,
                     failed_delta=failed,
-                    quality_empty_delta=empty_succeeded,
+                    duplicates_skipped_delta=duplicates,
+                    quality_empty_delta=empty_succeeded - duplicates,
                     error_entries=error_entries or None,
                     checkpoint_row=chunk_checkpoint,
                 ),
@@ -1251,22 +1287,29 @@ async def _process_chunk(
         # the whole batch.
         tenant_config = await config_service.get_config(tenant_id)
         tenant_mode = str(tenant_config["automation_mode"])
+        existing: set[str | None] = set()
+        connection_id = chunk[0].connection_id if chunk and chunk[0].external_id is not None else None
+        if connection_id is not None:
+            existing = await written_connector_ids(
+                app_session, tenant_id, connection_id, chunk
+            )
 
         # 2026-08-18 (migration 0042) WS2 — boş metinli satırlar burada
         # yazılır: BERT/LLM'e hiç girmediler, hash'e de girmediler
         # (yukarıdaki modül docstring'i). succeeded'a eklenir, failed'a
         # DEĞİL.
         if empty_rows:
-            await _write_empty_reviews(
+            duplicates = await _write_empty_reviews(
                 app_session,
                 tenant_id=tenant_id,
                 job_id=job_id,
                 empty_rows=empty_rows,
                 tenant_mode=tenant_mode,
                 triggered_by_user_id=triggered_by_user_id,
+                existing=existing,
             )
-            quality_empty = len(empty_rows)
-            succeeded += quality_empty
+            quality_empty = len(empty_rows) - duplicates
+            succeeded += len(empty_rows)
 
         # Sprint 8.3.5.6. Fetch the company taxonomy once per chunk so
         # the heuristic reranker doesn't hit the DB per row. The auto-
@@ -1282,9 +1325,19 @@ async def _process_chunk(
         # per-chunk-transaction persist shape.
         fact_rows: list[dict[str, Any]] = []
 
-        for row_index, (parsed, analysis) in enumerate(zip(valid_rows, analyses, strict=True)):
+        write_rows: Iterable[tuple[int, tuple[Any, AnalysisResult]]] = enumerate(
+            zip(valid_rows, analyses, strict=True)
+        )
+        if connection_id is not None:
+            # Concurrent chunks acquire overlapping unique-index entries in the same order.
+            write_rows = sorted(write_rows, key=lambda indexed: indexed[1][0].external_id)
+        for row_index, (parsed, analysis) in write_rows:
             from imga_core import review_text_hash
 
+            if parsed.external_id in existing:
+                duplicates += 1
+                succeeded += 1
+                continue
             text_hash = review_text_hash(parsed.text)
             # Tek an, üç dal: yorumun kendi tarihi yoksa review_date de
             # analyzed_at de aynı ingest anına düşsün.
@@ -1369,7 +1422,7 @@ async def _process_chunk(
                 if not is_duplicate:
                     seen_hashes.add(text_hash)
 
-            if is_duplicate:
+            if is_duplicate and parsed.external_id is None:
                 dup_review_id = uuid4()
                 review = Review(
                     id=dup_review_id,
@@ -1453,7 +1506,7 @@ async def _process_chunk(
 
             if auto_create:
                 try:
-                    result = await review_service.record_and_decide(
+                    create_review = review_service.record_and_decide(
                         tenant_id=tenant_id,
                         text=parsed.text,
                         analysis=analysis,
@@ -1476,6 +1529,14 @@ async def _process_chunk(
                             else None
                         ),
                     )
+                    if parsed.connection_id is not None and parsed.external_id is not None:
+                        result = await create_connector_review(app_session, parsed, create_review)
+                        if result is None:
+                            duplicates += 1
+                            succeeded += 1
+                            continue
+                    else:
+                        result = await create_review
                 except Exception as exc:
                     log.exception("row %s record_and_decide", parsed.row_number)
                     error_entries.append(
@@ -1529,6 +1590,7 @@ async def _process_chunk(
                         content_type=content_type,
                         source_meta=parsed.source_meta,
                         customer_external_id=parsed.customer_external_id,
+                        **(parsed.connector_fields if parsed.connection_id is None else {}),
                     )
                 )
                 if result.decision == ReviewDecision.CREATE:
@@ -1586,8 +1648,15 @@ async def _process_chunk(
                     customer_external_id=parsed.customer_external_id,
                     analysis_profile=analysis.analysis_profile,
                     analysis_language=analysis.analysis_language,
+                    **parsed.connector_fields,
                 )
-                app_session.add(review)
+                if parsed.connection_id is not None and parsed.external_id is not None:
+                    if not await insert_connector_review(app_session, review):
+                        duplicates += 1
+                        succeeded += 1
+                        continue
+                else:
+                    app_session.add(review)
                 if parsed.facts:
                     fact_row = build_fact_row(parsed.facts)
                     if fact_row is not None:

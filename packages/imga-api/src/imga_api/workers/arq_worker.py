@@ -28,8 +28,10 @@ baseline note.
 
 from __future__ import annotations
 
+# ruff: noqa: RUF012 -- ARQ reads the two ClassVar registries declared on WorkerSettings.
 import logging
 import os
+import typing
 from datetime import UTC, datetime
 from datetime import time as dt_time
 from typing import Any
@@ -37,6 +39,7 @@ from uuid import UUID
 
 from arq import cron
 from arq.connections import RedisSettings
+from arq.cron import CronJob
 from cachetools import TTLCache
 from imga_db import set_current_tenant
 from imga_db.models import Review
@@ -58,6 +61,7 @@ from imga_api.workers.batch_analyzer import (
     process_batch_job,
     recover_orphans,
 )
+from imga_api.workers.connection_sync import connector_sync_tick, process_connection_sync_task
 from imga_api.workers.email_outbox_worker import (
     email_outbox_tick,
     sla_breach_tick,
@@ -461,11 +465,13 @@ class WorkerSettings:
     via the same job id without a stale-key warning.
     """
 
+    functions: typing.ClassVar[list[typing.Callable[..., typing.Awaitable[object]]]]
     functions = [
         process_batch_task,
         process_reanalysis_task,
         generate_root_causes_task,
         process_twitter_fetch_task,
+        process_connection_sync_task,
     ]
     on_startup = staticmethod(startup)
     on_shutdown = staticmethod(shutdown)
@@ -478,7 +484,9 @@ class WorkerSettings:
     # The tick scans ``briefing_schedules`` for due rows; per-tenant
     # generation work happens inside the tick so the arq queue
     # itself isn't loaded with N enqueues per cycle.
+    cron_jobs: typing.ClassVar[list[CronJob]]
     cron_jobs = [
+        cron(connector_sync_tick, minute=set(range(0, 60, 10))),
         cron(
             scheduled_briefing_tick,
             minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55},

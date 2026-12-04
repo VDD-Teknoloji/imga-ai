@@ -35,6 +35,7 @@ from imga_api.llm.prompts.quality_report_v1 import (
     render_quality_report_user_prompt,
 )
 from imga_api.services.audit_service import AuditService
+from imga_api.services.connector_batch import release_unreviewed
 from imga_api.services.llm_credentials import (
     NoCredentialsError,
     load_active_llm_keys,
@@ -111,7 +112,7 @@ class BatchAnalyzeService:
         self,
         *,
         tenant_id: UUID,
-        triggered_by_user_id: UUID,
+        triggered_by_user_id: UUID | None,
         file_name: str,
         file_size_bytes: int,
         file_path: str,
@@ -121,6 +122,8 @@ class BatchAnalyzeService:
         total_rows: int,
         ip_address: str | None = None,
         date_column: str | None = None,
+        import_profile: str | None = None,
+        connection_id: UUID | None = None,
     ) -> AnalyzeBatchJob:
         now = datetime.now(UTC)
         job = AnalyzeBatchJob(
@@ -133,6 +136,8 @@ class BatchAnalyzeService:
             text_column=text_column,
             source_column=source_column,
             date_column=date_column,
+            import_profile=import_profile,
+            connection_id=connection_id,
             auto_create_tickets=auto_create_tickets,
             total_rows=total_rows,
             error_summary=[],
@@ -228,6 +233,8 @@ class BatchAnalyzeService:
         job.status = BatchJobStatus.COMPLETED
         job.completed_at = datetime.now(UTC)
         await self._session.flush()
+        if job.connection_id is not None:
+            await release_unreviewed(self._session, job)
         await self._audit.log(
             action="batch.completed",
             resource_type="batch_job",
@@ -265,6 +272,8 @@ class BatchAnalyzeService:
             tenant_id=job.tenant_id,
             details={"reason": reason},
         )
+        if job.connection_id is not None:
+            await release_unreviewed(self._session, job)
         return job
 
     async def cancel_job(
@@ -294,6 +303,8 @@ class BatchAnalyzeService:
             actor_user_id=actor_user_id,
             ip_address=ip_address,
         )
+        if job.connection_id is not None:
+            await release_unreviewed(self._session, job)
         return job
 
     # ------------------------------------------------------------------
