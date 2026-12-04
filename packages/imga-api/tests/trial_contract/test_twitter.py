@@ -1,5 +1,6 @@
 """Protected demo adapters must use the same Twitter services as the SaaS."""
 
+import asyncio
 from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -126,9 +127,12 @@ def test_fetch_applies_shared_relevance_and_returns_safe_details(
         ),
         TwitterTweet("Alakasız yorum", None, raw_text="@private_user Alakasız yorum"),
     ]
-    fetcher = AsyncMock(
-        return_value=TwitterFetchResult(tweets, 20, 1, True, filtered_out=10, excluded_collab=8)
-    )
+
+    async def partial_fetch(*, deadline: float, **kwargs: object) -> TwitterFetchResult:
+        assert deadline - asyncio.get_running_loop().time() == pytest.approx(90, abs=1)
+        return TwitterFetchResult(tweets, 20, 1, False, filtered_out=10, excluded_collab=8)
+
+    fetcher = AsyncMock(side_effect=partial_fetch)
     judge = AsyncMock(
         return_value=RelevanceVerdict(
             [True, False], 1, 0, dropped=1, labels=["customer_voice", "other_entity"]
@@ -153,6 +157,8 @@ def test_fetch_applies_shared_relevance_and_returns_safe_details(
     assert data["details"]["relevance_mode"] == "customer_voice"
     assert data["details"]["ai_check_skipped"] is False
     assert data["details"]["candidates"] == 2
+    assert data["details"]["pages"] == 1
+    assert data["details"]["exhausted"] is False
     assert data["details"]["unjudged"] == 0
     assert data["details"]["judge_breakdown"] == {"brand_content": 0, "other_entity": 1, "noise": 0}
     assert data["details"]["removed_samples"] == [

@@ -164,7 +164,8 @@ async def fetch(
         raise HTTPException(422, "invalid_terms")
     handle = normalize_handle(body.handle)
     await bind_trial(session)
-    deadline = asyncio.get_running_loop().time() + 150
+    start = asyncio.get_running_loop().time()
+    deadline = start + 150
     try:
         async with asyncio.timeout_at(deadline):
             result = await fetch_tweets(
@@ -174,6 +175,7 @@ async def fetch(
                 exclude_handle=handle,
                 max_pages=20,
                 strict_match=True,
+                deadline=start + 90,
             )
     except TwitterFetchError as exc:
         raise HTTPException(502, "twitter_failed") from exc

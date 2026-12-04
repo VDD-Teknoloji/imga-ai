@@ -17,6 +17,7 @@ modülünde değil — 2026-09-02'den beri o zincir arka planda koşuyor). Kapsa
 
 from __future__ import annotations
 
+import asyncio
 import csv
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -230,7 +231,7 @@ def test_tweet_matches_is_accent_insensitive() -> None:
         ("Bu adresi gördüm t.co/troy", None, False),
         ("Bu adresi gördüm x.com/@troydestek", None, False),
         ("Bu adresi gördüm example.org/troy", None, False),
-        ("Bu adresi gördüm troy.example.org", None, False),
+        ("Bu adresi gördüm troy.example.org", None, True),
         ("Bu adresi gördüm example.org?brand=troy", None, False),
         ("Bu adresi gördüm example.org#troy", None, False),
         ("posta@troydestek.com adresine yazdım", None, False),
@@ -251,6 +252,49 @@ def test_strict_match_uses_own_text_or_exact_official_account(
         tweet_matches_terms(post, terms, "@troydestek", in_reply_to=reply_to, strict_match=True)
         is matches
     )
+
+
+@pytest.mark.parametrize(
+    ("term", "post", "matches"),
+    [
+        ("turkcell", "Turkcell.Hat kapanmıyor", True),
+        ("turkcell", "bitti.Turkcell hat yok", True),
+        ("n11", "n11.com kötü", True),
+        ("n11.com", "n11.com kötü", True),
+        ("sahibinden", "sahibinden.com'da ilan verdim", True),
+        ("turkcell", "turkcell.com.tr'den fatura ödedim", True),
+        ("turkcell", "kampanya için https://example.com/turkcell-firsat", False),
+        ("turkcell", "detay: ftp://turkcell.com/dosya", False),
+        ("turkcell", "detay: www.haber.com/turkcell-zam", False),
+        ("turkcell", "bit.ly/turkcell-kampanya", False),
+        ("turkcell", "...bit.ly/turkcell-kampanya", False),
+        ("turkcell", "...www.haber.com/turkcell-zam", False),
+        ("turkcell", "...https://turkcell.com", False),
+        ("turkcell", "example.com/turkcell", False),
+        ("turkcell", "@turkcelldestek yardım", False),
+        ("fatura, -turkcell", "turkcell.com.tr'den fatura ödedim", False),
+        ("kart, -n11.com", "n11.com'da kart çalışmıyor", False),
+        ("kart, -n11.com", "kart bilgim için bit.ly/n11.com", True),
+        ("n11.com", "destek.n11.com açılmıyor", True),
+        ("n11.com", "n11.com.baska.org açılmıyor", False),
+        ("n11.com", "n11.org ve com.info açılmıyor", False),
+        ("n11.com", "www.n11.com açılmıyor", False),
+        ("com", "turkcell.com.tr'den fatura ödedim", False),
+        ("com.tr", "turkcell.com.tr'den fatura ödedim", False),
+        ("n11", "posta@n11.com adresine yazdım", False),
+    ],
+)
+def test_strict_match_distinguishes_sentence_dots_and_domains(
+    term: str, post: str, matches: bool
+) -> None:
+    assert tweet_matches_terms(post, parse_search_terms(term), None, strict_match=True) is matches
+
+
+@pytest.mark.parametrize(
+    ("term", "post"), [("turkcell", "example.com/turkcell"), ("karaca", "@karacadestek yardım")]
+)
+def test_non_strict_match_accepts_raw_link_and_mention_substrings(term: str, post: str) -> None:
+    assert tweet_matches_terms(post, parse_search_terms(term), None, strict_match=False)
 
 
 @pytest.mark.asyncio
@@ -528,6 +572,74 @@ async def test_fetch_tweets_on_page_hook_exception_is_swallowed(
 
     result = await fetch_tweets(api_key="k", term="karaca", count=10, on_page=bad_hook)
     assert len(result.tweets) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_page", [1, 2, None])
+async def test_fetch_tweets_page_deadline(
+    monkeypatch: pytest.MonkeyPatch, blocked_page: int | None
+) -> None:
+    cursors: list[str | None] = []
+    cancelled: list[int] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        cursor = request.url.params.get("cursor")
+        cursors.append(cursor)
+        page = 1 if cursor is None else 2
+        if page == blocked_page:
+            try:
+                await asyncio.sleep(0.25)
+            except asyncio.CancelledError:
+                cancelled.append(page)
+                raise
+        return httpx.Response(
+            200,
+            json={
+                "tweets": [{"text": f"Karaca yorumu {page}"}],
+                "has_next_page": page == 1,
+                "next_cursor": "c2" if page == 1 else "",
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
+    monkeypatch.setattr("imga_api.services.twitter_import.PAGE_DELAY_SECONDS", 0)
+    deadline = asyncio.get_running_loop().time() + 0.1 if blocked_page else None
+    fetch = fetch_tweets(api_key="k", term="karaca", count=10, deadline=deadline)
+    if blocked_page == 1:
+        with pytest.raises(TimeoutError):
+            await fetch
+        assert cursors == [None]
+    else:
+        result = await fetch
+        assert cursors == [None, "c2"]
+        if blocked_page == 2:
+            assert result.pages == result.fetched_total == 1
+            assert [t.text for t in result.tweets] == ["Karaca yorumu 1"]
+            assert not result.exhausted
+        else:
+            assert result.pages == result.fetched_total == 2
+            assert [t.text for t in result.tweets] == ["Karaca yorumu 1", "Karaca yorumu 2"]
+            assert result.exhausted
+            assert result == await fetch_tweets(api_key="k", term="karaca", count=10)
+            assert cursors == [None, "c2"] * 2
+    assert cancelled == ([blocked_page] if blocked_page else [])
+
+
+@pytest.mark.asyncio
+async def test_fetch_tweets_expired_deadline_requests_no_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        pytest.fail("expired collection started a page")
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(handler))
+    )
+    with pytest.raises(TimeoutError):
+        await fetch_tweets(
+            api_key="k", term="karaca", count=10, deadline=asyncio.get_running_loop().time()
+        )
 
 
 def test_clean_tweet_text_strips_urls_and_leading_mentions() -> None:
