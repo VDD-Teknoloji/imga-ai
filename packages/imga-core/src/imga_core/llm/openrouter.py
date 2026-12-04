@@ -347,7 +347,21 @@ class OpenRouterProvider(LLMProvider):
         if reasoning_enabled is not None:
             payload["reasoning"] = {"enabled": reasoning_enabled}
         body = await self._call_with_soft_retry(api_key=api_key, payload=payload)
-        _check_finish_reason(body)
+        upstream = body.get("provider")
+        choices = body.get("choices")
+        first = choices[0] if isinstance(choices, list) and choices else None
+        finish = first.get("finish_reason") if isinstance(first, dict) else None
+        reason = finish if isinstance(finish, str) and finish else "-"
+        usage = body.get("usage")
+        output_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        _logger.info(
+            "openrouter structured call model=%s upstream=%s finish=%s output_tokens=%s",
+            model_name,
+            upstream if isinstance(upstream, str) else "-",
+            reason,
+            output_tokens if type(output_tokens) is int else "-",
+        )
+        _check_finish_reason(reason)
         raw = _first_choice_content(body)
         cleaned = _strip_markdown_fences(raw)
         try:
@@ -359,9 +373,11 @@ class OpenRouterProvider(LLMProvider):
                 try:
                     data = json.loads(cleaned[start : end + 1])
                 except json.JSONDecodeError as exc:
-                    raise MalformedResponseError(
-                        f"OpenRouter returned non-JSON text: {raw!r}"
-                    ) from exc
+                    data = _decode_after_stray_prefix(cleaned)
+                    if data is None:
+                        raise MalformedResponseError(
+                            f"OpenRouter returned non-JSON text: {raw!r}"
+                        ) from exc
             else:
                 raise MalformedResponseError(
                     f"OpenRouter returned non-JSON text: {raw!r}"
@@ -451,12 +467,25 @@ def _first_choice_content(body: dict[str, Any]) -> str:
     return content
 
 
-def _check_finish_reason(body: dict[str, Any]) -> None:
-    choices = body.get("choices")
-    if not isinstance(choices, list) or not choices:
-        return
-    first = choices[0] if isinstance(choices[0], dict) else {}
-    reason = str(first.get("finish_reason") or "").lower()
+def _decode_after_stray_prefix(cleaned: str) -> dict[str, Any] | None:
+    decoder = json.JSONDecoder()
+    for offset, char in enumerate(cleaned[1:17], start=1):
+        if char != "{":
+            continue
+        try:
+            value, end = decoder.raw_decode(cleaned, offset)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and not cleaned[end:].strip():
+            _logger.warning(
+                "OpenRouter structured response: ignored %d stray leading characters", offset
+            )
+            return value
+    return None
+
+
+def _check_finish_reason(reason: str) -> None:
+    reason = reason.lower()
     if reason == "length":
         _logger.error(
             "OpenRouter response truncated (finish_reason=length); "

@@ -148,6 +148,9 @@ def test_fetch_applies_shared_relevance_and_returns_safe_details(
     assert fetcher.call_args.kwargs["exclude_handle"] == "karacaonline"
     assert judge.call_args.args[1] == TRIAL_TENANT_ID
     assert judge.call_args.kwargs["mode"] == "customer_voice"
+    assert judge.call_args.kwargs["deadline"] == pytest.approx(
+        fetcher.call_args.kwargs["deadline"] + 60, abs=1e-6
+    )
     assert judge.call_args.kwargs["tweets"][0].startswith("@karacaonline")
     data = result.json()
     assert data["texts"] == ["Ürün çok iyi"]

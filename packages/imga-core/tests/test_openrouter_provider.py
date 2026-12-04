@@ -9,6 +9,7 @@ HybridClassifier sağlayıcıdan habersiz çalışsın.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import httpx
@@ -179,12 +180,14 @@ def _patch_async_client(monkeypatch: pytest.MonkeyPatch, response: httpx.Respons
 
 @pytest.mark.asyncio
 async def test_generate_swot_returns_parsed_payload_and_usage(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     payload = _chat_payload(
         json.dumps({"strengths": ["hizli kargo"]}),
         usage={"prompt_tokens": 900, "completion_tokens": 210, "total_tokens": 1110},
     )
+    payload["provider"] = "test-upstream"
+    caplog.set_level(logging.INFO, logger="imga_core.llm.openrouter")
     _patch_async_client(monkeypatch, _response(200, payload))
     provider = OpenRouterProvider(api_key="sk-or-test")
     data, usage = await provider.generate_swot(
@@ -197,6 +200,60 @@ async def test_generate_swot_returns_parsed_payload_and_usage(
     assert data == {"strengths": ["hizli kargo"]}
     assert usage == {"input": 900, "output": 210, "total": 1110}
     assert "reasoning" not in _FakeAsyncClient.last_payload
+    assert caplog.messages == [
+        "openrouter structured call model=anthropic/claude-haiku-4.5 "
+        "upstream=test-upstream finish=stop output_tokens=210"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["{", '{"', '{"' + "x" * 14])
+async def test_generate_structured_recovers_short_stray_prefix(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, prefix: str
+) -> None:
+    content = prefix + '{"verdicts":[{"i":1,"label":"noise"}]}'
+    _patch_async_client(monkeypatch, _response(200, _chat_payload(content)))
+    caplog.set_level(logging.INFO, logger="imga_core.llm.openrouter")
+    provider = OpenRouterProvider(api_key="test-key")
+    data, _ = await provider.generate_root_cause(
+        api_key="test-key",
+        system_prompt="test system prompt",
+        user_prompt="test user prompt",
+        response_schema={"type": "object"},
+        model_name="test-model",
+    )
+    assert data == {"verdicts": [{"i": 1, "label": "noise"}]}
+    assert caplog.record_tuples == [
+        (
+            "imga_core.llm.openrouter",
+            logging.INFO,
+            "openrouter structured call model=test-model upstream=- finish=stop output_tokens=-",
+        ),
+        (
+            "imga_core.llm.openrouter",
+            logging.WARNING,
+            f"OpenRouter structured response: ignored {len(prefix)} stray leading characters",
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content", ['{"{"ok":true} trailing', '{"' + "x" * 15 + '{"ok":true}', '{"[{"ok":true}]']
+)
+async def test_generate_structured_rejects_unrecoverable_stray_prefix(
+    monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    _patch_async_client(monkeypatch, _response(200, _chat_payload(content)))
+    provider = OpenRouterProvider(api_key="test-key")
+    with pytest.raises(MalformedResponseError) as caught:
+        await provider.generate_root_cause(
+            api_key="test-key",
+            system_prompt="sys",
+            user_prompt="user",
+            response_schema={"type": "object"},
+        )
+    assert str(caught.value) == f"OpenRouter returned non-JSON text: {content!r}"
 
 
 @pytest.mark.asyncio
@@ -221,9 +278,10 @@ async def test_generate_root_cause_reasoning_payload(
 
 @pytest.mark.asyncio
 async def test_generate_structured_length_finish_raises_token_limit(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    payload = _chat_payload('{"a":', finish_reason="length")
+    payload = _chat_payload('{"a":', finish_reason="length", usage={"completion_tokens": 4096})
+    caplog.set_level(logging.INFO, logger="imga_core.llm.openrouter")
     _patch_async_client(monkeypatch, _response(200, payload))
     provider = OpenRouterProvider(api_key="sk-or-test")
     with pytest.raises(LLMTokenLimitError):
@@ -233,6 +291,10 @@ async def test_generate_structured_length_finish_raises_token_limit(
             user_prompt="user",
             response_schema={"type": "object"},
         )
+    assert caplog.messages[0] == (
+        f"openrouter structured call model={DEFAULT_OPENROUTER_MODEL} upstream=- "
+        "finish=length output_tokens=4096"
+    )
 
 
 # --- rotating varyant -----------------------------------------------
