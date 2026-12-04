@@ -34,8 +34,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any, Literal, get_args
 from uuid import UUID
 
@@ -78,6 +80,10 @@ MAX_TERM_LENGTH = 60
 MIN_TERM_LENGTH = 2
 JUDGE_BATCH_SIZE = 25
 JUDGE_CONCURRENCY = 4
+JUDGE_ROUND_RESERVE_SECONDS = 30
+JUDGE_DEADLINE_MARGIN_SECONDS = 5
+JUDGE_RETRY_ROUNDS = 2
+JUDGE_CONFIRM_RETRY_ROUNDS = 1
 # Hakeme giden gönderi metni; X'in 280 karakteri + uzun gönderiler için
 # üst sınır (prompt şişmesin).
 _JUDGE_TEXT_MAX = 600
@@ -99,7 +105,7 @@ class BrandSearchPlan:
 
 @dataclass(frozen=True, slots=True)
 class RelevanceVerdict:
-    """Gönderi sırası girdiyle aynı; parti sayaçları ilk turu kapsar."""
+    """Gönderi sırası girdiyle aynı. batches ilk turu, failed_batches tüm turları kapsar."""
 
     relevant: list[bool]
     batches: int
@@ -657,24 +663,120 @@ def parse_judge_response(data: dict[str, Any] | None, *, start_index: int, size:
     return verdicts
 
 
-def parse_customer_voice_response(
+@dataclass(slots=True)
+class _VerdictCounts:
+    answered: int = 0
+    out_of_range: int = 0
+    bad_index: int = 0
+    bad_label: int = 0
+    conflict: int = 0
+    missing: int = 0
+
+    def add(self, other: _VerdictCounts) -> None:
+        self.answered += other.answered
+        self.out_of_range += other.out_of_range
+        self.bad_index += other.bad_index
+        self.bad_label += other.bad_label
+        self.conflict += other.conflict
+        self.missing += other.missing
+
+
+def _parse_customer_voice_response(
     data: dict[str, Any] | None, *, start_index: int, size: int
-) -> list[RelevanceLabel | None]:
-    seen: dict[int, RelevanceLabel | None] = {}
+) -> tuple[list[RelevanceLabel | None], _VerdictCounts]:
+    counts = _VerdictCounts()
+    first_labels: dict[int, RelevanceLabel] = {}
+    malformed: set[int] = set()
+    conflicts: set[int] = set()
     raw = data.get("verdicts") if data else None
     if isinstance(raw, list):
         for item in raw:
-            if not isinstance(item, dict):
+            idx = item.get("i") if isinstance(item, dict) else None
+            if type(idx) is not int:
+                counts.bad_index += 1
                 continue
-            idx = item.get("i")
-            if type(idx) is not int or not start_index <= idx < start_index + size:
+            if not start_index <= idx < start_index + size:
+                counts.out_of_range += 1
                 continue
             label = item.get("label")
-            if label not in _RELEVANCE_LABELS or (idx in seen and seen[idx] != label):
-                seen[idx] = None
-            else:
-                seen[idx] = label
-    return [seen.get(idx) for idx in range(start_index, start_index + size)]
+            if label not in _RELEVANCE_LABELS:
+                counts.bad_label += 1
+                malformed.add(idx)
+            elif first_labels.setdefault(idx, label) != label:
+                conflicts.add(idx)
+
+    invalid = malformed | conflicts
+    labels = [
+        None if idx in invalid else first_labels.get(idx)
+        for idx in range(start_index, start_index + size)
+    ]
+    counts.answered = len(labels) - labels.count(None)
+    counts.conflict = len(conflicts)
+    counts.missing = len(labels) - len(first_labels.keys() | malformed)
+    return labels, counts
+
+
+def parse_customer_voice_response(
+    data: dict[str, Any] | None, *, start_index: int, size: int
+) -> list[RelevanceLabel | None]:
+    labels, _ = _parse_customer_voice_response(data, start_index=start_index, size=size)
+    return labels
+
+
+def _warn_empty_verdicts(
+    data: dict[str, Any],
+    *,
+    tweets: list[str],
+    start_index: int,
+    size: int,
+    output_tokens: int | None,
+) -> None:
+    normalized_posts = {tweet.strip().casefold() for tweet in tweets}
+
+    def preview(value: object) -> str:
+        if isinstance(value, dict):
+            return f"object(len={len(value)})"
+        if isinstance(value, list):
+            return f"array(len={len(value)})"
+        if isinstance(value, str):
+            normalized = value.casefold().replace(" ", "_").replace("-", "_")
+            if value.strip().casefold() not in normalized_posts and (
+                re.fullmatch(r"[\w#.-]{1,30}", value) or normalized in _RELEVANCE_LABELS
+            ):
+                return repr(value)
+            return f"str(len={len(value)},words={len(value.split())})"
+        return repr(value)[:30]
+
+    raw = data.get("verdicts")
+    json_types = {
+        dict: "object",
+        list: "array",
+        str: "string",
+        bool: "boolean",
+        int: "number",
+        float: "number",
+        type(None): "null",
+    }
+    verdicts_type = json_types.get(type(raw), "unknown") if "verdicts" in data else "missing"
+    elements = raw[:5] if isinstance(raw, list) else []
+    first = elements[0] if elements and isinstance(elements[0], dict) else {}
+    _logger.warning(
+        "twitter customer_voice empty verdicts keys=[%s] verdicts_type=%s verdicts_len=%s "
+        "elements=[%s] first_keys=[%s] indices=[%s] labels=[%s] "
+        "start_index=%d size=%d output_tokens=%s",
+        ", ".join(preview(key) for key in islice(data, 8)),
+        verdicts_type,
+        len(raw) if isinstance(raw, str | dict | list) else "-",
+        ", ".join(json_types.get(type(item), "unknown") for item in elements),
+        ", ".join(preview(key) for key in first),
+        ", ".join(preview(item.get("i")) if isinstance(item, dict) else "-" for item in elements),
+        ", ".join(
+            preview(item.get("label")) if isinstance(item, dict) else "-" for item in elements
+        ),
+        start_index,
+        size,
+        output_tokens if output_tokens is not None else "-",
+    )
 
 
 async def judge_tweet_relevance(
@@ -692,6 +794,7 @@ async def judge_tweet_relevance(
     batch_size: int = JUDGE_BATCH_SIZE,
     concurrency: int = JUDGE_CONCURRENCY,
     mode: Literal["brand", "customer_voice"] = "brand",
+    deadline: float | None = None,
 ) -> RelevanceVerdict:
     """Ham metinler eşzamanlı partilerle hakeme gider; denetim satırları
     sırayla yazılır. Demo, eksik kararları tekrar sorup ilk turda müşteri
@@ -705,6 +808,11 @@ async def judge_tweet_relevance(
 
     semaphore = asyncio.Semaphore(max(1, concurrency))
     relevant: list[bool] = []
+    round_limit = (
+        deadline - JUDGE_DEADLINE_MARGIN_SECONDS
+        if customer_voice and deadline is not None
+        else None
+    )
 
     async def _run(prompt: str, reasoning_enabled: bool | None) -> list[_CallOutcome]:
         async with semaphore:
@@ -723,7 +831,7 @@ async def judge_tweet_relevance(
             )
 
     async def _round(
-        indices: list[int], phase: Literal["first", "retry", "confirmation"]
+        indices: list[int], phase: Literal["first", "retry", "confirmation"], attempt: int
     ) -> tuple[int, int, list[RelevanceLabel | None]]:
         batches = [
             (1 if phase == "confirmation" else i + 1, indices[i : i + batch_size])
@@ -744,68 +852,150 @@ async def judge_tweet_relevance(
             for start, batch in batches
         ]
         reasoning_enabled = False if customer_voice and phase == "first" else None
-        outcomes = await asyncio.gather(*(_run(p, reasoning_enabled) for p in prompts))
-        failed = 0
+
+        async def call_batches() -> list[list[_CallOutcome]]:
+            return await asyncio.gather(*(_run(p, reasoning_enabled) for p in prompts))
+
+        outcomes = None
+        if round_limit is None:
+            outcomes = await call_batches()
+        elif asyncio.get_running_loop().time() < round_limit:
+            budget = asyncio.timeout_at(round_limit)
+            try:
+                async with budget:
+                    outcomes = await call_batches()
+            except TimeoutError:
+                if not budget.expired():
+                    raise
+
+        failed = empty = 0
+        counts = _VerdictCounts()
         decisions: list[RelevanceLabel | None] = []
-        for i, ((start, batch), attempts, prompt) in enumerate(
-            zip(batches, outcomes, prompts, strict=True)
-        ):
-            for attempt in attempts:
-                await _record_audit(
-                    session,
-                    keyed,
-                    attempt,
-                    tenant_id=tenant_id,
-                    call_type=CALL_TYPE_TWITTER_RELEVANCE,
-                    prompt=prompt,
-                    actor_user_id=actor_user_id,
-                )
-            outcome = attempts[-1]
-            if outcome.response is None:
-                failed += 1
-                _logger.warning(
-                    "twitter relevance batch %d failed (%s): %s",
-                    i + 1,
-                    outcome.error_type,
-                    outcome.error_message,
-                )
-            if customer_voice:
-                decisions.extend(
-                    parse_customer_voice_response(
+        if outcomes is None:
+            failed = len(batches)
+            counts.missing = len(indices)
+            decisions = [None] * len(indices)
+            _logger.warning(
+                "twitter customer_voice round=%s attempt=%d timed out batches=%d posts=%d",
+                phase,
+                attempt,
+                failed,
+                len(indices),
+            )
+        else:
+            for i, ((start, batch), attempts, prompt) in enumerate(
+                zip(batches, outcomes, prompts, strict=True)
+            ):
+                for call in attempts:
+                    await _record_audit(
+                        session,
+                        keyed,
+                        call,
+                        tenant_id=tenant_id,
+                        call_type=CALL_TYPE_TWITTER_RELEVANCE,
+                        prompt=prompt,
+                        actor_user_id=actor_user_id,
+                    )
+                outcome = attempts[-1]
+                if outcome.response is None:
+                    failed += 1
+                    if customer_voice:
+                        _logger.warning(
+                            "twitter customer_voice round=%s attempt=%d batch=%d failed (%s)",
+                            phase,
+                            attempt,
+                            i + 1,
+                            outcome.error_type,
+                        )
+                    else:
+                        _logger.warning(
+                            "twitter relevance batch %d failed (%s): %s",
+                            i + 1,
+                            outcome.error_type,
+                            outcome.error_message,
+                        )
+                if customer_voice:
+                    batch_labels, batch_counts = _parse_customer_voice_response(
                         outcome.response, start_index=start, size=len(batch)
                     )
-                )
-            else:
-                relevant.extend(
-                    parse_judge_response(outcome.response, start_index=start, size=len(batch))
-                )
+                    decisions.extend(batch_labels)
+                    counts.add(batch_counts)
+                    if outcome.response is not None and batch_counts.answered == 0:
+                        empty += 1
+                        _warn_empty_verdicts(
+                            outcome.response,
+                            tweets=[tweets[idx] for idx in batch],
+                            start_index=start,
+                            size=len(batch),
+                            output_tokens=outcome.usage.get("output") if outcome.usage else None,
+                        )
+                else:
+                    relevant.extend(
+                        parse_judge_response(outcome.response, start_index=start, size=len(batch))
+                    )
+        if customer_voice:
+            _logger.info(
+                "twitter customer_voice round=%s attempt=%d batches=%d failed=%d empty=%d "
+                "posts=%d answered=%d out_of_range=%d bad_index=%d bad_label=%d conflict=%d missing=%d",
+                phase,
+                attempt,
+                len(batches),
+                failed,
+                empty,
+                len(indices),
+                counts.answered,
+                counts.out_of_range,
+                counts.bad_index,
+                counts.bad_label,
+                counts.conflict,
+                counts.missing,
+            )
         return len(batches), failed, decisions
 
-    batches, failed, labels = await _round(list(range(len(tweets))), "first")
+    def has_retry_time() -> bool:
+        return (
+            deadline is None
+            or deadline - asyncio.get_running_loop().time() >= JUDGE_ROUND_RESERVE_SECONDS
+        )
+
+    batches, failed, labels = await _round(list(range(len(tweets))), "first", 1)
     overturned = unconfirmed = 0
+    retry_rounds = confirm_rounds = 0
     if customer_voice:
         # Tekrar turu zaten sağlayıcının varsayılan ayarıyla çalışır.
         to_confirm = [idx for idx, label in enumerate(labels) if label == "customer_voice"]
-        missing = [idx for idx, label in enumerate(labels) if label is None]
-        if missing:
-            _, _, retried = await _round(missing, "retry")
+        for attempt in range(1, JUDGE_RETRY_ROUNDS + 1):
+            missing = [idx for idx, label in enumerate(labels) if label is None]
+            if not missing or not has_retry_time():
+                break
+            _, round_failed, retried = await _round(missing, "retry", attempt)
+            retry_rounds = attempt
+            failed += round_failed
             for idx, label in zip(missing, retried, strict=True):
                 labels[idx] = label
-        if to_confirm:
-            _, _, confirmations = await _round(to_confirm, "confirmation")
+        for attempt in range(1, 2 + JUDGE_CONFIRM_RETRY_ROUNDS):
+            if not to_confirm or (attempt > 1 and not has_retry_time()):
+                break
+            _, round_failed, confirmations = await _round(to_confirm, "confirmation", attempt)
+            confirm_rounds = attempt
+            failed += round_failed
+            unanswered = []
             for idx, label in zip(to_confirm, confirmations, strict=True):
                 if label is None:
-                    unconfirmed += 1
+                    unanswered.append(idx)
                 elif label != "customer_voice":
                     labels[idx] = label
                     overturned += 1
+            to_confirm = unanswered
+        unconfirmed = len(to_confirm)
         relevant = [label == "customer_voice" for label in labels]
     unjudged = labels.count(None)
     dropped = relevant.count(False) - unjudged
     if customer_voice:
         _logger.info(
             "twitter customer_voice candidates=%d kept=%d dropped=%d unjudged=%d "
-            "overturned=%d unconfirmed=%d first_batches=%d failed_batches=%d",
+            "overturned=%d unconfirmed=%d first_batches=%d failed_batches=%d "
+            "retry_rounds=%d confirm_rounds=%d",
             len(tweets),
             relevant.count(True),
             dropped,
@@ -814,6 +1004,8 @@ async def judge_tweet_relevance(
             unconfirmed,
             batches,
             failed,
+            retry_rounds,
+            confirm_rounds,
         )
     return RelevanceVerdict(
         relevant=relevant,

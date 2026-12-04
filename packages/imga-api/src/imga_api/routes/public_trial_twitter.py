@@ -199,6 +199,7 @@ async def fetch(
                         tweets=[tweet.raw_text or tweet.text for tweet in result.tweets],
                         actor_user_id=None,
                         mode="customer_voice",
+                        deadline=deadline,
                     )
                 labels = verdict.labels
             except (NoCredentialsError, TimeoutError):

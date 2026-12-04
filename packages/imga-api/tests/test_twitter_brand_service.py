@@ -20,8 +20,10 @@ from uuid import UUID
 import pytest
 from imga_api.services import twitter_brand_service
 from imga_api.services.llm_credentials import LlmKeySelection, NoCredentialsError
+from imga_api.services.llm_provider_factory import StructuredProvider
 from imga_api.services.twitter_brand_service import (
     BrandPlanError,
+    RelevanceVerdict,
     compose_term,
     judge_tweet_relevance,
     normalize_handle,
@@ -179,6 +181,146 @@ def test_customer_voice_parser_requires_consistent_valid_labels() -> None:
         assert parse_customer_voice_response(invalid, start_index=4, size=2) == [None, None]
 
 
+def test_customer_voice_counts_malformed_entries_and_unmentioned_indices() -> None:
+    response = {
+        "verdicts": [
+            {"i": 26, "label": "noise"},
+            {"i": 26, "label": "noise"},
+            {"i": 27, "label": "unrecognized"},
+            {"i": 28, "label": "noise"},
+            {"i": 28, "label": "brand_content"},
+            {"i": 28, "label": "other_entity"},
+            {"i": 42, "label": "customer_voice"},
+            {"i": "29", "label": "customer_voice"},
+            {"label": "customer_voice"},
+        ]
+    }
+    labels, counts = twitter_brand_service._parse_customer_voice_response(
+        response, start_index=26, size=4
+    )
+    assert labels == ["noise", None, None, None]
+    assert counts == twitter_brand_service._VerdictCounts(
+        answered=1, out_of_range=1, bad_index=2, bad_label=1, conflict=1, missing=1
+    )
+
+
+@pytest.mark.asyncio
+async def test_customer_voice_warns_only_for_empty_parsed_batches_without_post_text(
+    judge_session: AsyncMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    private = "bu gönderi metni günlükte yer almamalı"
+    short_key = "x" * 30
+    unusable = {
+        "verdicts": [
+            {"i": "29", "label": "Customer Voice", private: private},
+            private,
+            {"i": [private], "label": {"text": private}},
+            {"i": 3, "label": private},
+            {"i": 15, "label": "noise"},
+            {"i": "sixth-index", "label": "sixth-label"},
+        ],
+        private: private,
+        short_key: private,
+        "k" * 31: private,
+        **{f"key-{idx}": private for idx in range(7)},
+    }
+    provider = _mock_provider(
+        side_effect=[
+            ({"verdicts": [{"i": 1, "label": "noise"}]}, None),
+            (unusable, {"output": 91}),
+        ]
+    )
+    with caplog.at_level("INFO", logger=twitter_brand_service.__name__):
+        await judge_tweet_relevance(
+            judge_session,
+            UUID(int=2),
+            brand="marka",
+            brand_summary=None,
+            handle=None,
+            include=[],
+            exclude=[],
+            tweets=["ilk", "ikinci", private, "Customer Voice 29"],
+            actor_user_id=None,
+            provider=provider,
+            batch_size=2,
+            concurrency=1,
+            mode="customer_voice",
+            deadline=asyncio.get_running_loop().time() + 15,
+        )
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == twitter_brand_service.__name__ and r.levelname == "WARNING"
+    ]
+    assert len(warnings) == 1
+    warning = warnings[0]
+    sentence = f"str(len={len(private)},words={len(private.split())})"
+    assert "verdicts_type=array verdicts_len=6" in warning
+    assert "elements=[object, string, object, object, object]" in warning
+    assert f"first_keys=['i', 'label', {sentence}]" in warning
+    assert "indices=['29', -, array(len=1), 3, 15]" in warning
+    assert f"labels=['Customer Voice', -, object(len=1), {sentence}, 'noise']" in warning
+    assert "start_index=3 size=2 output_tokens=91" in warning
+    assert f"keys=['verdicts', {sentence}, {short_key!r}, str(len=31,words=1)" in warning
+    assert "k" * 30 not in warning
+    assert "key-3" in warning and "key-4" not in warning
+    assert "sixth" not in warning
+    assert private not in caplog.text
+    assert (
+        "twitter customer_voice round=first attempt=1 batches=2 failed=0 empty=1 posts=4 "
+        "answered=1 out_of_range=1 bad_index=4 bad_label=1 conflict=0 missing=2"
+    ) in caplog.messages
+
+
+@pytest.mark.asyncio
+async def test_customer_voice_shape_warning_hides_whole_post_echoes(
+    judge_session: AsyncMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    post = "#BoycottAcme"
+    provider = _mock_provider(
+        payload={
+            "verdicts": [
+                {"i": "anothertag", "label": post, post.upper(): True},
+                {"i": 2, "label": "spam"},
+            ]
+        }
+    )
+    await judge_tweet_relevance(
+        judge_session,
+        UUID(int=2),
+        brand="marka",
+        brand_summary=None,
+        include=[],
+        exclude=[],
+        handle=None,
+        tweets=[post, "  AnotherTag  ", "spam bildirimi"],
+        actor_user_id=None,
+        provider=provider,
+        mode="customer_voice",
+        deadline=asyncio.get_running_loop().time() + 15,
+    )
+    assert post.casefold() not in caplog.text.casefold()
+    assert "first_keys=['i', 'label', str(len=12,words=1)]" in caplog.text
+    assert "indices=[str(len=10,words=1), 2]" in caplog.text
+    assert "labels=[str(len=12,words=1), 'spam']" in caplog.text
+
+
+def test_customer_voice_shape_warning_names_json_element_types(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    twitter_brand_service._warn_empty_verdicts(
+        {"verdicts": [False, None, 2.5, [], {"i": 10**40, "label": "Other-Entity"}]},
+        tweets=[],
+        start_index=1,
+        size=5,
+        output_tokens=None,
+    )
+    warning = caplog.messages[-1]
+    assert "elements=[boolean, null, number, array, object]" in warning
+    assert f"indices=[-, -, -, -, {str(10**40)[:30]}]" in warning
+    assert "labels=[-, -, -, -, 'Other-Entity']" in warning
+
+
 @pytest.fixture
 def judge_session(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     session = AsyncMock(spec=AsyncSession)
@@ -197,8 +339,9 @@ def judge_session(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 @pytest.mark.asyncio
 async def test_customer_voice_retries_only_unjudged_and_drops_unresolved(
-    judge_session: AsyncMock,
+    judge_session: AsyncMock, caplog: pytest.LogCaptureFixture
 ) -> None:
+    caplog.set_level("INFO", logger=twitter_brand_service.__name__)
     provider = _mock_provider(
         side_effect=[
             (
@@ -223,6 +366,8 @@ async def test_customer_voice_retries_only_unjudged_and_drops_unresolved(
                 None,
             ),
             ({"verdicts": [{"i": 4, "label": "noise"}]}, None),
+            LLMProviderError("tekrar başarısız"),
+            LLMProviderError("teyit alınamadı"),
             (
                 {
                     "verdicts": [
@@ -258,6 +403,8 @@ async def test_customer_voice_retries_only_unjudged_and_drops_unresolved(
         8192,
         4096,
         4096,
+        4096,
+        4096,
     ]
     assert all(c.kwargs.get("reasoning_enabled") is False for c in calls[:3])
     assert all(c.kwargs.get("reasoning_enabled") is None for c in calls[3:])
@@ -272,6 +419,10 @@ async def test_customer_voice_retries_only_unjudged_and_drops_unresolved(
         "4. metin 6",
     ]
     assert [line for line in calls[6].kwargs["user_prompt"].splitlines() if ". metin " in line] == [
+        "1. metin 4",
+    ]
+    assert calls[7].kwargs["user_prompt"] == calls[8].kwargs["user_prompt"]
+    assert [line for line in calls[7].kwargs["user_prompt"].splitlines() if ". metin " in line] == [
         "1. metin 1",
         "2. metin 7",
     ]
@@ -287,11 +438,14 @@ async def test_customer_voice_retries_only_unjudged_and_drops_unresolved(
     assert verdict.relevant == [True, False, False, False, True, False, False]
     assert (verdict.batches, verdict.failed_batches, verdict.dropped, verdict.unjudged) == (
         3,
-        1,
+        3,
         4,
         1,
     )
     assert (verdict.overturned, verdict.unconfirmed) == (1, 0)
+    (summary,) = (m for m in caplog.messages if m.startswith("twitter customer_voice candidates="))
+    assert "failed_batches=3" in summary
+    assert "retry_rounds=2 confirm_rounds=2" in summary
 
 
 @pytest.mark.asyncio
@@ -356,6 +510,8 @@ async def test_customer_voice_confirmation_preserves_fast_keeps_without_valid_ve
                 },
                 None,
             ),
+            ({"verdicts": []}, None),
+            ({"verdicts": []}, None),
         ]
     )
     verdict = await judge_tweet_relevance(
@@ -374,7 +530,7 @@ async def test_customer_voice_confirmation_preserves_fast_keeps_without_valid_ve
         mode="customer_voice",
     )
     calls = provider.generate_root_cause.await_args_list
-    assert [c.kwargs["max_output_tokens"] for c in calls] == [4096] * 4 + [8192]
+    assert [c.kwargs["max_output_tokens"] for c in calls] == [4096] * 4 + [8192, 4096, 4096]
     assert all(c.kwargs.get("reasoning_enabled") is False for c in calls[:2])
     assert all(c.kwargs.get("reasoning_enabled") is None for c in calls[2:])
     confirm = calls[3].kwargs["user_prompt"]
@@ -384,9 +540,15 @@ async def test_customer_voice_confirmation_preserves_fast_keeps_without_valid_ve
         "2. metin 5",
         "3. metin 6",
     ]
+    assert [
+        line
+        for call in calls[5:]
+        for line in call.kwargs["user_prompt"].splitlines()
+        if ". metin " in line
+    ] == ["1. metin 1", "2. metin 2", "3. metin 3", "1. metin 4", "2. metin 5"]
     assert verdict.labels == ["customer_voice"] * 5 + ["other_entity"]
     assert verdict.relevant == [True] * 5 + [False]
-    assert (verdict.batches, verdict.failed_batches) == (2, 0)
+    assert (verdict.batches, verdict.failed_batches) == (2, 1)
     assert (verdict.dropped, verdict.unjudged, verdict.overturned, verdict.unconfirmed) == (
         1,
         0,
@@ -395,13 +557,276 @@ async def test_customer_voice_confirmation_preserves_fast_keeps_without_valid_ve
     )
 
 
+async def _judge_two_posts(
+    session: AsyncMock,
+    provider: StructuredProvider,
+    *,
+    deadline: float | None = None,
+    batch_size: int = 2,
+) -> RelevanceVerdict:
+    return await judge_tweet_relevance(
+        session,
+        UUID(int=2),
+        brand="marka",
+        brand_summary=None,
+        handle=None,
+        include=["marka"],
+        exclude=[],
+        tweets=["metin 1", "metin 2"],
+        actor_user_id=None,
+        provider=provider,
+        mode="customer_voice",
+        deadline=deadline,
+        batch_size=batch_size,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("both_retries_fail", [False, True])
+async def test_customer_voice_two_unjudged_retries(
+    judge_session: AsyncMock, caplog: pytest.LogCaptureFixture, both_retries_fail: bool
+) -> None:
+    caplog.set_level("INFO", logger=twitter_brand_service.__name__)
+    empty: tuple[dict[str, object], None] = ({"verdicts": []}, None)
+    answers = (
+        {"verdicts": [{"i": 1, "label": "customer_voice"}, {"i": 2, "label": "noise"}]},
+        None,
+    )
+    retries: list[object] = (
+        [LLMProviderError("parti çöktü")] * 2 if both_retries_fail else [empty, answers]
+    )
+    provider = _mock_provider(side_effect=[empty, *retries])
+    verdict = await _judge_two_posts(judge_session, provider)
+    calls = provider.generate_root_cause.await_args_list
+    assert [c.kwargs.get("reasoning_enabled") for c in calls] == [False, None, None]
+    assert all(c.kwargs["user_prompt"] == calls[0].kwargs["user_prompt"] for c in calls)
+    if both_retries_fail:
+        assert verdict.labels == [None, None]
+        assert (verdict.unjudged, verdict.failed_batches, verdict.dropped) == (2, 2, 0)
+    else:
+        assert verdict.labels == ["customer_voice", "noise"]
+        assert (verdict.unjudged, verdict.failed_batches, verdict.dropped) == (0, 0, 1)
+        messages = [m for m in caplog.messages if m.startswith("twitter customer_voice round=")]
+        assert messages == [
+            f"twitter customer_voice round={phase} attempt={attempt} batches=1 failed=0 "
+            f"empty={empty_batches} posts=2 answered={answered} out_of_range=0 bad_index=0 "
+            f"bad_label=0 conflict=0 missing={2 - answered}"
+            for phase, attempt, empty_batches, answered in [
+                ("first", 1, 1, 0),
+                ("retry", 1, 1, 0),
+                ("retry", 2, 0, 2),
+            ]
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_empty", [False, True])
+async def test_customer_voice_reasks_empty_confirmation_once(
+    judge_session: AsyncMock, second_empty: bool
+) -> None:
+    first = {"verdicts": [{"i": i, "label": "customer_voice"} for i in (1, 2)]}
+    empty: dict[str, object] = {"verdicts": []}
+    checked = {
+        "verdicts": [{"i": 1, "label": "brand_content"}, {"i": 2, "label": "customer_voice"}]
+    }
+    provider = _mock_provider(
+        side_effect=[(first, None), (empty, None), (empty if second_empty else checked, None)]
+    )
+    verdict = await _judge_two_posts(judge_session, provider)
+    calls = provider.generate_root_cause.await_args_list
+    assert [c.kwargs.get("reasoning_enabled") for c in calls] == [False, None, None]
+    assert calls[1].kwargs == calls[2].kwargs
+    assert verdict.unjudged == 0
+    if second_empty:
+        assert verdict.labels == ["customer_voice", "customer_voice"]
+        assert (verdict.overturned, verdict.unconfirmed, verdict.dropped) == (0, 2, 0)
+    else:
+        assert verdict.labels == ["brand_content", "customer_voice"]
+        assert (verdict.overturned, verdict.unconfirmed, verdict.dropped) == (1, 0, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start_with_reserve", [False, True])
+async def test_customer_voice_rechecks_remaining_time_before_optional_rounds(
+    judge_session: AsyncMock, monkeypatch: pytest.MonkeyPatch, start_with_reserve: bool
+) -> None:
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    elapsed = 0.0
+    deadline = start + (30 if start_with_reserve else 15)
+    monkeypatch.setattr(loop, "time", lambda: start + elapsed)
+
+    def answer(**kwargs: object) -> tuple[dict[str, object], None]:
+        nonlocal elapsed
+        if kwargs.get("reasoning_enabled") is False:
+            return {"verdicts": [{"i": 1, "label": "customer_voice"}]}, None
+        elapsed = 1.0
+        return {"verdicts": []}, None
+
+    provider = _mock_provider(side_effect=answer)
+    verdict = await _judge_two_posts(judge_session, provider, deadline=deadline)
+    calls = provider.generate_root_cause.await_args_list
+    posts = [
+        [line for line in c.kwargs["user_prompt"].splitlines() if ". metin " in line] for c in calls
+    ]
+    expected = [["1. metin 1", "2. metin 2"]]
+    if start_with_reserve:
+        expected.append(["1. metin 2"])
+    assert posts == [*expected, ["1. metin 1"]]
+    assert verdict.labels == ["customer_voice", None]
+    assert (verdict.unjudged, verdict.unconfirmed, verdict.overturned) == (1, 1, 0)
+    assert verdict.failed_batches == 0
+
+
+@pytest.mark.asyncio
+async def test_customer_voice_confirmation_timeout_preserves_first_pass(
+    judge_session: AsyncMock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    audit = AsyncMock()
+    monkeypatch.setattr(twitter_brand_service, "_record_audit", audit)
+    caplog.set_level("INFO", logger=twitter_brand_service.__name__)
+    cancellations = 0
+
+    async def answer(
+        *, user_prompt: str, reasoning_enabled: bool | None = None, **_kwargs: object
+    ) -> tuple[dict[str, object], None]:
+        nonlocal cancellations
+        if reasoning_enabled is False:
+            idx = 1 if "metin 1" in user_prompt else 2
+            return {"verdicts": [{"i": idx, "label": "customer_voice"}]}, None
+        if "metin 2" in user_prompt:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancellations += 1
+                raise
+        return {"verdicts": [{"i": 1, "label": "noise"}]}, None
+
+    provider = _mock_provider(side_effect=answer)
+    margin = twitter_brand_service.JUDGE_DEADLINE_MARGIN_SECONDS
+    deadline = asyncio.get_running_loop().time() + margin + 1.0
+    verdict = await asyncio.wait_for(
+        _judge_two_posts(judge_session, provider, deadline=deadline, batch_size=1), timeout=5
+    )
+    assert cancellations == 1
+    assert verdict.labels == ["customer_voice", "customer_voice"]
+    assert (verdict.unconfirmed, verdict.unjudged, verdict.failed_batches) == (2, 0, 2)
+    assert provider.generate_root_cause.await_count == 4
+    assert audit.await_count == 2
+    assert all(
+        call.args[2].response["verdicts"][0]["label"] == "customer_voice"
+        for call in audit.await_args_list
+    )
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        "twitter customer_voice round=confirmation attempt=1 timed out batches=2 posts=2"
+    ]
+    assert (
+        "twitter customer_voice round=confirmation attempt=1 batches=2 failed=2 empty=0 posts=2 "
+        "answered=0 out_of_range=0 bad_index=0 bad_label=0 conflict=0 missing=2"
+    ) in caplog.messages
+
+
+@pytest.mark.asyncio
+async def test_customer_voice_retry_timeout_skips_confirmation_provider_calls(
+    judge_session: AsyncMock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger=twitter_brand_service.__name__)
+    margin = twitter_brand_service.JUDGE_DEADLINE_MARGIN_SECONDS
+    # Leave just enough reserve to start one retry within the short test deadline.
+    monkeypatch.setattr(twitter_brand_service, "JUDGE_ROUND_RESERVE_SECONDS", margin + 0.05)
+    cancellations = 0
+
+    async def answer(
+        *, reasoning_enabled: bool | None = None, **_kwargs: object
+    ) -> tuple[dict[str, object], None]:
+        nonlocal cancellations
+        if reasoning_enabled is None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancellations += 1
+                raise
+        return {"verdicts": [{"i": 1, "label": "customer_voice"}]}, None
+
+    provider = _mock_provider(side_effect=answer)
+    deadline = asyncio.get_running_loop().time() + margin + 1.0
+    verdict = await asyncio.wait_for(
+        _judge_two_posts(judge_session, provider, deadline=deadline), timeout=5
+    )
+    assert cancellations == 1
+    assert verdict.labels == ["customer_voice", None]
+    assert (verdict.unjudged, verdict.unconfirmed, verdict.failed_batches) == (1, 1, 2)
+    calls = provider.generate_root_cause.await_args_list
+    assert len(calls) == 2
+    assert "1. metin 2" in calls[1].kwargs["user_prompt"]
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        "twitter customer_voice round=retry attempt=1 timed out batches=1 posts=1",
+        "twitter customer_voice round=confirmation attempt=1 timed out batches=1 posts=1",
+    ]
+    for phase in ("retry", "confirmation"):
+        assert (
+            f"twitter customer_voice round={phase} attempt=1 batches=1 failed=1 empty=0 posts=1 "
+            "answered=0 out_of_range=0 bad_index=0 bad_label=0 conflict=0 missing=1"
+        ) in caplog.messages
+
+
+@pytest.mark.asyncio
+async def test_customer_voice_first_pass_timeout_returns_all_unjudged(
+    judge_session: AsyncMock,
+) -> None:
+    cancellations = 0
+
+    async def never_answers(**_kwargs: object) -> None:
+        nonlocal cancellations
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancellations += 1
+            raise
+
+    provider = _mock_provider(side_effect=never_answers)
+    margin = twitter_brand_service.JUDGE_DEADLINE_MARGIN_SECONDS
+    deadline = asyncio.get_running_loop().time() + margin + 1.0
+    verdict = await asyncio.wait_for(
+        _judge_two_posts(judge_session, provider, deadline=deadline), timeout=5
+    )
+    assert cancellations == 1
+    assert verdict.labels == [None, None]
+    assert (verdict.unjudged, verdict.unconfirmed, verdict.failed_batches) == (2, 0, 1)
+    assert provider.generate_root_cause.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_customer_voice_without_deadline_runs_all_rounds_without_timeout_scope(
+    judge_session: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unexpected_timeout(_when: float | None) -> None:
+        pytest.fail("timeout_at entered without a deadline")
+
+    monkeypatch.setattr(asyncio, "timeout_at", unexpected_timeout)
+    provider = _mock_provider(
+        side_effect=[
+            ({"verdicts": [{"i": 1, "label": "customer_voice"}]}, None),
+            ({"verdicts": [{"i": 1, "label": "noise"}]}, None),
+            ({"verdicts": [{"i": 1, "label": "brand_content"}]}, None),
+        ]
+    )
+    verdict = await _judge_two_posts(judge_session, provider, deadline=None)
+    assert provider.generate_root_cause.await_count == 3
+    assert verdict.labels == ["brand_content", "noise"]
+    assert (verdict.overturned, verdict.unconfirmed, verdict.failed_batches) == (1, 0, 0)
+
+
+@pytest.mark.parametrize(
+    "first_response", [{"verdicts": []}, {"verdicts": [{"i": 1, "relevant": True}]}]
+)
 @pytest.mark.asyncio
 async def test_brand_judge_keeps_single_pass_without_reasoning_argument(
-    judge_session: AsyncMock,
+    judge_session: AsyncMock, first_response: dict[str, object]
 ) -> None:
     provider = _mock_provider(
         side_effect=[
-            ({"verdicts": [{"i": 1, "relevant": True}]}, None),
+            (first_response, None),
             LLMTokenLimitError("kesildi"),
         ]
     )
