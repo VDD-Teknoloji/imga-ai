@@ -240,6 +240,9 @@ services:
           tests/test_admin_overview.py \
           tests/test_llm_pricing.py \
           tests/test_sse_streaming.py \
+          tests/contract/test_partner_provider_fallback.py \
+          tests/test_partner_provider_health.py \
+          tests/test_partner_circuit.py \
           tests/test_intelligence.py \
           tests/test_journey_stage.py \
           tests/test_data_assistant.py \
