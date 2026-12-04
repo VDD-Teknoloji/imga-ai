@@ -16,22 +16,25 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from imga_core import review_text_hash
-from imga_db.models import Category, Review, ReviewDecision, RootCauseAnalysis, User
-from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from imga_api.cache.redis_client import set_redis_client
-from imga_api.services.llm_credentials import NoCredentialsError
+from imga_api.services.llm_credentials import LlmKeySelection, NoCredentialsError
 from imga_api.services.root_cause_service import (
     NotEnoughReviewsError,
     RootCauseService,
+    _BucketSample,
 )
+from imga_core import review_text_hash
+from imga_core.llm.errors import LLMError, LLMTokenLimitError, MalformedResponseError
+from imga_core.llm.key_rotation import GeminiKey
+from imga_db.models import Category, LlmCallAudit, Review, ReviewDecision, RootCauseAnalysis, User
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from tests.batch_helpers import login_token
 
 _ENDPOINT = "/tenants/me/insights/root-cause"
@@ -99,9 +102,7 @@ async def _bind_tenant(session: AsyncSession, tid: UUID) -> None:
     )
 
 
-async def _seed_custom_category(
-    session: AsyncSession, *, tenant_id: UUID, code: str
-) -> None:
+async def _seed_custom_category(session: AsyncSession, *, tenant_id: UUID, code: str) -> None:
     """2026-08-18 WS2 — kurumun kendi custom Category satırı, InvalidCategoryError
     kapısının artık dinamik geçerli-kod kümesine baktığını doğrulamak için."""
     async with session.begin():
@@ -154,6 +155,91 @@ def _auth(token: str) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcomes", "expected_caps"),
+    [
+        ([LLMTokenLimitError("first cap"), _payload()], [8192, 16384]),
+        ([LLMTokenLimitError("first cap"), LLMTokenLimitError("second cap")], [8192, 16384]),
+        ([MalformedResponseError("invalid response")], [8192]),
+        (
+            [
+                LLMTokenLimitError("first cap"),
+                {"summary": "...", "root_causes": [{"title": "...", "description": "..."}]},
+                LLMTokenLimitError("second cap"),
+            ],
+            [8192, 16384, 16384],
+        ),
+    ],
+    ids=[
+        "truncated-then-success",
+        "both-truncated",
+        "other-llm-error",
+        "placeholder-between-truncations",
+    ],
+)
+async def test_service_output_token_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_redis_client: Any,
+    outcomes: list[LLMError | dict[str, Any]],
+    expected_caps: list[int],
+) -> None:
+    session = MagicMock(spec=AsyncSession)
+    empty_result = MagicMock()
+    empty_result.scalar_one_or_none.return_value = None
+    empty_result.one_or_none.return_value = None
+    empty_result.scalars.return_value.all.return_value = []
+    session.execute.return_value = empty_result
+    session.get.return_value = None
+    audits: list[LlmCallAudit] = []
+
+    def add(row: LlmCallAudit | RootCauseAnalysis) -> None:
+        if isinstance(row, LlmCallAudit):
+            audits.append(row)
+        else:
+            row.id = uuid4()
+            row.created_at = datetime.now(UTC)
+
+    session.add.side_effect = add
+    provider = _build_mock_provider()
+    provider.generate_root_cause.side_effect = [
+        item if isinstance(item, LLMError) else (item, {"input": 100, "output": 50})
+        for item in outcomes
+    ]
+    service = RootCauseService(session, uuid4(), None, provider=provider)
+    key = GeminiKey(id=str(uuid4()), value="fake-key", label="test", priority=0)
+    monkeypatch.setattr(
+        "imga_api.services.root_cause_service.load_active_llm_keys",
+        AsyncMock(
+            return_value=LlmKeySelection(provider="openrouter", model="test-model", keys=[key])
+        ),
+    )
+    monkeypatch.setattr(
+        service,
+        "_collect_bucket",
+        AsyncMock(return_value=_BucketSample(total=12, negative=12, reviews=[])),
+    )
+
+    call = service.generate(primary_category="kargo", perspective_code="order_status_wrong")
+    last = outcomes[-1]
+    if isinstance(last, LLMError):
+        with pytest.raises(type(last)) as raised:
+            await call
+        assert raised.value is last
+    else:
+        result = await call
+        assert result["payload"]["summary"] == last["summary"]
+
+    assert [
+        args.kwargs["max_output_tokens"] for args in provider.generate_root_cause.await_args_list
+    ] == expected_caps
+    assert [row.model_max_tokens for row in audits] == expected_caps
+    assert [row.success for row in audits] == [isinstance(item, dict) for item in outcomes]
+    assert [row.error_message for row in audits] == [
+        str(item) if isinstance(item, LLMError) else None for item in outcomes
+    ]
+
+
+@pytest.mark.asyncio
 async def test_service_raises_without_credentials(
     admin_session: AsyncSession,
     semi_auto_tenant: tuple[User, UUID, str],
@@ -166,9 +252,7 @@ async def test_service_raises_without_credentials(
 
     async with admin_session.begin():
         await _bind_tenant(admin_session, tid)
-        service = RootCauseService(
-            admin_session, tid, None, provider=_build_mock_provider()
-        )
+        service = RootCauseService(admin_session, tid, None, provider=_build_mock_provider())
         with pytest.raises(NoCredentialsError):
             await service.generate(
                 primary_category="kargo",
@@ -223,24 +307,53 @@ async def test_service_generates_persists_and_caches(
         assert result["review_count"] == 14
         assert result["primary_category_code"] == "kargo"
         assert result["perspective_code"] == "order_status_wrong"
-        assert result["payload"]["root_causes"][0]["affected_surface"] == (
-            "mobil uygulama"
-        )
+        assert result["payload"]["root_causes"][0]["affected_surface"] == ("mobil uygulama")
         # En fazla 3 alıntı sözleşmesi normalizasyonda korunuyor.
         assert len(result["payload"]["root_causes"][0]["evidence_quotes"]) <= 3
 
         rows = (
-            await admin_session.execute(
-                select(RootCauseAnalysis).where(
-                    RootCauseAnalysis.tenant_id == tid
+            (
+                await admin_session.execute(
+                    select(RootCauseAnalysis).where(RootCauseAnalysis.tenant_id == tid)
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         assert len(rows) == 1
         assert rows[0].model_provider == "gemini"
 
     cache_keys = await fake_redis_client.keys("root_cause:*")
     assert len(cache_keys) == 1
+
+
+@pytest.mark.asyncio
+async def test_service_persists_both_truncation_retry_audits(
+    admin_session: AsyncSession,
+    semi_auto_tenant: tuple[User, UUID, str],
+    mock_gemini_credential: Any,
+    fake_redis_client: Any,
+) -> None:
+    _user, tid, _pw = semi_auto_tenant
+    await mock_gemini_credential(tid, "fake-key", priority=0)
+    await _seed_reviews(admin_session, tenant_id=tid, count=12)
+    provider = _build_mock_provider()
+    provider.generate_root_cause.side_effect = [
+        LLMTokenLimitError("first cap"),
+        (_payload(), {"input": 100, "output": 50}),
+    ]
+
+    async with admin_session.begin():
+        await _bind_tenant(admin_session, tid)
+        service = RootCauseService(admin_session, tid, None, provider=provider)
+        await service.generate(primary_category="kargo", perspective_code="order_status_wrong")
+
+        rows = await admin_session.execute(
+            select(LlmCallAudit.success, LlmCallAudit.model_max_tokens, LlmCallAudit.error_message)
+            .where(LlmCallAudit.tenant_id == tid, LlmCallAudit.call_type == "root_cause")
+            .order_by(LlmCallAudit.model_max_tokens)
+        )
+        assert rows.tuples().all() == [(False, 8192, "first cap"), (True, 16384, None)]
 
 
 @pytest.mark.asyncio
@@ -284,9 +397,7 @@ async def test_service_uses_tenant_prompt_override(
     async with admin_session.begin():
         await _bind_tenant(admin_session, tid)
         service = RootCauseService(admin_session, tid, None, provider=provider)
-        await service.generate(
-            primary_category="kargo", perspective_code="order_status_wrong"
-        )
+        await service.generate(primary_category="kargo", perspective_code="order_status_wrong")
 
     kwargs = provider.generate_root_cause.await_args.kwargs
     assert "ÖZEL SİSTEM PROMPTU - TEST OVERRIDE" in kwargs["system_prompt"]
@@ -309,13 +420,9 @@ async def test_service_cache_hit_skips_llm(
     async with admin_session.begin():
         await _bind_tenant(admin_session, tid)
         service = RootCauseService(admin_session, tid, None, provider=provider)
-        await service.generate(
-            primary_category="kargo", perspective_code="order_status_wrong"
-        )
+        await service.generate(primary_category="kargo", perspective_code="order_status_wrong")
         assert provider.generate_root_cause.await_count == 1
-        await service.generate(
-            primary_category="kargo", perspective_code="order_status_wrong"
-        )
+        await service.generate(primary_category="kargo", perspective_code="order_status_wrong")
         assert provider.generate_root_cause.await_count == 1
 
 
@@ -363,18 +470,12 @@ async def test_service_unmatched_bucket_reads_null_perspective_rows(
     del fake_redis_client
     _user, tid, _pw = semi_auto_tenant
     await mock_gemini_credential(tid, "fake-key", priority=0)
-    await _seed_reviews(
-        admin_session, tenant_id=tid, count=13, perspective_code=None
-    )
+    await _seed_reviews(admin_session, tenant_id=tid, count=13, perspective_code=None)
 
     async with admin_session.begin():
         await _bind_tenant(admin_session, tid)
-        service = RootCauseService(
-            admin_session, tid, None, provider=_build_mock_provider()
-        )
-        result = await service.generate(
-            primary_category="kargo", perspective_code="__unmatched__"
-        )
+        service = RootCauseService(admin_session, tid, None, provider=_build_mock_provider())
+        result = await service.generate(primary_category="kargo", perspective_code="__unmatched__")
         assert result["review_count"] == 13
         assert result["perspective_code"] == "__unmatched__"
 
@@ -398,9 +499,7 @@ async def test_service_is_rls_isolated(
 
     async with admin_session.begin():
         await _bind_tenant(admin_session, tid_a)
-        service = RootCauseService(
-            admin_session, tid_a, None, provider=_build_mock_provider()
-        )
+        service = RootCauseService(admin_session, tid_a, None, provider=_build_mock_provider())
         with pytest.raises(NotEnoughReviewsError):
             await service.generate(
                 primary_category="kargo",
@@ -556,9 +655,8 @@ async def test_post_viewer_forbidden_analyst_allowed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Okuma her üyeye açık; ÜRETİM yalnız yönetici + analist."""
-    from imga_db.models import UserTenantRole
-
     from imga_api.services import AuditService, UserService, root_cause_service
+    from imga_db.models import UserTenantRole
 
     _admin, tid, _pw = semi_auto_tenant
     audit = AuditService(admin_session)
@@ -569,18 +667,12 @@ async def test_post_viewer_forbidden_analyst_allowed(
     analyst_pw = "Analyst-Password-123!"
     analyst_email = f"analyst-{uuid4().hex[:8]}@example.com"
     async with admin_session.begin():
-        viewer = await usvc.create(
-            email=viewer_email, password=viewer_pw, full_name="RC Viewer"
-        )
-        await usvc.attach_to_tenant(
-            user_id=viewer.id, tenant_id=tid, role=UserTenantRole.VIEWER
-        )
+        viewer = await usvc.create(email=viewer_email, password=viewer_pw, full_name="RC Viewer")
+        await usvc.attach_to_tenant(user_id=viewer.id, tenant_id=tid, role=UserTenantRole.VIEWER)
         analyst = await usvc.create(
             email=analyst_email, password=analyst_pw, full_name="RC Analyst"
         )
-        await usvc.attach_to_tenant(
-            user_id=analyst.id, tenant_id=tid, role=UserTenantRole.ANALYST
-        )
+        await usvc.attach_to_tenant(user_id=analyst.id, tenant_id=tid, role=UserTenantRole.ANALYST)
         viewer_id, analyst_id = viewer.id, analyst.id
 
     try:
@@ -589,9 +681,7 @@ async def test_post_viewer_forbidden_analyst_allowed(
             "perspective_code": "order_status_wrong",
         }
         viewer_token = login_token(batch_client, viewer_email, viewer_pw, tid)
-        r = batch_client.post(
-            _ENDPOINT, headers=_auth(viewer_token), json=body
-        )
+        r = batch_client.post(_ENDPOINT, headers=_auth(viewer_token), json=body)
         assert r.status_code == 403, r.text
 
         monkeypatch.setattr(
@@ -612,12 +702,8 @@ async def test_post_viewer_forbidden_analyst_allowed(
                 }
             ),
         )
-        analyst_token = login_token(
-            batch_client, analyst_email, analyst_pw, tid
-        )
-        r = batch_client.post(
-            _ENDPOINT, headers=_auth(analyst_token), json=body
-        )
+        analyst_token = login_token(batch_client, analyst_email, analyst_pw, tid)
+        r = batch_client.post(_ENDPOINT, headers=_auth(analyst_token), json=body)
         assert r.status_code == 200, r.text
         assert r.json()["review_count"] == 25
     finally:

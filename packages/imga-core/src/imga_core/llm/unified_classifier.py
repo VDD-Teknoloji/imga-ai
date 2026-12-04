@@ -73,8 +73,9 @@ _HARD_TIMEOUT_SECONDS_OPENROUTER = 240.0
 # Rotasyon tukenince chunk'a verilen ek sanslarin bekleme suresi (sn).
 # Uzunluk = ek deneme sayisi; toplam deneme = len + 1.
 _ROTATION_RETRY_DELAYS: tuple[float, ...] = (5.0, 15.0, 30.0)
+_MISSING_ROW_REASK_ROUNDS = 2
 # OpenRouter birlesik cagri cikti tavani — bkz. _generate_raw_openrouter.
-_OPENROUTER_MAX_OUTPUT_TOKENS = 16384
+_OPENROUTER_MAX_OUTPUT_TOKENS = 32768
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,6 +268,11 @@ def _map_sdk_error(exc: Exception) -> Exception:
     return LLMProviderError(f"Gemini unified call failed: {exc}")
 
 
+def _token_count(usage: object, field: str) -> int | str:
+    value = usage.get(field) if isinstance(usage, dict) else None
+    return value if type(value) is int else "-"
+
+
 class GeminiUnifiedEngine:
     """Rotator-bilinçli birleşik sınıflandırıcı. Tek kullanım/job —
     rotator durumu job başında taze kurulur (RotatingGeminiProvider
@@ -338,12 +344,13 @@ class GeminiUnifiedEngine:
         )
         semaphore = self._mena_semaphore if multilingual else asyncio.Semaphore(self._concurrency)
         call_size = min(self._call_batch_size, 10) if multilingual else self._call_batch_size
+        reask_missing_rows = multilingual and self._provider == "openrouter"
         results: dict[int, UnifiedPrediction] = {}
 
-        async def _one_call(offset: int, chunk: list[str]) -> None:
+        async def _one_call(indices: list[int]) -> None:
             async with semaphore:
                 predictions = await self._call_with_rotation(
-                    chunk,
+                    [texts[i] for i in indices],
                     available_categories,
                     few_shot,
                     stats,
@@ -351,19 +358,31 @@ class GeminiUnifiedEngine:
                     category_descriptions,
                 )
             for local_idx, prediction in predictions.items():
-                results[offset + local_idx] = prediction
+                results[indices[local_idx]] = prediction
 
-        tasks = [
-            asyncio.create_task(_one_call(offset, texts[offset : offset + call_size]))
-            for offset in range(0, len(texts), call_size)
-        ]
-        try:
-            await asyncio.gather(*tasks)
-        except BaseException:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
+        pending = list(range(len(texts)))
+        reasks = _MISSING_ROW_REASK_ROUNDS if reask_missing_rows else 0
+        for round_number in range(reasks + 1):
+            if round_number:
+                pending = [i for i in pending if i not in results]
+                if not pending:
+                    break
+                _logger.warning(
+                    "MENA classification re-ask round=%d missing_rows=%d",
+                    round_number,
+                    len(pending),
+                )
+            tasks = [
+                asyncio.create_task(_one_call(pending[offset : offset + call_size]))
+                for offset in range(0, len(pending), call_size)
+            ]
+            try:
+                await asyncio.gather(*tasks)
+            except BaseException:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
 
         stats.duration_ms = int((time.monotonic() - started) * 1000)
 
@@ -654,7 +673,6 @@ class GeminiUnifiedEngine:
             OPENROUTER_BASE_URL,
             _attribution_headers,
             _extract_usage,
-            _first_choice_content,
             _read_body,
         )
 
@@ -662,11 +680,10 @@ class GeminiUnifiedEngine:
             "model": self._model_name,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.1,
-            # 2026-08-13 — max_tokens gonderilmeyince OpenRouter model
-            # maksimumunu (GLM 5.2: 65k) varsayiyor ve karsilayabilirlik
-            # kontrolu dusuk bakiyede her istegi 402 ile kesiyordu.
-            # 25'lik paket + GLM reasoning cikti olcumu ~4k/cagri;
-            # 16384 = 4x pay.
+            # max_tokens olmadan OpenRouter modelin maksimumunu varsayıyor
+            # ve düşük bakiyede karşılanabilirlik kontrolü 402 ile sonuçlanıyor.
+            # 2026-12-04, glm-5.4: başarılı çağrılarda ortalama 10,7k, en çok
+            # 14,4k çıktı tokenı ölçüldü. 16384 tavanında boş yanıtlar da geldi.
             "max_tokens": _OPENROUTER_MAX_OUTPUT_TOKENS,
             "response_format": {
                 "type": "json_schema",
@@ -677,6 +694,12 @@ class GeminiUnifiedEngine:
                 },
             },
         }
+        started = time.monotonic()
+        resp: httpx.Response | None = None
+        body: dict[str, Any] = {}
+        finish = "-"
+        error_type: str | None = None
+        usage_error: Exception | None = None
         try:
             # Transport zaman asimi asyncio emniyet aginin (240s) hemen
             # altinda — 40s'lik eski deger agi anlamsizlastiriyordu.
@@ -688,20 +711,73 @@ class GeminiUnifiedEngine:
                     json=payload,
                 )
             body = _read_body(resp)
-            raw = _first_choice_content(body)
-        except (RateLimitError, InvalidKeyError, LLMProviderError):
-            stats.failed_calls += 1
+            choices = body.get("choices")
+            first = choices[0] if isinstance(choices, list) and choices else None
+            reason = first.get("finish_reason") if isinstance(first, dict) else None
+            finish = reason if isinstance(reason, str) and reason else "-"
+            try:
+                usage = _extract_usage(body)
+            except (TypeError, ValueError, OverflowError) as exc:
+                # Geçersiz token sayısı kesilme veya boş yanıt hatasını örtmemeli.
+                usage_error = exc
+            else:
+                if usage is not None:
+                    stats.input_tokens += usage["input"]
+                    stats.output_tokens += usage["output"]
+            if finish == "length":
+                output_tokens = _token_count(body.get("usage"), "completion_tokens")
+                raise LLMProviderError(
+                    f"OpenRouter unified call truncated (finish_reason=length, "
+                    f"output_tokens={output_tokens}, max_tokens={_OPENROUTER_MAX_OUTPUT_TOKENS})"
+                )
+            if first is None:
+                raise LLMProviderError(
+                    "OpenRouter unified call failed: OpenRouter response has no choices"
+                )
+            message = first.get("message") if isinstance(first, dict) else None
+            raw = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(raw, str) or not raw.strip():
+                raise LLMProviderError(
+                    f"OpenRouter unified call failed: Empty response text from OpenRouter "
+                    f"(finish_reason={finish})"
+                )
+        except (RateLimitError, InvalidKeyError, LLMProviderError) as exc:
+            error_type = type(exc).__name__
             raise
         except Exception as exc:
-            stats.failed_calls += 1
+            error_type = type(exc).__name__
             raise LLMProviderError(f"OpenRouter unified call failed: {exc}") from exc
-
-        stats.calls += 1
-        usage = _extract_usage(body)
-        if usage is not None:
-            stats.input_tokens += usage["input"]
-            stats.output_tokens += usage["output"]
-        return raw
+        except BaseException as exc:
+            error_type = type(exc).__name__
+            raise
+        else:
+            if usage_error is not None:
+                error_type = type(usage_error).__name__
+                raise usage_error
+            return raw
+        finally:
+            if error_type is None:
+                stats.calls += 1
+            else:
+                stats.failed_calls += 1
+            upstream = body.get("provider")
+            raw_usage = body.get("usage")
+            details = (
+                raw_usage.get("completion_tokens_details") if isinstance(raw_usage, dict) else None
+            )
+            _logger.info(
+                "openrouter unified call model=%s upstream=%s status=%s finish=%s "
+                "input_tokens=%s output_tokens=%s reasoning_tokens=%s outcome=%s seconds=%.1f",
+                self._model_name,
+                upstream if isinstance(upstream, str) and upstream else "-",
+                resp.status_code if resp is not None else "-",
+                finish,
+                _token_count(raw_usage, "prompt_tokens"),
+                _token_count(raw_usage, "completion_tokens"),
+                _token_count(details, "reasoning_tokens"),
+                error_type or "ok",
+                time.monotonic() - started,
+            )
 
 
 __all__ = [

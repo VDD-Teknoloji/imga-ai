@@ -38,7 +38,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from imga_core.categories.taxonomy import DEFAULT_GLOBAL_CATEGORIES
@@ -48,6 +48,7 @@ from imga_core.llm import (
     GeminiKeyRotator,
     InvalidKeyError,
     LLMError,
+    LLMTokenLimitError,
 )
 from imga_db.models import CategoryTaxonomy, Review, RootCauseAnalysis, Tenant
 from sqlalchemy import case, func, select
@@ -97,6 +98,8 @@ _MAX_REVIEW_CHARS = 600
 SHARE_BASIS_WINDOW_ALL = "window_negatives_all"
 # 2026-09-01 — yer tutucu ('...') iskelet yanıt için yeniden deneme sayısı.
 _PLACEHOLDER_RETRIES = 2
+_INITIAL_MAX_OUTPUT_TOKENS = 8192
+_TRUNCATION_RETRY_MAX_OUTPUT_TOKENS = 16384
 
 _CATEGORY_LABELS: dict[str, str] = {c.code: c.name for c in DEFAULT_GLOBAL_CATEGORIES}
 
@@ -182,16 +185,21 @@ async def pick_top_categories(
             stmt = stmt.where(Review.review_date <= date_to)
         return stmt
 
-    top_rows = (
-        await session.execute(
-            _scoped(select(Review.primary_category, func.count().label("cnt")).select_from(Review))
-            .where(Review.sentiment_label == LABEL_NEGATIVE)
-            .where(Review.primary_category != "belirsiz")
-            .group_by(Review.primary_category)
-            .order_by(func.count().desc())
-            .limit(limit)
-        )
-    ).all()
+    top_rows = cast(
+        "list[tuple[str, int]]",
+        (
+            await session.execute(
+                _scoped(
+                    select(Review.primary_category, func.count().label("cnt")).select_from(Review)
+                )
+                .where(Review.sentiment_label == LABEL_NEGATIVE)
+                .where(Review.primary_category != "belirsiz")
+                .group_by(Review.primary_category)
+                .order_by(func.count().desc())
+                .limit(limit)
+            )
+        ).all(),
+    )
 
     picks: list[CategoryPerspectivePick] = []
     for category_code, negative_count in top_rows:
@@ -223,7 +231,7 @@ async def pick_top_categories(
             )
             continue
         perspective_code = str(persp_row[0])
-        bucket_total = (
+        bucket_total: int = (
             await session.execute(
                 _scoped(select(func.count()).select_from(Review))
                 .where(Review.primary_category == category_code)
@@ -480,6 +488,7 @@ class RootCauseService:
         )
 
         failed_invalid_key_ids: list[UUID] = []
+        max_output_tokens = _INITIAL_MAX_OUTPUT_TOKENS
 
         async def _call(api_key: str) -> tuple[dict[str, Any], dict[str, int] | None]:
             try:
@@ -489,6 +498,7 @@ class RootCauseService:
                     user_prompt=user_prompt,
                     response_schema=ROOT_CAUSE_RESPONSE_SCHEMA,
                     model_name=model_name,
+                    max_output_tokens=max_output_tokens,
                 )
             except InvalidKeyError:
                 for k in keys:
@@ -503,21 +513,22 @@ class RootCauseService:
             LLMCallContext,
         )
 
-        audit_ctx = LLMCallContext(
-            tenant_id=self._tenant_id,
-            call_type=CALL_TYPE_ROOT_CAUSE,
-            model_name=model_name,
-            model_provider=provider_name,
-            prompt_template_key="root_cause",
-            prompt_template_version=selection.version,
-            actor_user_id=self._user_id,
-            related_entity_type="root_cause_analysis",
-        )
         start = time.monotonic()
         token_usage: dict[str, int] | None = None
 
         async def _attempt() -> tuple[dict[str, Any], Any]:
             nonlocal token_usage
+            audit_ctx = LLMCallContext(
+                tenant_id=self._tenant_id,
+                call_type=CALL_TYPE_ROOT_CAUSE,
+                model_name=model_name,
+                model_provider=provider_name,
+                model_max_tokens=max_output_tokens,
+                prompt_template_key="root_cause",
+                prompt_template_version=selection.version,
+                actor_user_id=self._user_id,
+                related_entity_type="root_cause_analysis",
+            )
             auditor = LLMCallAuditor(self._session, audit_ctx, prompt=user_prompt)
             try:
                 async with auditor:
@@ -559,7 +570,13 @@ class RootCauseService:
         # reddedilir ve sınırlı sayıda yeniden denenir; her deneme kendi
         # denetim satırını yazar.
         for attempt in range(_PLACEHOLDER_RETRIES + 1):
-            response, key_used = await _attempt()
+            try:
+                response, key_used = await _attempt()
+            except LLMTokenLimitError:
+                if max_output_tokens == _TRUNCATION_RETRY_MAX_OUTPUT_TOKENS:
+                    raise
+                max_output_tokens = _TRUNCATION_RETRY_MAX_OUTPUT_TOKENS
+                response, key_used = await _attempt()
             try:
                 payload = _validate_and_normalise(response)
                 break
