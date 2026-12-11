@@ -77,6 +77,7 @@ DATABASE_URL=postgresql+asyncpg://imga_app:<APP_PWD>@postgres:5432/imga
 DATABASE_URL_ADMIN=postgresql+asyncpg://imga_admin:<ADMIN_PWD>@postgres:5432/imga
 DATABASE_URL_OWNER=postgresql+asyncpg://imga_owner:<OWNER_PWD>@postgres:5432/imga
 JWT_SECRET_KEY=$JWT_SECRET
+IMGA_AUDIT_RUNNER_TOKEN=<RUNNER_ILE_AYNI_GIZLI_TOKEN>
 IMGA_CORS_ORIGINS=https://app.imga.ai
 IMGA_LLM_FALLBACK_ENABLED=false
 ENVIRONMENT=production

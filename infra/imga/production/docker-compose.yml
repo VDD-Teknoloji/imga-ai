@@ -92,6 +92,8 @@ services:
     environment:
       IMGA_MASTER_KEY_PATH: /run/secrets/imga/master.key
       REDIS_URL: redis://redis:6379/0
+      # Internal endpoint for the digital audit runner.
+      IMGA_AUDIT_RUNNER_URL: "http://imga-prod-audit-runner:8700"
       # 2026-08-10 — BERT yedegi kapali: LLM yolu coken is, sessiz
       # dusuk-kalite etikete (ve 21k vakasindaki OOM'a) dusmek yerine
       # net gerekceyle durur; Yeniden Dene checkpoint'ten surer.
@@ -116,6 +118,7 @@ services:
     volumes:
       - /var/imga/uploads:/var/imga/uploads
       - /var/imga/reports:/var/imga/reports
+      - /var/imga/audits:/var/imga/audits
       - hf_cache:/cache/huggingface
     depends_on:
       postgres:
@@ -173,6 +176,8 @@ services:
     environment:
       IMGA_MASTER_KEY_PATH: /run/secrets/imga/master.key
       REDIS_URL: redis://redis:6379/0
+      # Internal endpoint for the digital audit runner.
+      IMGA_AUDIT_RUNNER_URL: "http://imga-prod-audit-runner:8700"
       # 2026-08-10 — BERT yedegi kapali (bkz. api service'teki not).
       IMGA_BATCH_BERT_FALLBACK: "false"
       # Default 4 parallel chunks; bump only if you also bump the
@@ -193,6 +198,7 @@ services:
     volumes:
       - /var/imga/uploads:/var/imga/uploads
       - /var/imga/reports:/var/imga/reports
+      - /var/imga/audits:/var/imga/audits
       - hf_cache:/cache/huggingface
     depends_on:
       postgres:
