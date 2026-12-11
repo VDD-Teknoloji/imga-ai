@@ -103,6 +103,29 @@ sudo grep -F '<' /etc/imga/production/api.env /etc/imga/staging/api.env
 # hiçbir çıktı vermemeli — '<' karakteri kalmadı demektir
 ```
 
+### Audit runner
+
+İlk kurulumda host üzerinde skill dizinini ve root kullanıcısına özel ortam dosyasını hazırla.
+
+```bash
+sudo install -d -m 0755 /etc/imga/audit-skill
+sudo touch /etc/imga/production/audit-runner.env
+sudo chown root:root /etc/imga/production/audit-runner.env
+sudo chmod 0600 /etc/imga/production/audit-runner.env
+sudoedit /etc/imga/production/audit-runner.env
+```
+
+Dosyaya `AUDIT_RUNNER_TOKEN` ve `AUDIT_LLM_API_KEY` değerlerini gir. Worker aynı runner token'ını kullanır. Güvenilen skill dağıtımının tamamını `/etc/imga/audit-skill/` altına yerleştir. UID 10002 dizinlere erişebilmeli ve `SKILL.md` ile yardımcı dosyaları okuyabilmeli. Compose bu dizini salt okunur bağlar. Docker, durum ve çıktılar için `imga-prod-audit-runner-state` volume'unu oluşturur.
+
+```bash
+cd /opt/imga/infra/imga/production
+sudo docker compose up -d --build audit-runner
+sudo docker compose up -d api-worker
+sudo docker compose exec audit-runner curl -fsS http://127.0.0.1:8700/healthz
+```
+
+İlk işten önce `skill` ve `llm_key` alanlarının `true` olduğunu doğrula. Ortamındaki iç IP ve portlarla [runner izolasyon kontrolünü](../../packages/imga-audit-runner/README.md) çalıştır.
+
 ## 3. Production stack'ini ayağa kaldır
 
 ```bash
