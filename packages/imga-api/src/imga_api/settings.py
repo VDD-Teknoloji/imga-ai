@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from math import isfinite
 from pathlib import Path
 
 from imga_core.config import (
@@ -183,6 +184,23 @@ class Settings:
     twitterapi_io_key: str | None = None
     source_messai_dsn: SecretStr | None = None
     source_asakai_dsn: SecretStr | None = None
+    audit_runner_url: str = ""
+    audit_runner_token: SecretStr | None = None
+    audit_model_standard: str = "anthropic/claude-sonnet-5.5"
+    audit_model_high: str = "anthropic/claude-opus-5.5"
+    audit_max_budget_usd_standard: float = 12.0
+    audit_max_budget_usd_high: float = 25.0
+    audit_max_minutes: int = 75
+    audits_dir: Path = Path("/var/imga/audits")
+
+    def __post_init__(self) -> None:
+        if self.audit_max_minutes <= 0:
+            raise ValueError("IMGA_AUDIT_MAX_MINUTES must be positive")
+        if any(
+            self.audits_dir.resolve().is_relative_to(root.resolve())
+            for root in (self.batch.upload_dir, self.report.reports_dir)
+        ):
+            raise ValueError("IMGA_AUDITS_DIR must be outside the upload and report cleanup roots")
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -192,7 +210,7 @@ class Settings:
             raw = os.environ.get(name)
             return Path(raw) if raw else None
 
-        def _source_dsn(name: str) -> SecretStr | None:
+        def _secret(name: str) -> SecretStr | None:
             value = os.environ.get(name, "").strip()
             return SecretStr(value) if value else None
 
@@ -202,6 +220,15 @@ class Settings:
                 return int(raw) if raw else default
             except ValueError:
                 return default
+
+        def _budget(name: str, default: float) -> float:
+            raw = os.environ.get(name)
+            if not raw:
+                return default
+            value = float(raw)
+            if not isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be a finite, positive budget")
+            return value
 
         jwt = JWTSettings(
             secret_key=os.environ.get(
@@ -311,6 +338,16 @@ class Settings:
             token_pepper=token_pepper_raw,
             environment=env_name,
             twitterapi_io_key=os.environ.get("IMGA_TWITTERAPI_IO_KEY") or None,
-            source_messai_dsn=_source_dsn("IMGA_SOURCE_MESSAI_DSN"),
-            source_asakai_dsn=_source_dsn("IMGA_SOURCE_ASAKAI_DSN"),
+            source_messai_dsn=_secret("IMGA_SOURCE_MESSAI_DSN"),
+            source_asakai_dsn=_secret("IMGA_SOURCE_ASAKAI_DSN"),
+            audit_runner_url=os.environ.get("IMGA_AUDIT_RUNNER_URL", "").strip(),
+            audit_runner_token=_secret("IMGA_AUDIT_RUNNER_TOKEN"),
+            audit_model_standard=os.environ.get(
+                "IMGA_AUDIT_MODEL_STANDARD", "anthropic/claude-sonnet-5.5"
+            ),
+            audit_model_high=os.environ.get("IMGA_AUDIT_MODEL_HIGH", "anthropic/claude-opus-5.5"),
+            audit_max_budget_usd_standard=_budget("IMGA_AUDIT_MAX_BUDGET_USD_STANDARD", 12.0),
+            audit_max_budget_usd_high=_budget("IMGA_AUDIT_MAX_BUDGET_USD_HIGH", 25.0),
+            audit_max_minutes=_int("IMGA_AUDIT_MAX_MINUTES", 75),
+            audits_dir=_opt_path("IMGA_AUDITS_DIR") or Path("/var/imga/audits"),
         )

@@ -10,6 +10,7 @@ import {
   FileBarChart,
   FileSearch,
   Gauge,
+  Globe,
   History,
   LayoutDashboard,
   ListChecks,
@@ -207,6 +208,12 @@ export const ADMIN_NAV_ITEMS: ReadonlyArray<NavItem> = [
     label: "shell.nav.platformUsage",
     href: "/admin/usage",
     icon: Gauge,
+    minRole: "super",
+  },
+  {
+    label: "shell.nav.digitalAudits",
+    href: "/admin/digital-audits",
+    icon: Globe,
     minRole: "super",
   },
   {

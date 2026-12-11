@@ -77,6 +77,7 @@ DATABASE_URL=postgresql+asyncpg://imga_app:<APP_PWD>@postgres:5432/imga
 DATABASE_URL_ADMIN=postgresql+asyncpg://imga_admin:<ADMIN_PWD>@postgres:5432/imga
 DATABASE_URL_OWNER=postgresql+asyncpg://imga_owner:<OWNER_PWD>@postgres:5432/imga
 JWT_SECRET_KEY=$JWT_SECRET
+IMGA_AUDIT_RUNNER_TOKEN=<RUNNER_ILE_AYNI_GIZLI_TOKEN>
 IMGA_CORS_ORIGINS=https://app.imga.ai
 IMGA_LLM_FALLBACK_ENABLED=false
 ENVIRONMENT=production
@@ -101,6 +102,29 @@ sudo ls -la /etc/imga/production/ /etc/imga/staging/
 sudo grep -F '<' /etc/imga/production/api.env /etc/imga/staging/api.env
 # hiçbir çıktı vermemeli — '<' karakteri kalmadı demektir
 ```
+
+### Audit runner
+
+İlk kurulumda host üzerinde skill dizinini ve root kullanıcısına özel ortam dosyasını hazırla.
+
+```bash
+sudo install -d -m 0755 /etc/imga/audit-skill
+sudo touch /etc/imga/production/audit-runner.env
+sudo chown root:root /etc/imga/production/audit-runner.env
+sudo chmod 0600 /etc/imga/production/audit-runner.env
+sudoedit /etc/imga/production/audit-runner.env
+```
+
+Dosyaya `AUDIT_RUNNER_TOKEN` ve `AUDIT_LLM_API_KEY` değerlerini gir. Worker aynı runner token'ını kullanır. `AUDIT_LLM_API_KEY` yalnız denetime ayrılmış, kredi limitli bir anahtar olmalı; platform LLM anahtarı kullanılmaz. `AUDIT_FIREWALL_EXTRA_BLOCK` satırına sunucunun kendi genel IPv4/IPv6 adreslerini virgülle yaz; ajan bu adreslerdeki host servislerine ulaşamamalı. Güvenilen skill dağıtımının tamamını `/etc/imga/audit-skill/` altına yerleştir. UID 10002 dizinlere erişebilmeli ve `SKILL.md` ile yardımcı dosyaları okuyabilmeli. Compose bu dizini salt okunur bağlar. Docker, durum ve çıktılar için `imga-prod-audit-runner-state` volume'unu oluşturur.
+
+```bash
+cd /opt/imga/infra/imga/production
+sudo docker compose up -d --build audit-runner
+sudo docker compose up -d api-worker
+sudo docker compose exec audit-runner curl -fsS http://127.0.0.1:8700/healthz
+```
+
+İlk işten önce `skill` ve `llm_key` alanlarının `true` olduğunu doğrula. Ortamındaki iç IP ve portlarla [runner izolasyon kontrolünü](../../packages/imga-audit-runner/README.md) çalıştır.
 
 ## 3. Production stack'ini ayağa kaldır
 
