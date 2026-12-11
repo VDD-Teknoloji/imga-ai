@@ -115,7 +115,7 @@ sudo chmod 0600 /etc/imga/production/audit-runner.env
 sudoedit /etc/imga/production/audit-runner.env
 ```
 
-Dosyaya `AUDIT_RUNNER_TOKEN` ve `AUDIT_LLM_API_KEY` değerlerini gir. Worker aynı runner token'ını kullanır. Güvenilen skill dağıtımının tamamını `/etc/imga/audit-skill/` altına yerleştir. UID 10002 dizinlere erişebilmeli ve `SKILL.md` ile yardımcı dosyaları okuyabilmeli. Compose bu dizini salt okunur bağlar. Docker, durum ve çıktılar için `imga-prod-audit-runner-state` volume'unu oluşturur.
+Dosyaya `AUDIT_RUNNER_TOKEN` ve `AUDIT_LLM_API_KEY` değerlerini gir. Worker aynı runner token'ını kullanır. `AUDIT_LLM_API_KEY` yalnız denetime ayrılmış, kredi limitli bir anahtar olmalı; platform LLM anahtarı kullanılmaz. `AUDIT_FIREWALL_EXTRA_BLOCK` satırına sunucunun kendi genel IPv4/IPv6 adreslerini virgülle yaz; ajan bu adreslerdeki host servislerine ulaşamamalı. Güvenilen skill dağıtımının tamamını `/etc/imga/audit-skill/` altına yerleştir. UID 10002 dizinlere erişebilmeli ve `SKILL.md` ile yardımcı dosyaları okuyabilmeli. Compose bu dizini salt okunur bağlar. Docker, durum ve çıktılar için `imga-prod-audit-runner-state` volume'unu oluşturur.
 
 ```bash
 cd /opt/imga/infra/imga/production
