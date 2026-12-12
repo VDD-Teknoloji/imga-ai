@@ -48,6 +48,7 @@ def test_env_defaults_and_overrides(env):
         ("AUDIT_MAX_BUDGET_USD_CAP", "inf"),
         ("AUDIT_PROXY_PORT", "8700"),
         ("AUDIT_MAX_OUTPUT_TOKENS", "0"),
+        ("AUDIT_LLM_AUTH", "basic"),
     ],
 )
 def test_invalid_configuration(env, key, value):

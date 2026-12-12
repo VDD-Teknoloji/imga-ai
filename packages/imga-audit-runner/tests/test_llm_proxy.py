@@ -77,6 +77,25 @@ async def test_stream_and_credential_replacement(caplog: pytest.LogCaptureFixtur
     assert all(value not in logs[0] for value in (_JOB[0], "upstream-fixture", "body-fixture"))
 
 
+async def test_x_api_key_upstream_auth() -> None:
+    seen = {}
+
+    async def upstream(request: web.Request) -> web.Response:
+        seen.update({k.lower(): v for k, v in request.headers.items()})
+        return web.json_response({})
+
+    upstream_app = web.Application()
+    upstream_app.router.add_post("/v1/messages", upstream)
+    async with TestServer(upstream_app) as server:
+        config = replace(_CONFIG, llm_base_url=str(server.make_url("/")), llm_auth="x-api-key")
+        async with TestClient(TestServer(create_proxy_app(config, lambda: _JOB))) as client:
+            response = await client.post(
+                "/v1/messages", json={"model": "primary", "messages": []}, headers=_AUTH
+            )
+            assert response.status == 200
+    assert seen["x-api-key"] == "upstream-fixture" and "authorization" not in seen
+
+
 async def test_validation_auth_and_gateway_failure() -> None:
     async def count(request: web.Request) -> web.Response:
         return web.json_response({"input_tokens": 1})

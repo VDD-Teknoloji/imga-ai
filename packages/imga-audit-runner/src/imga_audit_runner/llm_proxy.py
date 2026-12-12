@@ -53,7 +53,10 @@ async def _forward(
         for name in _REQUEST_HEADERS
         if name in request.headers and name not in hop_headers
     }
-    headers["Authorization"] = f"Bearer {config.llm_api_key}"
+    if config.llm_auth == "x-api-key":
+        headers["x-api-key"] = config.llm_api_key
+    else:
+        headers["Authorization"] = f"Bearer {config.llm_api_key}"
     url = config.llm_base_url.rstrip("/") + request.raw_path
     response = web.StreamResponse()
     try:

@@ -13,6 +13,7 @@ class Config:
     runner_token: str = field(repr=False)
     llm_api_key: str = field(default="", repr=False)
     llm_base_url: str = "https://openrouter.ai/api"
+    llm_auth: str = "bearer"
     allowed_models: tuple[str, ...] = tuple(DEFAULT_MODELS.split(","))
     small_model: str = "anthropic/claude-haiku-5.5"
     max_output_tokens: int = 32000
@@ -53,6 +54,7 @@ class Config:
             runner_token=token,
             llm_api_key=env.get("AUDIT_LLM_API_KEY", ""),
             llm_base_url=env.get("AUDIT_LLM_BASE_URL", "https://openrouter.ai/api").rstrip("/"),
+            llm_auth=env.get("AUDIT_LLM_AUTH", "bearer").strip().lower(),
             allowed_models=items("AUDIT_ALLOWED_MODELS", DEFAULT_MODELS),
             small_model=env.get("AUDIT_SMALL_MODEL", "anthropic/claude-haiku-5.5"),
             max_output_tokens=int(env.get("AUDIT_MAX_OUTPUT_TOKENS", "32000")),
@@ -75,6 +77,8 @@ class Config:
             or min(config.max_output_tokens, config.proxy_max_body_mb) < 1
         ):
             raise ValueError("Invalid time, output token, or proxy body limit")
+        if config.llm_auth not in {"bearer", "x-api-key"}:
+            raise ValueError("AUDIT_LLM_AUTH must be bearer or x-api-key")
         if not math.isfinite(config.max_budget_usd_cap) or config.max_budget_usd_cap <= 0:
             raise ValueError("AUDIT_MAX_BUDGET_USD_CAP must be positive and finite")
         if (
