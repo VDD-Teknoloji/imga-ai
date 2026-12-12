@@ -1,6 +1,6 @@
 # imga-audit-runner
 
-The API worker submits one digital audit at a time to `http://audit-runner:8700`. Each job starts a fresh headless Claude Code process in the runner container. The agent reads the operator-supplied `/opt/audit-skill/SKILL.md`, writes a self-contained HTML deck and copies its evidence and optional meeting brief to the output directory.
+The API worker submits one digital audit at a time to `http://audit-runner:8700`. Each job starts a fresh headless Claude Code process in the runner container. The agent reads the operator-supplied `/opt/audit-skill/SKILL.md`, writes a self-contained HTML deck and writes its evidence table and meeting brief to the output directory. The prompt and the progress labels follow the skill revision whose protocol starts with `scripts/preflight.py` and numbers its phases FAZ 0-8.
 
 ## Worker contract
 

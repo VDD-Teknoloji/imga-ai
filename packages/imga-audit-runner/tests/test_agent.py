@@ -20,7 +20,7 @@ def test_agent_invocation_and_prompt() -> None:
     )
     prompt = build_prompt(config, spec)
     assert "Ek bağlam: A" + "b" * 1999 + "\n" in prompt
-    assert "Mod: hızlı/özet" in prompt
+    assert "Kapsam: hızlı/özet" in prompt
     assert "Dil: English" in prompt
     assert "audit-example-com/" in prompt
     assert "Rakipler: verilmedi;" in prompt
@@ -55,21 +55,21 @@ def test_events_tolerate_malformed_and_unknown_data() -> None:
                 {
                     "type": "tool_use",
                     "name": "Bash",
-                    "input": {"command": "python verify.py job-fixture " + "x" * 200},
+                    "input": {"command": "python evidence.py lint job-fixture " + "x" * 200},
                 },
             ],
         },
     }
     assert parser.feed(json.dumps(first).encode()) == [
-        ("tool", "Bash: " + ("python verify.py [redacted] " + "x" * 200)[:160])
+        ("tool", "Bash: " + ("python evidence.py lint [redacted] " + "x" * 200)[:160])
     ]
     assert parser.phase == "Doğrulama"
     parser.feed(json.dumps(first).encode())
     assert parser.usage["input_tokens"] == 17
     assert parser.feed(
-        b'{"type":"assistant","message":{"content":[{"type":"text","text":"FAZ 2     FAZ 4.5  job-fixture"},{"type":"tool_use","name":"Read","input":{"file_path":"deck.html"}}]}}'
-    ) == [("text", "FAZ 2 FAZ 4.5 [redacted]"), ("tool", "Read: deck.html")]
-    assert parser.phase == "Doğrulama"
+        b'{"type":"assistant","message":{"content":[{"type":"text","text":"FAZ 2     FAZ 8  job-fixture"},{"type":"tool_use","name":"Read","input":{"file_path":"deck.html"}}]}}'
+    ) == [("text", "FAZ 2 FAZ 8 [redacted]"), ("tool", "Read: deck.html")]
+    assert parser.phase == "Sunum ve yayın kapısı"
     result = {
         "type": "result",
         "is_error": False,

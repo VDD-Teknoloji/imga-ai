@@ -117,6 +117,16 @@ sudoedit /etc/imga/production/audit-runner.env
 
 Dosyaya `AUDIT_RUNNER_TOKEN` ve `AUDIT_LLM_API_KEY` değerlerini gir. Worker aynı runner token'ını kullanır. `AUDIT_LLM_API_KEY` yalnız denetime ayrılmış, kredi limitli bir anahtar olmalı; platform LLM anahtarı kullanılmaz. `AUDIT_FIREWALL_EXTRA_BLOCK` satırına sunucunun kendi genel IPv4/IPv6 adreslerini virgülle yaz; ajan bu adreslerdeki host servislerine ulaşamamalı. Güvenilen skill dağıtımının tamamını `/etc/imga/audit-skill/` altına yerleştir. UID 10002 dizinlere erişebilmeli ve `SKILL.md` ile yardımcı dosyaları okuyabilmeli. Compose bu dizini salt okunur bağlar. Docker, durum ve çıktılar için `imga-prod-audit-runner-state` volume'unu oluşturur.
 
+Skill `.skill` arşivi (zip) olarak gelir. İlk kurulumda ve her skill güncellemesinde arşivdeki `ecommerce-digital-audit/` klasörünün içeriğini dizinin içine eşitle; `SKILL.md` kökte durmalı. Dizinin kendisini silip yeniden oluşturma: çalışan kap eski dizine bağlı kalır. Runner boştayken yap; her iş `SKILL.md` dosyasını baştan okuduğu için yeniden başlatma gerekmez.
+
+```bash
+unzip -q ecommerce-digital-audit.skill -d /tmp/audit-skill-new
+sudo rsync -a --delete --chown=root:root --chmod=D755,F644 /tmp/audit-skill-new/ecommerce-digital-audit/ /etc/imga/audit-skill/
+rm -rf /tmp/audit-skill-new
+```
+
+Runner, `scripts/preflight.py` ile başlayan ve FAZ 0-8 olarak numaralanan skill sürümünü bekler; faz numaraları değişirse `agent.py` içindeki faz eşlemesi de güncellenmelidir.
+
 ```bash
 cd /opt/imga/infra/imga/production
 sudo docker compose up -d --build audit-runner

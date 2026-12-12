@@ -55,7 +55,7 @@ def main() -> int:
             "content": [
                 *({"type": "text", "text": f"step {i}"} for i in range(45)),
                 {"type": "tool_use", "name": "WebSearch", "input": {"query": "example market"}},
-                {"type": "text", "text": f"FAZ 4.5   preparing\n audit {token}"},
+                {"type": "text", "text": f"FAZ 5   preparing\n audit {token}"},
             ],
             "usage": {"input_tokens": 2, "output_tokens": 1},
         },

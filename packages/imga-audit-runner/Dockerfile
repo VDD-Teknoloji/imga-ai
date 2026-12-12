@@ -11,7 +11,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates curl git unzip iproute2 iptables libcap2-bin util-linux tini libatomic1 \
-        fonts-liberation fonts-noto-core fonts-noto-color-emoji \
+        fonts-liberation fonts-noto-core fonts-noto-color-emoji fonts-dejavu-core \
     && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force \
     && pip install --no-cache-dir playwright pillow \
