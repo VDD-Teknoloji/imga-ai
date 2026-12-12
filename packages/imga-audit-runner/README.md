@@ -39,6 +39,7 @@ The operator supplies the service environment in `/etc/imga/production/audit-run
 | `AUDIT_RUNNER_TOKEN` | Required at startup. Generate a random bearer credential and provision it to the worker as well. |
 | `AUDIT_LLM_API_KEY` | Gateway credential. Required to accept jobs. |
 | `AUDIT_LLM_BASE_URL` | `https://openrouter.ai/api`. Use the trusted gateway's base URL, up to and excluding `/v1/messages`. |
+| `AUDIT_LLM_AUTH` | `bearer` sends the credential as `Authorization: Bearer`. Set `x-api-key` for the Anthropic API (`AUDIT_LLM_BASE_URL=https://api.anthropic.com`), and use its model ids such as `claude-sonnet-5-5` in the model variables. |
 | `AUDIT_ALLOWED_MODELS` | Comma-separated list, initially `anthropic/claude-sonnet-5.5,anthropic/claude-opus-5.5`. |
 | `AUDIT_SMALL_MODEL` | `anthropic/claude-haiku-5.5` |
 | `AUDIT_MAX_OUTPUT_TOKENS` | `32000` per gateway request |

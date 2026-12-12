@@ -117,6 +117,21 @@ sudoedit /etc/imga/production/audit-runner.env
 
 Dosyaya `AUDIT_RUNNER_TOKEN` ve `AUDIT_LLM_API_KEY` değerlerini gir. Worker aynı runner token'ını kullanır. `AUDIT_LLM_API_KEY` yalnız denetime ayrılmış, kredi limitli bir anahtar olmalı; platform LLM anahtarı kullanılmaz. `AUDIT_FIREWALL_EXTRA_BLOCK` satırına sunucunun kendi genel IPv4/IPv6 adreslerini virgülle yaz; ajan bu adreslerdeki host servislerine ulaşamamalı. Güvenilen skill dağıtımının tamamını `/etc/imga/audit-skill/` altına yerleştir. UID 10002 dizinlere erişebilmeli ve `SKILL.md` ile yardımcı dosyaları okuyabilmeli. Compose bu dizini salt okunur bağlar. Docker, durum ve çıktılar için `imga-prod-audit-runner-state` volume'unu oluşturur.
 
+Varsayılan geçit OpenRouter'dır. Anthropic API'yi doğrudan kullanmak için (örneğin plana dahil API kredisiyle) `audit-runner.env` dosyasına şunları ekle ve `api.env` dosyasında model adlarını eşle:
+
+```bash
+# /etc/imga/production/audit-runner.env
+AUDIT_LLM_BASE_URL=https://api.anthropic.com
+AUDIT_LLM_AUTH=x-api-key
+AUDIT_ALLOWED_MODELS=claude-sonnet-5-5,claude-opus-5-5
+AUDIT_SMALL_MODEL=claude-haiku-5-5
+# /etc/imga/production/api.env
+IMGA_AUDIT_MODEL_STANDARD=claude-sonnet-5-5
+IMGA_AUDIT_MODEL_HIGH=claude-opus-5-5
+```
+
+Anahtarı yalnız denetime ayrılmış, harcama limitli bir Console çalışma alanından üret.
+
 Skill `.skill` arşivi (zip) olarak gelir. İlk kurulumda ve her skill güncellemesinde arşivdeki `ecommerce-digital-audit/` klasörünün içeriğini dizinin içine eşitle; `SKILL.md` kökte durmalı. Dizinin kendisini silip yeniden oluşturma: çalışan kap eski dizine bağlı kalır. Runner boştayken yap; her iş `SKILL.md` dosyasını baştan okuduğu için yeniden başlatma gerekmez.
 
 ```bash
