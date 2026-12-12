@@ -120,7 +120,7 @@ Dosyaya `AUDIT_RUNNER_TOKEN` ve `AUDIT_LLM_API_KEY` değerlerini gir. Worker ayn
 Skill `.skill` arşivi (zip) olarak gelir. İlk kurulumda ve her skill güncellemesinde arşivdeki `ecommerce-digital-audit/` klasörünün içeriğini dizinin içine eşitle; `SKILL.md` kökte durmalı. Dizinin kendisini silip yeniden oluşturma: çalışan kap eski dizine bağlı kalır. Runner boştayken yap; her iş `SKILL.md` dosyasını baştan okuduğu için yeniden başlatma gerekmez.
 
 ```bash
-unzip -q ecommerce-digital-audit.skill -d /tmp/audit-skill-new
+python3 -m zipfile -e ecommerce-digital-audit.skill /tmp/audit-skill-new
 sudo rsync -a --delete --chown=root:root --chmod=D755,F644 /tmp/audit-skill-new/ecommerce-digital-audit/ /etc/imga/audit-skill/
 rm -rf /tmp/audit-skill-new
 ```
