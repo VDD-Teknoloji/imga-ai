@@ -47,6 +47,7 @@ from sqlalchemy import func, select
 
 from imga_api.cache.redis_client import get_redis_client
 from imga_api.dependencies import build_pipeline
+from imga_api.services.digital_audit_service import tick
 from imga_api.services.root_cause_autogen import mark_finished, mark_started
 from imga_api.services.root_cause_service import (
     NoCredentialsError,
@@ -444,6 +445,13 @@ async def shutdown(ctx: dict[str, Any]) -> None:
             _logger.exception("arq worker: redis_client close failed")
 
 
+async def digital_audit_tick(ctx: dict[str, Any]) -> None:
+    settings = Settings.from_env()
+    if settings.audit_runner_url:
+        context: WorkerContext = ctx["worker_context"]
+        await tick(context.admin_session_factory, settings=settings)
+
+
 class WorkerSettings:
     """arq picks this up via the ``arq imga_api.workers.arq_worker.WorkerSettings``
     CLI invocation in the api-worker compose service.
@@ -486,6 +494,9 @@ class WorkerSettings:
     # itself isn't loaded with N enqueues per cycle.
     cron_jobs: typing.ClassVar[list[CronJob]]
     cron_jobs = [
+        cron(
+            digital_audit_tick, second={0, 20, 40}, unique=True, run_at_startup=False, timeout=300
+        ),
         cron(connector_sync_tick, minute=set(range(0, 60, 10))),
         cron(
             scheduled_briefing_tick,

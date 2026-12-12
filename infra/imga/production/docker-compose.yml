@@ -2,10 +2,12 @@
 #
 # Yer: /opt/imga/infra/imga/production/docker-compose.yml (sunucuda)
 #
-# Bu compose 3 container ayağa kaldırır:
+# Ana servisler:
 #   * postgres    — kendi kalıcı volume'u, sadece imga-prod-internal'da
 #   * api         — FastAPI, hem internal (DB için) hem caddy-public'te
 #   * web         — Next.js, sadece caddy-public'te
+#   * api-worker  — denetim işlerini imga-prod-audit üzerinden gönderir
+#   * audit-runner — yalnızca imga-prod-audit üzerinde, tek denetim çalıştırır
 #
 # /opt/shared/caddy stack'i ayrı; bu compose Caddy'yi değiştirmez.
 # Caddy reverse proxy config'i /opt/shared/caddy/conf.d/imga-production.conf
@@ -92,6 +94,8 @@ services:
     environment:
       IMGA_MASTER_KEY_PATH: /run/secrets/imga/master.key
       REDIS_URL: redis://redis:6379/0
+      # Internal endpoint for the digital audit runner.
+      IMGA_AUDIT_RUNNER_URL: "http://imga-prod-audit-runner:8700"
       # 2026-08-10 — BERT yedegi kapali: LLM yolu coken is, sessiz
       # dusuk-kalite etikete (ve 21k vakasindaki OOM'a) dusmek yerine
       # net gerekceyle durur; Yeniden Dene checkpoint'ten surer.
@@ -116,6 +120,7 @@ services:
     volumes:
       - /var/imga/uploads:/var/imga/uploads
       - /var/imga/reports:/var/imga/reports
+      - /var/imga/audits:/var/imga/audits
       - hf_cache:/cache/huggingface
     depends_on:
       postgres:
@@ -173,6 +178,8 @@ services:
     environment:
       IMGA_MASTER_KEY_PATH: /run/secrets/imga/master.key
       REDIS_URL: redis://redis:6379/0
+      # Internal endpoint for the digital audit runner.
+      IMGA_AUDIT_RUNNER_URL: "http://imga-prod-audit-runner:8700"
       # 2026-08-10 — BERT yedegi kapali (bkz. api service'teki not).
       IMGA_BATCH_BERT_FALLBACK: "false"
       # Default 4 parallel chunks; bump only if you also bump the
@@ -186,6 +193,7 @@ services:
         mode: 0400
     networks:
       - imga-prod-internal
+      - imga-prod-audit
       - source-messaging
       - source-commerce
     # Same upload + report mounts as the api so the worker can read
@@ -193,6 +201,7 @@ services:
     volumes:
       - /var/imga/uploads:/var/imga/uploads
       - /var/imga/reports:/var/imga/reports
+      - /var/imga/audits:/var/imga/audits
       - hf_cache:/cache/huggingface
     depends_on:
       postgres:
@@ -238,6 +247,32 @@ services:
           # sizintinin kapatilmasi.
           memory: 8G
           cpus: '2'
+
+  audit-runner:
+    image: imga-audit-runner:production
+    build:
+      context: ../../..
+      dockerfile: packages/imga-audit-runner/Dockerfile
+    container_name: imga-prod-audit-runner
+    restart: unless-stopped
+    env_file: /etc/imga/production/audit-runner.env
+    shm_size: 1gb
+    init: false
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, SETUID, SETGID, KILL, CHOWN, DAC_OVERRIDE, FOWNER, SETPCAP]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 1024
+    volumes:
+      - /etc/imga/audit-skill:/opt/audit-skill:ro
+      - audit_runner_state:/var/lib/audit-runner
+    networks:
+      - imga-prod-audit
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: '2'
+          pids: 1024
 
   web:
     image: imga-web:production
@@ -342,6 +377,9 @@ networks:
   # dış dünyaya açmadan api'nin DB'ye ulaşmasına izin verir.
   imga-prod-internal:
     name: imga-prod-internal
+  imga-prod-audit:
+    name: imga-prod-audit
+    driver: bridge
   # Shared Caddy'nin gördüğü network — /opt/shared/caddy stack'i tarafından
   # önceden oluşturulmuş. api + web bu network'e join eder ki Caddy onlara
   # `imga-prod-api:8000` ve `imga-prod-web:3000` olarak ulaşabilsin.
@@ -357,6 +395,8 @@ networks:
     external: true
 
 volumes:
+  audit_runner_state:
+    name: imga-prod-audit-runner-state
   # Üretimden gelen veri — disk-only, tenant tickets / users / reviews
   # buradan okunur. Backup'taki tek doğruluk kaynağı.
   postgres_data:

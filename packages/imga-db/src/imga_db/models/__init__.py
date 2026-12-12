@@ -15,6 +15,7 @@ from imga_db.models.comment import TicketComment, TicketCommentKind
 from imga_db.models.commerce_insight import CommerceInsight
 from imga_db.models.data_connection import DataConnection, DataSourceRecord, DataSyncRun
 from imga_db.models.decision_audit_log import DecisionAuditLog
+from imga_db.models.digital_audit import DigitalAudit
 from imga_db.models.email_outbox import (
     EmailOutbox,
     EmailOutboxEventType,
@@ -95,6 +96,7 @@ __all__ = [
     "DataSourceRecord",
     "DataSyncRun",
     "DecisionAuditLog",
+    "DigitalAudit",
     "EmailOutbox",
     "EmailOutboxEventType",
     "EmailOutboxStatus",

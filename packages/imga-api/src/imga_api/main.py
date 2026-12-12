@@ -94,6 +94,7 @@ from imga_api.routes import tenant_twitter as tenant_twitter_routes
 from imga_api.routes import tickets as tickets_routes
 from imga_api.routes.admin import audit_logs as admin_audit_logs_routes
 from imga_api.routes.admin import data_connections as admin_data_connections_routes
+from imga_api.routes.admin import digital_audits as admin_digital_audits_routes
 from imga_api.routes.admin import (
     engagement_bands as admin_engagement_bands_routes,
 )
@@ -467,6 +468,7 @@ app.include_router(tenant_strategic_reports_routes.router)
 app.include_router(tenant_pending_webhooks_routes.router)
 app.include_router(admin_tenant_routes.router)
 app.include_router(admin_data_connections_routes.router)
+app.include_router(admin_digital_audits_routes.router)
 app.include_router(admin_engagement_bands_routes.router)
 app.include_router(admin_invitation_routes.router)
 app.include_router(admin_llm_credentials_routes.router)
