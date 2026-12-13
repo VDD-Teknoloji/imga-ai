@@ -414,7 +414,7 @@ export const settings: Bundle = {
       "Her kurumun mesajları farklıdır. Analiz bekleyen verinizden örnek alıp kurumunuza özel bir kategori yapısı önerdik. Uygun bulduklarınızı seçin; analiz bu yapıyla başlar.",
     "settings.categorySetup.loading": "Durum yükleniyor…",
     "settings.categorySetup.suggesting":
-      "Verinizden örnek alınıyor ve kategori önerisi hazırlanıyor…",
+      "Verinizden örnek alınıyor ve kategori önerisi hazırlanıyor. Bu yaklaşık bir dakika sürebilir…",
     "settings.categorySetup.suggestFailedHint":
       "Yeniden deneyebilir ya da varsayılan kategorilerle devam edebilirsiniz.",
     "settings.categorySetup.noChange":
@@ -926,7 +926,7 @@ export const settings: Bundle = {
       "Every organization's messages are different. We sampled your waiting data and suggested a category structure for your organization. Select what fits; the analysis starts with it.",
     "settings.categorySetup.loading": "Loading status…",
     "settings.categorySetup.suggesting":
-      "Sampling your data and preparing category suggestions…",
+      "Sampling your data and preparing category suggestions. This can take about a minute…",
     "settings.categorySetup.suggestFailedHint":
       "You can retry or continue with the default categories.",
     "settings.categorySetup.noChange":

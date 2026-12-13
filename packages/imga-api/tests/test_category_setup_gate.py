@@ -114,22 +114,15 @@ async def test_fresh_kurum_is_pending_and_marker_decides(
     assert await _status(admin_session, tid) == "pending"
 
 
-async def test_custom_category_makes_setup_not_required(
+async def test_settings_activity_before_first_batch_keeps_setup_pending(
     admin_session: AsyncSession, pending_tenant: tuple[User, UUID, str]
 ) -> None:
+    """Özel kategori eklemek ya da bir globali kapatmak kapıyı düşürmez:
+    veriye dayalı öneri ilk batch'te yine sunulmalı."""
     _user, tid, _pw = pending_tenant
     async with admin_session.begin():
         await set_current_tenant(admin_session, tid)
         admin_session.add(Category(tenant_id=tid, code="burs_sureci", label_tr="Burs Süreci"))
-    assert await _status(admin_session, tid) == "not_required"
-
-
-async def test_disabled_global_makes_setup_not_required(
-    admin_session: AsyncSession, pending_tenant: tuple[User, UUID, str]
-) -> None:
-    _user, tid, _pw = pending_tenant
-    async with admin_session.begin():
-        await set_current_tenant(admin_session, tid)
         global_id = await admin_session.scalar(
             select(Category.id).where(Category.tenant_id.is_(None), Category.code == "kargo")
         )
@@ -145,7 +138,89 @@ async def test_disabled_global_makes_setup_not_required(
             )
         else:
             link.is_enabled = False
-    assert await _status(admin_session, tid) == "not_required"
+    assert await _status(admin_session, tid) == "pending"
+
+
+async def test_apply_without_decision_keeps_the_batch_waiting(
+    batch_client: TestClient,
+    pending_tenant: tuple[User, UUID, str],
+    admin_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    """Öneri yazıldı ama karar isteği düştü (ya da yönetici Ayarlar'dan
+    kategori ekledi): iş sessizce kuyrukta kalmamalı, kapı açık kalmalı."""
+    user, tid, pw = pending_tenant
+    token = login_token(batch_client, user.email, pw, tid)
+    job_id = UUID(_upload(batch_client, token, tmp_path)["job_id"])
+
+    applied = batch_client.post(
+        "/tenants/me/onboarding/apply-categories",
+        headers=_auth(token),
+        json={
+            "top_categories": [{"code": "burs_sureci", "label_tr": "Burs Süreci"}],
+            "subcategories": [],
+            "disable_global_codes": ["kargo"],
+        },
+    )
+    assert applied.status_code == 201, applied.text
+
+    setup = batch_client.get("/tenants/me/onboarding/category-setup", headers=_auth(token))
+    assert setup.json()["status"] == "pending"
+    assert [b["job_id"] for b in setup.json()["pending_batches"]] == [str(job_id)]
+    await run_worker(batch_client, job_id)
+    assert (await fetch_job(admin_session, job_id)).status == BatchJobStatus.QUEUED
+
+    decided = batch_client.post(
+        "/tenants/me/onboarding/category-setup/decide",
+        headers=_auth(token),
+        json={"outcome": "applied"},
+    )
+    assert decided.json()["released_batches"] == [str(job_id)]
+    await run_worker(batch_client, job_id)
+    assert (await fetch_job(admin_session, job_id)).status == BatchJobStatus.COMPLETED
+
+
+async def test_single_analysis_while_waiting_does_not_end_the_hold(
+    batch_client: TestClient,
+    pending_tenant: tuple[User, UUID, str],
+    admin_session: AsyncSession,
+    tmp_path: Path,
+    mock_gemini_credential: Any,
+) -> None:
+    user, tid, pw = pending_tenant
+    token = login_token(batch_client, user.email, pw, tid)
+    job_id = UUID(_upload(batch_client, token, tmp_path)["job_id"])
+
+    single = batch_client.post(
+        "/tenants/me/analyze",
+        headers=_auth(token),
+        json={"text": "Randevu sistemi iki gündür açılmıyor."},
+    )
+    assert single.status_code == 200, single.text
+    async with admin_session.begin():
+        stored = await admin_session.scalar(
+            text("SELECT count(*) FROM reviews WHERE tenant_id = :t"), {"t": str(tid)}
+        )
+    assert stored == 1
+
+    assert await _status(admin_session, tid) == "pending"
+    await run_worker(batch_client, job_id)
+    assert (await fetch_job(admin_session, job_id)).status == BatchJobStatus.QUEUED
+
+    # Öneri, o tek kayıttan değil bekleyen dosyadan örneklenir.
+    from imga_api.services.onboarding_service import OnboardingService
+
+    await mock_gemini_credential(tid, "fake-key", priority=0)
+    provider = _mock_provider(
+        {"top_categories": [], "subcategories": [], "disable_global_codes": [], "rationale": ""}
+    )
+    async with admin_session.begin():
+        await set_current_tenant(admin_session, tid)
+        suggestion = await OnboardingService(
+            admin_session, tid, provider=provider
+        ).suggest_categories(sample_limit=100)
+    assert suggestion.sample_source == "pending_batches"
+    assert suggestion.sample_count == len(_TEXTS)
 
 
 async def test_first_upload_waits_then_runs_after_decision(

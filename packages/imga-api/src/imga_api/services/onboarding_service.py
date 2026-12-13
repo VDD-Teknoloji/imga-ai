@@ -71,6 +71,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.services.audit_service import AuditService
 from imga_api.services.category_setup import (
+    category_setup_pending,
     list_queued_batches,
     sample_pending_texts,
 )
@@ -399,7 +400,19 @@ class OnboardingService:
 
         sample_limit = max(0, min(sample_limit, _SAMPLE_LIMIT_MAX))
         sample_reviews: list[str] = []
-        if sample_limit:
+        sample_source: SampleSource = "none"
+        if sample_limit and await category_setup_pending(self._session, self._tenant_id):
+            # İlk analiz: örnek sırada bekleyen batch dosyalarından
+            # alınır. Kayıtlı yorum olsa bile (bekleme sırasında yapılmış
+            # tek metin analizi) bekleyen veriyi temsil etmez.
+            batches = await list_queued_batches(self._session, self._tenant_id)
+            if batches:
+                sample_reviews = await asyncio.to_thread(
+                    sample_pending_texts, batches, sample_limit
+                )
+                if sample_reviews:
+                    sample_source = "pending_batches"
+        if sample_limit and not sample_reviews:
             rows = (
                 await self._session.execute(
                     select(Review.text)
@@ -410,18 +423,8 @@ class OnboardingService:
                 )
             ).scalars().all()
             sample_reviews = list(rows)
-
-        sample_source: SampleSource = "reviews" if sample_reviews else "none"
-        if sample_limit and not sample_reviews:
-            # İlk analiz: kayıtlı yorum yok, örnek sırada bekleyen
-            # batch dosyalarından alınır.
-            batches = await list_queued_batches(self._session, self._tenant_id)
-            if batches:
-                sample_reviews = await asyncio.to_thread(
-                    sample_pending_texts, batches, sample_limit
-                )
-                if sample_reviews:
-                    sample_source = "pending_batches"
+            if sample_reviews:
+                sample_source = "reviews"
 
         key_selection = await load_active_llm_keys(self._session, self._tenant_id)
         if key_selection is None:
@@ -485,7 +488,10 @@ class OnboardingService:
                     model_name=model_name,
                     temperature=0.3,
                     top_p=0.9,
-                    max_output_tokens=4096,
+                    # Akıl yürüten modellerde çıktının çoğu akıl yürütmeye
+                    # gider: canlı ölçümde 60 örnek mesajlık bir öneri
+                    # 13 bin çıktı belirteci harcadı; 4096 JSON'u keserdi.
+                    max_output_tokens=32768,
                 )
             except InvalidKeyError:
                 for k in keys:

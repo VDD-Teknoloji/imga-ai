@@ -17,14 +17,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import UUID
 
-from imga_db.models import (
-    AnalyzeBatchJob,
-    BatchJobStatus,
-    Category,
-    Review,
-    Tenant,
-    TenantCategory,
-)
+from imga_db.models import AnalyzeBatchJob, BatchJobStatus, Tenant
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,31 +59,21 @@ async def category_setup_status(session: AsyncSession, tenant_id: UUID) -> Categ
     if marker is not None:
         return cast(CategorySetupStatus, marker)
 
-    # Soft-deleted satırlar da sayılır: veri temizliği yapan eski bir
-    # kurum yeniden "ilk analiz" beklemesine düşmemeli.
-    has_review = await session.scalar(
-        select(Review.id).where(Review.tenant_id == tenant_id).limit(1)
-    )
-    if has_review is not None:
-        return "not_required"
-    has_custom = await session.scalar(
-        select(Category.id).where(Category.tenant_id == tenant_id).limit(1)
-    )
-    if has_custom is not None:
-        return "not_required"
-    has_disabled_global = await session.scalar(
-        select(TenantCategory.category_id)
-        .join(Category, Category.id == TenantCategory.category_id)
+    # İşaret yoksa ölçüt, kurumun herhangi bir batch'inde başarıyla
+    # analiz edilmiş satır olup olmadığıdır. Bekleme sırasında hiçbir
+    # batch koşamadığı için bu değer yalnız karardan sonra değişebilir:
+    # yorum, özel kategori ya da kapatılmış global gibi bekleme
+    # sürerken (Ayarlar'dan, tek metin analizinden, yarım kalmış bir
+    # "uygula"dan) değişebilen ölçütler işi sessizce kuyrukta bırakırdı.
+    analyzed = await session.scalar(
+        select(AnalyzeBatchJob.id)
         .where(
-            TenantCategory.tenant_id == tenant_id,
-            TenantCategory.is_enabled.is_(False),
-            Category.tenant_id.is_(None),
+            AnalyzeBatchJob.tenant_id == tenant_id,
+            AnalyzeBatchJob.succeeded_rows > 0,
         )
         .limit(1)
     )
-    if has_disabled_global is not None:
-        return "not_required"
-    return "pending"
+    return "not_required" if analyzed is not None else "pending"
 
 
 async def category_setup_pending(session: AsyncSession, tenant_id: UUID) -> bool:
