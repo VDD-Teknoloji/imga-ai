@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID, uuid4
@@ -49,6 +50,7 @@ from imga_api.services.batch_template import (
     TEMPLATE_REQUIRED_COLUMNS,
     build_batch_template_xlsx,
 )
+from imga_api.services.category_setup import category_setup_pending
 from imga_api.services.llm_credentials import NoCredentialsError
 from imga_api.services.smart_parser import SmartColumnDetector
 from imga_api.services.smart_parser.sampler import sample_columns
@@ -126,6 +128,9 @@ class BatchJobResponse(BaseModel):
     quality_empty_rows: int = 0
     quality_informational_rows: int = 0
     quality_meaningless_rows: int = 0
+    # İlk analiz: kategori kurulumu kararı verilene kadar iş ``queued``
+    # bekler; arayüz ilerleme çubuğu yerine onay panelini gösterir.
+    awaiting_category_setup: bool = False
 
 
 class BatchJobListResponse(BaseModel):
@@ -299,7 +304,15 @@ def _ensure_template_compliance(header: list[str], file_path: Path) -> None:
     )
 
 
-def _job_view(job: Any) -> BatchJobResponse:
+async def _tenant_setup_pending(
+    session: AsyncSession, tenant_id: UUID, jobs: Sequence[Any]
+) -> bool:
+    if not any(j.status == BatchJobStatus.QUEUED for j in jobs):
+        return False
+    return await category_setup_pending(session, tenant_id)
+
+
+def _job_view(job: Any, *, setup_pending: bool = False) -> BatchJobResponse:
     """Project an AnalyzeBatchJob ORM row onto the wire shape. Status
     casts to its enum's value so JSON gets the lowercase string."""
     # Heuristic for estimated_seconds: ~150 ms / row at chunk_size=32 BERT
@@ -340,6 +353,9 @@ def _job_view(job: Any) -> BatchJobResponse:
         last_checkpoint_row=job.last_checkpoint_row,
         retry_count=job.retry_count,
         last_error=job.last_error,
+        awaiting_category_setup=(
+            setup_pending and job.status == BatchJobStatus.QUEUED
+        ),
         worker_job_id=getattr(job, "worker_job_id", None),
         queued_at=(
             job.queued_at.isoformat()
@@ -731,7 +747,11 @@ async def create_batch(
     async with app_session.begin():
         await bind_tenant(app_session, current)
         refreshed = await app_session.get(AnalyzeBatchJob, job.id)
-        view = _job_view(refreshed if refreshed is not None else job)
+        shown = refreshed if refreshed is not None else job
+        view = _job_view(
+            shown,
+            setup_pending=await _tenant_setup_pending(app_session, tenant_id, [shown]),
+        )
 
     return view
 
@@ -757,7 +777,8 @@ async def list_batches(
         jobs = await service.list_jobs(
             tenant_id=tenant_id, limit=limit, offset=offset
         )
-        views = [_job_view(j) for j in jobs]
+        setup_pending = await _tenant_setup_pending(app_session, tenant_id, jobs)
+        views = [_job_view(j, setup_pending=setup_pending) for j in jobs]
     return BatchJobListResponse(jobs=views, total=len(views))
 
 
@@ -772,7 +793,7 @@ async def get_batch(
     current: Annotated[CurrentUser, _AnyMember],
     app_session: Annotated[AsyncSession, Depends(get_app_session)],
 ) -> BatchJobResponse:
-    _require_active_tenant(current)
+    tenant_id = _require_active_tenant(current)
     async with app_session.begin():
         await bind_tenant(app_session, current)
         audit = AuditService(app_session)
@@ -783,7 +804,10 @@ async def get_batch(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="batch job not found"
             ) from exc
-        return _job_view(job)
+        return _job_view(
+            job,
+            setup_pending=await _tenant_setup_pending(app_session, tenant_id, [job]),
+        )
 
 
 @router.delete(
@@ -910,7 +934,13 @@ async def retry_batch(
     async with app_session.begin():
         await bind_tenant(app_session, current)
         refreshed = await app_session.get(AnalyzeBatchJob, job.id)
-        view = _job_view(refreshed if refreshed is not None else job)
+        shown = refreshed if refreshed is not None else job
+        view = _job_view(
+            shown,
+            setup_pending=await _tenant_setup_pending(
+                app_session, tenant_id_for_dispatch, [shown]
+            ),
+        )
     return view
 
 

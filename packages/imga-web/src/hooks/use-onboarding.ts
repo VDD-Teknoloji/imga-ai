@@ -17,7 +17,7 @@
 // dosyası yok; response/request şekilleri routes/tenant_onboarding.py
 // ile bire bir eşleşecek şekilde burada tanımlanır.
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiRequest, ApiError } from "@/lib/api-client";
 import type {
@@ -116,6 +116,8 @@ export interface SuggestedCategoryView {
   code: string;
   label_tr: string;
   description: string;
+  /** Örneklemdeki mesajların kabaca yüzde kaçı; model vermezse yok. */
+  approx_share_pct?: number | null;
 }
 
 export interface SuggestedTaxonomyView {
@@ -124,11 +126,21 @@ export interface SuggestedTaxonomyView {
   primary_category_code: string;
 }
 
+export interface GlobalUsageView {
+  code: string;
+  approx_share_pct: number;
+}
+
+export type SuggestionSampleSource = "reviews" | "pending_batches" | "none";
+
 export interface SuggestCategoriesResponse {
   top_categories: SuggestedCategoryView[];
   subcategories: SuggestedTaxonomyView[];
   disable_global_codes: string[];
   rationale: string;
+  global_usage?: GlobalUsageView[];
+  sample_source?: SuggestionSampleSource;
+  sample_count?: number;
 }
 
 export interface ApplyTopCategoryInput {
@@ -181,6 +193,60 @@ export function useApplyCategories() {
       qc.invalidateQueries({ queryKey: ["taxonomies"] });
       qc.invalidateQueries({ queryKey: ["company-taxonomies"] });
       qc.invalidateQueries({ queryKey: ["tenant", "categories"] });
+    },
+  });
+}
+
+// --- ilk analiz: kategori kurulumu ---------------------------------------
+
+export type CategorySetupStatus = "pending" | "applied" | "skipped" | "not_required";
+
+export interface PendingBatchView {
+  job_id: string;
+  file_name: string;
+  total_rows: number;
+  created_at: string;
+}
+
+export interface CategorySetupResponse {
+  status: CategorySetupStatus;
+  can_decide: boolean;
+  pending_batches: PendingBatchView[];
+}
+
+export const CATEGORY_SETUP_QUERY_KEY = ["category-setup"] as const;
+
+/** Kurulum `pending` iken kurumun batch'leri işlenmez. Bağlantıdan
+ *  gelen ilk veri kimse yükleme ekranında değilken düşebildiği için
+ *  bekleme sürerken sorgu kendini yeniler. */
+export function useCategorySetup() {
+  return useQuery<CategorySetupResponse>({
+    queryKey: CATEGORY_SETUP_QUERY_KEY,
+    queryFn: () => apiRequest<CategorySetupResponse>("/tenants/me/onboarding/category-setup"),
+    retry: false,
+    staleTime: 30_000,
+    refetchInterval: (query) => (query.state.data?.status === "pending" ? 30_000 : false),
+  });
+}
+
+export interface DecideCategorySetupResponse {
+  status: "applied" | "skipped";
+  released_batches: string[];
+}
+
+export function useDecideCategorySetup() {
+  const qc = useQueryClient();
+  return useMutation<DecideCategorySetupResponse, Error, { outcome: "applied" | "skipped" }>({
+    mutationFn: (body) =>
+      apiRequest<DecideCategorySetupResponse>("/tenants/me/onboarding/category-setup/decide", {
+        method: "POST",
+        body,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: CATEGORY_SETUP_QUERY_KEY });
+      qc.invalidateQueries({ queryKey: ["batch-job"] });
+      qc.invalidateQueries({ queryKey: ["batch-active"] });
+      qc.invalidateQueries({ queryKey: ["batch-history"] });
     },
   });
 }

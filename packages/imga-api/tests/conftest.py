@@ -229,12 +229,20 @@ async def e2e_seed(_e2e_env: None) -> AsyncIterator[E2ESeed]:
         usvc = UserService(session, audit)
 
         async with session.begin():
+            # Kategori kurulumu karar verilmiş doğar; aksi halde bu
+            # kurumların ilk batch'i onay bekler (bkz.
+            # test_category_setup_gate.py, kapıyı bekleyen kurumla sınar).
             acme = await tsvc.create(
                 name="Acme Inc.", slug=f"acme-{uuid4().hex[:8]}"
             )
             beta = await tsvc.create(
                 name="Beta Co.", slug=f"beta-{uuid4().hex[:8]}"
             )
+            for seeded in (acme, beta):
+                seeded.settings = {
+                    **(seeded.settings or {}),
+                    "category_setup": {"status": "skipped"},
+                }
 
             alice_user = await usvc.create(
                 email=f"alice-{uuid4().hex[:6]}@example.com",

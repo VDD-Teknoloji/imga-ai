@@ -82,6 +82,7 @@ from imga_api.services.batch_service import (
     BatchAnalyzeService,
     BatchProgress,
 )
+from imga_api.services.category_setup import category_setup_pending
 from imga_api.services.company_intelligence import analysis_profile as configured_analysis_profile
 from imga_api.services.connector_batch import (
     create_connector_review,
@@ -279,6 +280,16 @@ async def process_batch_job(job_id: UUID, context: WorkerContext) -> None:
     tenant_id = await _read_tenant_id(job_id, context.admin_session_factory)
     if tenant_id is None:
         log.warning("batch worker: job %s missing or already gone", job_id)
+        return
+
+    # İlk analiz beklemesi: kategori kurulumu kararı verilmeden hiçbir
+    # satır sınıflandırılmaz. İş ``queued`` kalır; karar ucu yeniden
+    # kuyruğa verir (bkz. services/category_setup.py).
+    async with context.admin_session_factory() as session, session.begin():
+        await set_current_tenant(session, tenant_id)
+        held = await category_setup_pending(session, tenant_id)
+    if held:
+        log.info("batch worker: job %s held for category setup (tenant %s)", job_id, tenant_id)
         return
 
     # Step 2 — wait for both concurrency tickets. Both primitives are

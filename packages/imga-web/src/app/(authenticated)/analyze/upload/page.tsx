@@ -19,6 +19,10 @@ import { toast } from "sonner";
 import { ColumnMappingPreview } from "@/components/analyze/column-mapping-preview";
 import { PiiWarningBanner } from "@/components/analyze/pii-warning-banner";
 import { RequireRole } from "@/components/auth/require-role";
+import {
+  CategorySetupGate,
+  useAwaitingCategorySetup,
+} from "@/components/onboarding/category-setup-gate";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -118,6 +122,9 @@ function BatchUploadPageInner() {
   // commits chunks, plus a clean terminal event so we don't keep
   // hitting the API after the job finishes.
   const job = useBatchProgressStream(activeJobId);
+  // İlk analiz: iş kuyrukta kategori onayı bekliyorsa ilerleme yerine
+  // öneri paneli gösterilir; karar verilince panel kendiliğinden kalkar.
+  const awaitingCategories = useAwaitingCategorySetup(step === 3 ? activeJobId : null);
   const previewMutation = useSmartPreview();
 
   // Auto-advance to step 4 when the polled job hits a terminal status.
@@ -152,6 +159,14 @@ function BatchUploadPageInner() {
       );
     }
   }, [activeJob.data, step, activeJobId, t]);
+
+  function cancelActiveJob() {
+    if (!activeJobId) return;
+    cancel.mutate(activeJobId, {
+      onError: (err) =>
+        toast.error(err instanceof ApiError ? err.detail : t("analyze.upload.cancelFailed")),
+    });
+  }
 
   function reset() {
     setFile(null);
@@ -208,7 +223,7 @@ function BatchUploadPageInner() {
         </p>
       </header>
 
-      <StepIndicator step={step} />
+      <StepIndicator step={step} awaitingCategories={awaitingCategories} />
 
       {step === 1 && (
         <>
@@ -260,19 +275,22 @@ function BatchUploadPageInner() {
         />
       )}
 
-      {step === 3 && activeJobId && (
-        <Step3Progress
-          job={job.data ?? null}
-          onCancel={() => {
-            if (!activeJobId) return;
-            cancel.mutate(activeJobId, {
-              onError: (err) =>
-                toast.error(
-                  err instanceof ApiError ? err.detail : t("analyze.upload.cancelFailed"),
-                ),
-            });
-          }}
-        />
+      {step === 3 && activeJobId && awaitingCategories && (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t("analyze.upload.step3CategoriesTitle")}</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <CategorySetupGate />
+            <Button variant="outline" type="button" onClick={cancelActiveJob}>
+              <XCircle className="size-4" /> {t("analyze.upload.cancel")}
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {step === 3 && activeJobId && !awaitingCategories && (
+        <Step3Progress job={job.data ?? null} onCancel={cancelActiveJob} />
       )}
 
       {step === 4 && job.data && (
@@ -286,12 +304,20 @@ function BatchUploadPageInner() {
 // Steps
 // --------------------------------------------------------------------------
 
-function StepIndicator({ step }: { step: Step }) {
+function StepIndicator({
+  step,
+  awaitingCategories = false,
+}: {
+  step: Step;
+  awaitingCategories?: boolean;
+}) {
   const { t } = useTranslation();
   const labels = [
     t("analyze.upload.step.file"),
     t("analyze.upload.step.columns"),
-    t("analyze.upload.step.progress"),
+    awaitingCategories
+      ? t("analyze.upload.step.categories")
+      : t("analyze.upload.step.progress"),
     t("analyze.upload.step.done"),
   ];
   return (

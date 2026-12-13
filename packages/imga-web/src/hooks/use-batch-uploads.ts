@@ -55,6 +55,8 @@ export function useBatchUploadMutation() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["batch-history"] });
+      // İlk yüklemede iş kategori onayı bekleyebilir; durum hemen tazelensin.
+      queryClient.invalidateQueries({ queryKey: ["category-setup"] });
     },
   });
 }

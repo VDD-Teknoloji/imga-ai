@@ -1,6 +1,8 @@
 import { auditConfig, expect, makeAudit, test } from "./digital-audits-browser";
 import "./digital-audits-form.cases";
 import "./digital-audits-detail.cases";
+// Tek Next geliştirme sunucusu: tarayıcı senaryoları aynı işçide koşar.
+import "./category-setup-flow.cases";
 
 test.use({ channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL, locale: "tr-TR" });
 

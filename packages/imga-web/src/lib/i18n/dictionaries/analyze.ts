@@ -142,6 +142,8 @@ export const analyze: Bundle = {
     "analyze.upload.step.file": "Dosya",
     "analyze.upload.step.columns": "Sütunlar",
     "analyze.upload.step.progress": "İlerleme",
+    "analyze.upload.step.categories": "Kategoriler",
+    "analyze.upload.step3CategoriesTitle": "Adım 3 — Kategoriler",
     "analyze.upload.step.done": "Tamamlandı",
     "analyze.upload.reconnected":
       "Devam eden yükleme bulundu ({file}) — ilerlemeye yeniden bağlanıldı.",
@@ -533,6 +535,8 @@ export const analyze: Bundle = {
     "analyze.upload.step.file": "File",
     "analyze.upload.step.columns": "Columns",
     "analyze.upload.step.progress": "Progress",
+    "analyze.upload.step.categories": "Categories",
+    "analyze.upload.step3CategoriesTitle": "Step 3 — Categories",
     "analyze.upload.step.done": "Completed",
     "analyze.upload.reconnected":
       "Found an in-progress upload ({file}) — reconnected to its progress.",

@@ -103,7 +103,11 @@ async def seed_tenant_with_admin(
     *,
     automation_mode: AutomationMode = AutomationMode.SEMI_AUTO,
     name_prefix: str = "Batch Co",
+    category_setup: str | None = "skipped",
 ) -> tuple[User, UUID, str]:
+    # Yeni kurum kategori kurulumu ``pending`` doğar ve ilk batch'i
+    # onay bekler. Batch testlerinin çoğu bu kapıyı değil işçiyi sınar;
+    # kapı testleri ``category_setup=None`` ile bekleyen kurum ister.
     audit = AuditService(admin_session)
     tsvc = TenantService(admin_session, audit)
     usvc = UserService(admin_session, audit)
@@ -116,6 +120,11 @@ async def seed_tenant_with_admin(
         tenant_obj = await admin_session.get(Tenant, tenant.id)
         assert tenant_obj is not None
         tenant_obj.automation_mode = automation_mode
+        if category_setup is not None:
+            tenant_obj.settings = {
+                **(tenant_obj.settings or {}),
+                "category_setup": {"status": category_setup},
+            }
 
         user = await usvc.create(email=email, password=plain, full_name="Batch User")
         await usvc.attach_to_tenant(

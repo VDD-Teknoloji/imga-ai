@@ -1,5 +1,6 @@
 import { AppShell } from "@/components/layout/app-shell";
 import { ProtectedRoute } from "@/components/auth/protected-route";
+import { CategorySetupBanner } from "@/components/onboarding/category-setup-gate";
 
 /**
  * Route-group layout for every page that requires a logged-in user.
@@ -10,7 +11,10 @@ import { ProtectedRoute } from "@/components/auth/protected-route";
 export default function AuthenticatedLayout({ children }: { children: React.ReactNode }) {
   return (
     <ProtectedRoute>
-      <AppShell>{children}</AppShell>
+      <AppShell>
+        <CategorySetupBanner />
+        {children}
+      </AppShell>
     </ProtectedRoute>
   );
 }

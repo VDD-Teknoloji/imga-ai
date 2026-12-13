@@ -31,6 +31,10 @@ import { toast } from "sonner";
 
 import { BatchProgressBar } from "@/components/batch/BatchProgressStream";
 import {
+  CategorySetupGateDialog,
+  useAwaitingCategorySetup,
+} from "@/components/onboarding/category-setup-gate";
+import {
   useActiveBatchJob,
   useBatchUploadMutation,
 } from "@/hooks/use-batch-uploads";
@@ -55,6 +59,10 @@ export function UploadDock() {
   const [dragOver, setDragOver] = useState(false);
   const upload = useBatchUploadMutation();
   const queryClient = useQueryClient();
+  const awaitingCategories = useAwaitingCategorySetup(
+    state.phase === "processing" ? state.jobId : null,
+  );
+  const [gateOpen, setGateOpen] = useState(false);
 
   // Sprint 11.1 — yeniden bağlanma: başka sayfadan/dashboard'a
   // dönüldüğünde devam eden iş varsa kart kendiliğinden onun canlı
@@ -118,6 +126,7 @@ export function UploadDock() {
   return (
     <section
       aria-label={t("dashboard.uploadDock.aria")}
+      data-awaiting-categories={awaitingCategories || undefined}
       className="rise-in shadow-soft bg-card ring-foreground/5 overflow-hidden rounded-3xl ring-1"
     >
       <header className="flex items-center gap-2.5 px-5 pt-4 pb-1">
@@ -156,6 +165,20 @@ export function UploadDock() {
             <p className="truncate text-xs font-medium text-muted-foreground">
               {state.fileName}
             </p>
+            {awaitingCategories && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 dark:border-amber-900/50 dark:bg-amber-950/30">
+                <p className="text-xs font-medium text-amber-900 dark:text-amber-100">
+                  {t("dashboard.uploadDock.awaitingCategories")}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setGateOpen(true)}
+                  className="bg-primary text-primary-foreground rounded-lg px-3 py-1.5 text-xs font-semibold"
+                >
+                  {t("settings.categorySetup.review")}
+                </button>
+              </div>
+            )}
             <BatchProgressBar
               jobId={state.jobId}
               onComplete={(snapshot) => {
@@ -271,6 +294,7 @@ export function UploadDock() {
           </>
         )}
       </div>
+      <CategorySetupGateDialog open={gateOpen} onClose={() => setGateOpen(false)} />
     </section>
   );
 }

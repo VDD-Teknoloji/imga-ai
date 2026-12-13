@@ -223,6 +223,7 @@ async def enqueue_batch_job(
     job_id: UUID,
     tenant_id: UUID,
     attempt: int = 0,
+    job_key: str | None = None,
 ) -> tuple[str | None, datetime | None]:
     """Sprint 9.0.5-A — pick the right dispatch path.
 
@@ -250,7 +251,14 @@ async def enqueue_batch_job(
         scheduler-fallback path so the route doesn't accidentally
         persist a fake arq id.
     """
-    arq_job_id = f"batch:{job_id}" + (f":r{attempt}" if attempt else "")
+    # ``job_key`` — kategori kurulumu kararından sonra serbest bırakma:
+    # bekletilen iş ilk kimliğiyle bir kez (işlem yapmadan) koşmuş ve
+    # sonuç kaydı 24 saat tutuluyor; aynı kimlik dedup'a takılırdı.
+    arq_job_id = (
+        f"batch:{job_id}:{job_key}"
+        if job_key
+        else f"batch:{job_id}" + (f":r{attempt}" if attempt else "")
+    )
     arq_pool = getattr(app.state, "arq_pool", None)
     if arq_pool is not None:
         try:
