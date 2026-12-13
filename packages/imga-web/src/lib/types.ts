@@ -381,6 +381,8 @@ export interface BatchJob {
   completed_at: string | null;
   cancelled_at: string | null;
   created_at: string;
+  /** İlk analiz: kategori kurulumu kararı verilene kadar iş bekler. */
+  awaiting_category_setup?: boolean;
 }
 
 export interface BatchJobListResponse {

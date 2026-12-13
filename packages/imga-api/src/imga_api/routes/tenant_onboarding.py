@@ -1,5 +1,9 @@
 """``/tenants/me/onboarding`` — AI kategori önerisi + uygulama (WS1).
 
+İlk analiz beklemesi: kurulum ``pending`` iken kurumun batch'leri
+işlenmez; ``category-setup`` durumu okur, ``category-setup/decide``
+kararı yazar ve bekleyen batch'leri kuyruğa verir.
+
 İki adım:
 
   1. ``POST .../suggest-categories`` — tenant'ın profil alanları +
@@ -15,18 +19,26 @@ değiştiren bir işlem — ANALYST/VIEWER salt-okunur kalır)."""
 
 from __future__ import annotations
 
-from typing import Annotated
+import logging
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from imga_core.llm import AllKeysExhaustedError, LLMError
-from imga_db.models import UserTenantRole
+from imga_db.models import AnalyzeBatchJob, BatchJobStatus, UserTenantRole
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.auth_deps import CurrentUser, bind_tenant, require_role
 from imga_api.db_deps import get_app_session
 from imga_api.dependencies import get_tenant_config_service
+from imga_api.services.audit_service import AuditService
+from imga_api.services.category_setup import (
+    category_setup_status,
+    list_queued_batches,
+    record_category_setup_decision,
+)
 from imga_api.services.llm_credentials import NoCredentialsError
 from imga_api.services.onboarding_service import (
     SAMPLE_LIMIT_DEFAULT,
@@ -39,10 +51,21 @@ from imga_api.services.tenant_config_service import (
     CategoryCodeArchivedError,
     TenantConfigService,
 )
+from imga_api.workers.reanalyzer import is_reanalysis_job
+from imga_api.workers.scheduler import enqueue_batch_job
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/tenants/me/onboarding", tags=["Tenant Onboarding"])
 
 _TenantAdmin = Depends(require_role(UserTenantRole.TENANT_ADMIN))
+_AnyMember = Depends(
+    require_role(
+        UserTenantRole.TENANT_ADMIN,
+        UserTenantRole.ANALYST,
+        UserTenantRole.VIEWER,
+    )
+)
 
 
 def _require_active_tenant(current: CurrentUser) -> UUID:
@@ -124,6 +147,12 @@ class SuggestedCategoryView(BaseModel):
     code: str
     label_tr: str
     description: str
+    approx_share_pct: int | None = None
+
+
+class GlobalUsageView(BaseModel):
+    code: str
+    approx_share_pct: int
 
 
 class SuggestedTaxonomyView(BaseModel):
@@ -137,6 +166,32 @@ class SuggestCategoriesResponse(BaseModel):
     subcategories: list[SuggestedTaxonomyView]
     disable_global_codes: list[str]
     rationale: str
+    global_usage: list[GlobalUsageView] = Field(default_factory=list)
+    sample_source: Literal["reviews", "pending_batches", "none"] = "none"
+    sample_count: int = 0
+
+
+class PendingBatchView(BaseModel):
+    job_id: UUID
+    file_name: str
+    total_rows: int
+    created_at: str
+
+
+class CategorySetupResponse(BaseModel):
+    status: Literal["pending", "applied", "skipped", "not_required"]
+    can_decide: bool
+    pending_batches: list[PendingBatchView]
+
+
+class DecideCategorySetupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outcome: Literal["applied", "skipped"]
+
+
+class DecideCategorySetupResponse(BaseModel):
+    status: Literal["applied", "skipped"]
+    released_batches: list[UUID]
 
 
 class ApplyTopCategoryInput(BaseModel):
@@ -170,7 +225,10 @@ def _suggestion_to_response(s: CategorySuggestion) -> SuggestCategoriesResponse:
     return SuggestCategoriesResponse(
         top_categories=[
             SuggestedCategoryView(
-                code=c.code, label_tr=c.label_tr, description=c.description
+                code=c.code,
+                label_tr=c.label_tr,
+                description=c.description,
+                approx_share_pct=c.approx_share_pct,
             )
             for c in s.top_categories
         ],
@@ -184,6 +242,12 @@ def _suggestion_to_response(s: CategorySuggestion) -> SuggestCategoriesResponse:
         ],
         disable_global_codes=list(s.disable_global_codes),
         rationale=s.rationale,
+        global_usage=[
+            GlobalUsageView(code=u.code, approx_share_pct=u.approx_share_pct)
+            for u in s.global_usage
+        ],
+        sample_source=s.sample_source,
+        sample_count=s.sample_count,
     )
 
 
@@ -271,3 +335,117 @@ async def apply_categories(
         except Exception as exc:
             raise _onboarding_error_to_http(exc) from exc
     return _applied_to_response(result)
+
+
+def _can_decide(current: CurrentUser) -> bool:
+    return current.is_super_admin or current.active_role == str(
+        UserTenantRole.TENANT_ADMIN
+    )
+
+
+@router.get(
+    "/category-setup",
+    response_model=CategorySetupResponse,
+    summary="Kategori kurulum durumu ve onay bekleyen batch'ler.",
+)
+async def get_category_setup(
+    current: Annotated[CurrentUser, _AnyMember],
+    app_session: Annotated[AsyncSession, Depends(get_app_session)],
+) -> CategorySetupResponse:
+    tenant_id = _require_active_tenant(current)
+    async with app_session.begin():
+        await bind_tenant(app_session, current)
+        setup_status = await category_setup_status(app_session, tenant_id)
+        batches = (
+            await list_queued_batches(app_session, tenant_id)
+            if setup_status == "pending"
+            else []
+        )
+    return CategorySetupResponse(
+        status=setup_status,
+        can_decide=_can_decide(current),
+        pending_batches=[
+            PendingBatchView(
+                job_id=b.job_id,
+                file_name=b.file_name,
+                total_rows=b.total_rows,
+                created_at=b.created_at.isoformat(),
+            )
+            for b in batches
+        ],
+    )
+
+
+@router.post(
+    "/category-setup/decide",
+    response_model=DecideCategorySetupResponse,
+    summary="Kategori kurulum kararını yaz ve bekleyen batch'leri başlat.",
+    description=(
+        "``applied``: öneriler /apply-categories ile yazıldıktan sonra; "
+        "``skipped``: varsayılan kategorilerle devam. Karar kalıcıdır, "
+        "bekleyen (queued) batch'ler commit'ten SONRA kuyruğa verilir."
+    ),
+)
+async def decide_category_setup(
+    body: DecideCategorySetupRequest,
+    request: Request,
+    current: Annotated[CurrentUser, _TenantAdmin],
+    app_session: Annotated[AsyncSession, Depends(get_app_session)],
+) -> DecideCategorySetupResponse:
+    tenant_id = _require_active_tenant(current)
+    async with app_session.begin():
+        await bind_tenant(app_session, current)
+        await record_category_setup_decision(
+            app_session,
+            tenant_id,
+            outcome=body.outcome,
+            actor_user_id=current.user_id,
+        )
+        # Yeniden analiz işleri dosya işçisine verilmez (ayrı görevleri var).
+        batches = [
+            b
+            for b in await list_queued_batches(app_session, tenant_id)
+            if not is_reanalysis_job(b.file_path)
+        ]
+        await AuditService(app_session).log(
+            action="tenant.onboarding.category_setup_decided",
+            resource_type="tenant",
+            resource_id=tenant_id,
+            tenant_id=tenant_id,
+            actor_user_id=current.user_id,
+            details={
+                "outcome": body.outcome,
+                "released_batches": [str(b.job_id) for b in batches],
+            },
+        )
+
+    released: list[UUID] = []
+    for batch in batches:
+        try:
+            worker_job_id, queued_at = await enqueue_batch_job(
+                request.app,
+                job_id=batch.job_id,
+                tenant_id=tenant_id,
+                job_key="setup",
+            )
+        except Exception:
+            # Karar yazıldı; kuyruk geçici olarak yoksa iş kaybolmaz,
+            # ``queued`` kalır ve yeniden dene/bağlantı kurtarması alır.
+            log.exception(
+                "category setup: could not release batch",
+                extra={"job_id": str(batch.job_id)},
+            )
+            continue
+        released.append(batch.job_id)
+        if worker_job_id is not None and queued_at is not None:
+            async with app_session.begin():
+                await bind_tenant(app_session, current)
+                await app_session.execute(
+                    update(AnalyzeBatchJob)
+                    .where(
+                        AnalyzeBatchJob.id == batch.job_id,
+                        AnalyzeBatchJob.status == BatchJobStatus.QUEUED,
+                    )
+                    .values(worker_job_id=worker_job_id, queued_at=queued_at)
+                )
+    return DecideCategorySetupResponse(status=body.outcome, released_batches=released)

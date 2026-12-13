@@ -646,6 +646,8 @@ Birinci kişi anlatımıyla, adım adım, hangi UI elemanını kullandığın be
 
 Tenant kuruldu, ilk yönetici giriş yaptı. Sayfada 4 metric kartı 0'larla görünür (henüz veri yok).
 
+**İlk analizde kategori onayı:** Yeni bir kurumun ilk verisi (dosya yükleme, Trendyol, X ya da bir veri bağlantısı) geldiğinde analiz hemen başlamaz. Sistem bekleyen veriden örnek alır ve kuruma özel bir kategori yapısı önerir: yeni kategoriler, alt kategoriler ve o kuruma uymayan genel kategorilerin (örneğin e-ticaret yapmayan bir kurumda kargo, iade) kapatılması. Kurum yöneticisi önerilerden uygun bulduklarını seçip "Seçilenleri uygula ve analizi başlat" der ya da "Varsayılan kategorilerle devam et" ile dokuz genel kategoriyle ilerler. Karar bir kez verilir; analiz o anda başlar. Onay beklenirken her sayfanın üstünde bir uyarı şeridi görünür. Yönetici olmayan üyeler karar veremez, yalnız bilgilendirme görür. Öneri üretilemezse (model anahtarı yok, sağlayıcı yanıt vermiyor) varsayılanla devam yolu açık kalır. Kategoriler sonradan Ayarlar > Taksonomiler sayfasından değiştirilebilir.
+
 ---
 
 ## Senaryo 2 — Bir analist günlük olarak ne yapar

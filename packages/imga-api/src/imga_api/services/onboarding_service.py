@@ -48,10 +48,11 @@ ama İKİ bilinçli sadeleştirmeyle:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal
 from uuid import UUID
 
 from imga_core.categories.taxonomy import (
@@ -69,6 +70,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.services.audit_service import AuditService
+from imga_api.services.category_setup import (
+    list_queued_batches,
+    sample_pending_texts,
+)
 from imga_api.services.llm_credentials import (
     NoCredentialsError,
     load_active_llm_keys,
@@ -114,11 +119,21 @@ class OnboardingResponseInvalidError(OnboardingServiceError):
     öneri içermiyor (hepsi çakışma/şekil nedeniyle elendi)."""
 
 
+SampleSource = Literal["reviews", "pending_batches", "none"]
+
+
 @dataclass(frozen=True, slots=True)
 class SuggestedCategory:
     code: str
     label_tr: str
     description: str
+    approx_share_pct: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GlobalUsage:
+    code: str
+    approx_share_pct: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +149,9 @@ class CategorySuggestion:
     subcategories: list[SuggestedTaxonomy] = field(default_factory=list)
     disable_global_codes: list[str] = field(default_factory=list)
     rationale: str = ""
+    global_usage: list[GlobalUsage] = field(default_factory=list)
+    sample_source: SampleSource = "none"
+    sample_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +191,7 @@ ONBOARDING_SUGGEST_RESPONSE_SCHEMA: dict[str, Any] = {
                     "code": {"type": "string"},
                     "label_tr": {"type": "string"},
                     "description": {"type": "string"},
+                    "approx_share_pct": {"type": "integer"},
                 },
             },
         },
@@ -193,6 +212,17 @@ ONBOARDING_SUGGEST_RESPONSE_SCHEMA: dict[str, Any] = {
             "items": {"type": "string"},
         },
         "rationale": {"type": "string"},
+        "global_usage": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["code", "approx_share_pct"],
+                "properties": {
+                    "code": {"type": "string"},
+                    "approx_share_pct": {"type": "integer"},
+                },
+            },
+        },
     },
 }
 
@@ -202,47 +232,55 @@ ONBOARDING_SUGGEST_RESPONSE_SCHEMA: dict[str, Any] = {
 ONBOARDING_SUGGEST_SYSTEM_PROMPT = """\
 Sen çok kurumlu bir müşteri geri bildirimi platformunun kategori \
 mimarısın. Görevin: bir kurumun sektörüne, büyüklüğüne, iş tanımına \
-ve (varsa) örnek müşteri yorumlarına bakarak kuruma ÖZEL üst-seviye \
-şikayet/geri bildirim kategorileri ve alt-taksonomi (perspektif) \
+ve (varsa) örnek müşteri mesajlarına bakarak O KURUMA ve O MESAJLARA \
+özel bir üst-seviye kategori yapısı ve alt-taksonomi (perspektif) \
 önermek.
 
 BAĞLAM:
-Platformda 9 GLOBAL üst-seviye kategori zaten var (kargo, faturalama, \
+Platformda 9 GLOBAL üst-seviye kategori var (kargo, faturalama, \
 urun_kalitesi, musteri_hizmetleri, iade, teknik_destek, siparis_sureci, \
-pazarlama, belirsiz). Bu kategoriler her sektöre uymayabilir — örn. \
-bir SaaS şirketi için "kargo" anlamsızdır; bir e-ticaret şirketi için \
-teknik entegrasyon kategorisi gerekmeyebilir.
+pazarlama, belirsiz). Bu küme e-ticaret biçimlidir ve her kuruma \
+UYMAZ: kurumların bir kısmı e-ticaret yapmaz (hizmet, sağlık, eğitim, \
+finans, kamu, vakıf/dernek, yazılım vb.). Hedef "dokuz perakende \
+kovası + birkaç ek" değil, bu kurumun mesajlarını gerçekten ayıran \
+bir kümedir.
 
 GÖREV:
-1. top_categories: kuruma özel, GLOBAL kod kümesiyle ÇAKIŞMAYAN yeni \
-   üst-seviye kategori önerileri (gerekmiyorsa boş liste dönebilirsin). \
-   Her biri için: code (snake_case, ASCII), label_tr (kısa Türkçe \
-   etiket), description (sınıflandırıcı promptuna gidecek, sınır \
-   kuralı içeren 1-2 cümlelik tanım).
-2. subcategories: hem global hem önerdiğin top_categories'in ALTINA \
-   düşen daha ince taksonomi (perspektif) satırları. Her biri için: \
-   code, label_tr, primary_category_code (bir global kod ya da senin \
-   top_categories'te önerdiğin kodlardan biri olmalı).
-3. disable_global_codes: bu kurumun sektöründe ANLAMSIZ olan global \
-   kodlar (varsa).
-4. rationale: önerinin kısa gerekçesi (2-4 cümle, Türkçe).
+1. Her GLOBAL kodu bu kurum ve örneklem için tek tek değerlendir. \
+   Örneklemde gerçekten karşılığı olanlar kalır; karşılığı olmayan ya \
+   da kurumun işinde anlamsız olanları disable_global_codes'a yaz.
+2. top_categories: kuruma özel, GLOBAL kod kümesiyle ÇAKIŞMAYAN yeni \
+   üst-seviye kategoriler (gerekmiyorsa boş liste). Her biri için: \
+   code (snake_case, ASCII), label_tr (kısa Türkçe etiket), description \
+   (sınıflandırıcı promptuna gidecek, sınır kuralı içeren 1-2 cümlelik \
+   tanım), approx_share_pct (örneklemdeki mesajların yaklaşık yüzde \
+   kaçı bu kategoriye düşer; 0-100 tam sayı; örneklem yoksa alanı \
+   yazma).
+3. subcategories: hem kalan global hem önerdiğin top_categories'in \
+   ALTINA düşen daha ince taksonomi (perspektif) satırları. Her biri \
+   için: code, label_tr, primary_category_code (bir global kod ya da \
+   senin top_categories'te önerdiğin kodlardan biri olmalı).
+4. global_usage: örneklem varsa, KALAN (kapatmadığın) global kodların \
+   her biri için {code, approx_share_pct}. Örneklem yoksa boş liste.
+5. rationale: önerinin kısa gerekçesi (2-4 cümle, Türkçe). Örneklem \
+   yoksa bunu açıkça söyle.
 
 KURALLAR:
 1. code alanları SADECE küçük harf, rakam ve alt çizgi (snake_case, \
    ASCII) — Türkçe karakter, boşluk, büyük harf KULLANMA.
-2. GLOBAL kod kümesiyle (kargo, faturalama, urun_kalitesi, \
-   musteri_hizmetleri, iade, teknik_destek, siparis_sureci, pazarlama, \
-   belirsiz) çakışan code ÖNERME — bunlar zaten var.
+2. GLOBAL kod kümesiyle çakışan code ÖNERME — bunlar zaten var.
 3. "belirsiz" kodunu ASLA disable_global_codes'a ekleme — platformun \
    zorunlu fallback kovasıdır.
-4. Örnek yorum verilmediyse yalnız sektör/iş tanımına dayan; yorum \
-   uydurma.
-5. Gereksiz kategori üretme — sektöre gerçekten uymayan ya da az \
-   sayıda yorumu etkileyecek önerilerden kaçın; az sayıda isabetli \
-   öneri, çok sayıda gereksiz öneriden iyidir.
-6. Müşteri yorumlarında ve kurum sözlüğünde geçen alan terimlerini \
+4. Örnek mesaj verildiyse yeni kategoriler örneklemde GERÇEKTEN \
+   görülen konulara dayanmalı; verilmediyse yalnız sektör/iş tanımına \
+   dayan. Mesaj uydurma.
+5. Gereksiz kategori üretme — az sayıda mesajı etkileyecek ya da \
+   birbirine karışacak önerilerden kaçın; az sayıda isabetli, \
+   birbirinden net ayrılan kategori, çok sayıda gereksiz öneriden iyidir.
+6. Müşteri mesajlarında ve kurum sözlüğünde geçen alan terimlerini \
    BİREBİR koru; eş anlamlı/yakın kelimeyle değiştirme.
-7. JSON formatında, response_schema'ya tam uyumlu yanıt ver.
+7. Yüzdeler kabaca tahmindir; toplamın 100 etmesi gerekmez.
+8. JSON formatında, response_schema'ya tam uyumlu yanıt ver.
 """
 
 
@@ -264,10 +302,21 @@ def _normalize_label(raw: Any) -> str | None:
     return label
 
 
+def _normalize_share(raw: Any) -> int | None:
+    # bool, int'in alt sınıfı: True/False yüzde sayılmamalı.
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        return None
+    value = float(raw)
+    if value != value or value < 0 or value > 100:
+        return None
+    return round(value)
+
+
 def _render_user_prompt(
     *,
     tenant: Tenant,
     sample_reviews: list[str],
+    sample_source: SampleSource = "reviews",
 ) -> str:
     lines: list[str] = [
         "KURUM BAĞLAMI:",
@@ -297,6 +346,11 @@ def _render_user_prompt(
 
     lines.append("")
     if sample_reviews:
+        if sample_source == "pending_batches":
+            lines.append(
+                "Aşağıdaki mesajlar kurumun HENÜZ ANALİZ EDİLMEMİŞ ilk "
+                "verisinden, dosyanın bütününe yayılarak örneklendi."
+            )
         lines.append(f"ÖRNEK MÜŞTERİ YORUMLARI ({len(sample_reviews)} adet):")
         for i, text in enumerate(sample_reviews, start=1):
             snippet = text.strip().replace("\n", " ")[:_SAMPLE_SNIPPET_MAX_CHARS]
@@ -357,6 +411,18 @@ class OnboardingService:
             ).scalars().all()
             sample_reviews = list(rows)
 
+        sample_source: SampleSource = "reviews" if sample_reviews else "none"
+        if sample_limit and not sample_reviews:
+            # İlk analiz: kayıtlı yorum yok, örnek sırada bekleyen
+            # batch dosyalarından alınır.
+            batches = await list_queued_batches(self._session, self._tenant_id)
+            if batches:
+                sample_reviews = await asyncio.to_thread(
+                    sample_pending_texts, batches, sample_limit
+                )
+                if sample_reviews:
+                    sample_source = "pending_batches"
+
         key_selection = await load_active_llm_keys(self._session, self._tenant_id)
         if key_selection is None:
             raise NoCredentialsError(
@@ -393,7 +459,9 @@ class OnboardingService:
             variables=_ctx,
             default_system_prompt=ONBOARDING_SUGGEST_SYSTEM_PROMPT,
             default_user_prompt=lambda: _render_user_prompt(
-                tenant=tenant, sample_reviews=sample_reviews
+                tenant=tenant,
+                sample_reviews=sample_reviews,
+                sample_source=sample_source,
             ),
         )
         user_prompt = selection.user_prompt
@@ -495,7 +563,12 @@ class OnboardingService:
         if failed_invalid_key_ids:
             await mark_keys_failed(self._session, failed_invalid_key_ids)
 
-        return await self._normalize_response(response)
+        suggestion = await self._normalize_response(response)
+        return replace(
+            suggestion,
+            sample_source=sample_source,
+            sample_count=len(sample_reviews),
+        )
 
     async def _normalize_response(
         self, response: dict[str, Any]
@@ -551,7 +624,12 @@ class OnboardingService:
                 continue
             seen_top_codes.add(code)
             top.append(
-                SuggestedCategory(code=code, label_tr=label, description=description)
+                SuggestedCategory(
+                    code=code,
+                    label_tr=label,
+                    description=description,
+                    approx_share_pct=_normalize_share(item.get("approx_share_pct")),
+                )
             )
             if len(top) >= _TOP_CATEGORIES_MAX:
                 break
@@ -591,11 +669,26 @@ class OnboardingService:
 
         rationale = str(response.get("rationale") or "").strip()
 
+        usage: list[GlobalUsage] = []
+        seen_usage: set[str] = set()
+        for item in _as_list(response.get("global_usage")):
+            if not isinstance(item, dict):
+                continue
+            code = _normalize_code(item.get("code"))
+            share = _normalize_share(item.get("approx_share_pct"))
+            if code is None or share is None or code not in reserved:
+                continue
+            if code in disable or code in seen_usage:
+                continue
+            seen_usage.add(code)
+            usage.append(GlobalUsage(code=code, approx_share_pct=share))
+
         return CategorySuggestion(
             top_categories=top,
             subcategories=subs,
             disable_global_codes=disable,
             rationale=rationale,
+            global_usage=usage,
         )
 
     async def apply_categories(

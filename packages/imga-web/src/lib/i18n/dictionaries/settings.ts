@@ -406,6 +406,42 @@ export const settings: Bundle = {
     "settings.taxonomies.aiSuggest.parentRequired":
       "Bu alt kategori için '{parent}' ana kategorisi de seçilmeli.",
 
+    // --- ilk analiz: kategori kurulumu ---
+    "settings.categorySetup.title": "Kategori yapısını onaylayın",
+    "settings.categorySetup.desc":
+      "İlk analiziniz, kurumunuza uygun kategoriler belirlenene kadar bekliyor.",
+    "settings.categorySetup.intro":
+      "Her kurumun mesajları farklıdır. Analiz bekleyen verinizden örnek alıp kurumunuza özel bir kategori yapısı önerdik. Uygun bulduklarınızı seçin; analiz bu yapıyla başlar.",
+    "settings.categorySetup.loading": "Durum yükleniyor…",
+    "settings.categorySetup.suggesting":
+      "Verinizden örnek alınıyor ve kategori önerisi hazırlanıyor…",
+    "settings.categorySetup.suggestFailedHint":
+      "Yeniden deneyebilir ya da varsayılan kategorilerle devam edebilirsiniz.",
+    "settings.categorySetup.noChange":
+      "Verinize göre varsayılan kategoriler yeterli görünüyor; ek bir öneri yok.",
+    "settings.categorySetup.applyAndStart": "Seçilenleri uygula ve analizi başlat ({n})",
+    "settings.categorySetup.startAnalysis": "Analizi başlat",
+    "settings.categorySetup.continueDefault": "Varsayılan kategorilerle devam et",
+    "settings.categorySetup.suggestAgain": "Yeniden öner",
+    "settings.categorySetup.retry": "Tekrar dene",
+    "settings.categorySetup.editLater":
+      "Kategorileri daha sonra Ayarlar > Taksonomiler sayfasından değiştirebilirsiniz.",
+    "settings.categorySetup.started": "Karar kaydedildi, analiz başlatılıyor.",
+    "settings.categorySetup.decideFailed": "Karar kaydedilemedi. Lütfen yeniden deneyin.",
+    "settings.categorySetup.waitingTitle": "İlk analiz kategori onayı bekliyor",
+    "settings.categorySetup.memberNotice":
+      "Analizin başlaması için bir kurum yöneticisinin kategori yapısını onaylaması gerekiyor.",
+    "settings.categorySetup.bannerAdmin":
+      "{n} kayıt analiz edilmeyi bekliyor. Önce kurumunuza özel kategori önerilerini gözden geçirin.",
+    "settings.categorySetup.review": "Önerileri gör",
+    "settings.categorySetup.sample.pending":
+      "Öneri, analiz bekleyen verinizden alınan {n} örnek mesaja dayanıyor.",
+    "settings.categorySetup.sample.reviews": "Öneri, kayıtlı {n} yoruma dayanıyor.",
+    "settings.categorySetup.sample.none":
+      "Örnek mesaj okunamadı; öneri yalnız kurum profilinize dayanıyor.",
+    "settings.categorySetup.share": "yaklaşık %{n}",
+    "settings.categorySetup.keptTitle": "Korunan global kategoriler",
+
     // --- users (kullanıcılar) ---
     "settings.users.title": "Kullanıcılar",
     "settings.users.subtitle":
@@ -881,6 +917,42 @@ export const settings: Bundle = {
     "settings.taxonomies.aiSuggest.applyFailed": "Apply failed.",
     "settings.taxonomies.aiSuggest.parentRequired":
       "Select the '{parent}' main category for this subcategory as well.",
+
+    // --- first analysis: category setup ---
+    "settings.categorySetup.title": "Confirm your category structure",
+    "settings.categorySetup.desc":
+      "Your first analysis is waiting until categories that fit your organization are set.",
+    "settings.categorySetup.intro":
+      "Every organization's messages are different. We sampled your waiting data and suggested a category structure for your organization. Select what fits; the analysis starts with it.",
+    "settings.categorySetup.loading": "Loading status…",
+    "settings.categorySetup.suggesting":
+      "Sampling your data and preparing category suggestions…",
+    "settings.categorySetup.suggestFailedHint":
+      "You can retry or continue with the default categories.",
+    "settings.categorySetup.noChange":
+      "The default categories look sufficient for your data; there is nothing to add.",
+    "settings.categorySetup.applyAndStart": "Apply selected and start analysis ({n})",
+    "settings.categorySetup.startAnalysis": "Start analysis",
+    "settings.categorySetup.continueDefault": "Continue with default categories",
+    "settings.categorySetup.suggestAgain": "Suggest again",
+    "settings.categorySetup.retry": "Retry",
+    "settings.categorySetup.editLater":
+      "You can change categories later under Settings > Taxonomies.",
+    "settings.categorySetup.started": "Decision saved, analysis is starting.",
+    "settings.categorySetup.decideFailed": "Could not save the decision. Please try again.",
+    "settings.categorySetup.waitingTitle": "First analysis is waiting for category approval",
+    "settings.categorySetup.memberNotice":
+      "An organization admin needs to approve the category structure before the analysis starts.",
+    "settings.categorySetup.bannerAdmin":
+      "{n} records are waiting to be analyzed. Review the category suggestions for your organization first.",
+    "settings.categorySetup.review": "View suggestions",
+    "settings.categorySetup.sample.pending":
+      "The suggestion is based on {n} sample messages from your waiting data.",
+    "settings.categorySetup.sample.reviews": "The suggestion is based on {n} stored reviews.",
+    "settings.categorySetup.sample.none":
+      "No sample messages could be read; the suggestion relies on your organization profile only.",
+    "settings.categorySetup.share": "about {n}%",
+    "settings.categorySetup.keptTitle": "Global categories kept",
 
     // --- users ---
     "settings.users.title": "Users",

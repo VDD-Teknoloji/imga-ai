@@ -22,6 +22,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import State
 
+from imga_api.services.category_setup import category_setup_pending
 from imga_api.services.connection_sync import (
     ACTIVE_STATES,
     LEASE,
@@ -515,6 +516,9 @@ async def _retry_queued_batches(context: WorkerContext, now: datetime) -> None:
                     .with_for_update(skip_locked=True)
                 )
                 if batch is None:
+                    continue
+                # A held batch would only burn delivery attempts; the decision endpoint releases it.
+                if await category_setup_pending(db, tenant_id):
                     continue
                 # Earlier deliveries persisted the original numeric suffix only in run stats.
                 stats = await db.scalar(
