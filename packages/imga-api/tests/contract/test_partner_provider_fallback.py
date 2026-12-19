@@ -81,6 +81,7 @@ def upstreams(monkeypatch: pytest.MonkeyPatch) -> Upstreams:
     monkeypatch.setenv("IMGA_PLATFORM_LLM_PROVIDER", "openrouter")
     monkeypatch.setenv("IMGA_PLATFORM_LLM_MODEL", "private-platform-model")
     monkeypatch.delenv("IMGA_PARTNER_LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("IMGA_PARTNER_LLM_MODEL", raising=False)
     monkeypatch.setattr(partner_provider, "_circuit", partner_provider._GeminiCircuit())
     monkeypatch.setattr(provider_health, "_platform_result", None)
     monkeypatch.setattr(provider_health, "_platform_production", None)
@@ -280,6 +281,32 @@ async def test_platform_model_stays_opaque(
     assert response.status_code == 200
     assert response.json()["meta"]["model"] == platform_label
     assert "private-platform-model" not in response.text
+
+
+@pytest.mark.parametrize("mode", ["platform", "auto"])
+async def test_partner_model_setting_reaches_the_platform(
+    endpoint: Endpoint, upstreams: Upstreams, mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("IMGA_PARTNER_LLM_PROVIDER", mode)
+    upstreams.generate.side_effect = SdkError(402)
+    assert (await endpoint.post()).status_code == 200
+    assert json.loads(upstreams.requests[-1].content)["model"] == "private-platform-model"
+    monkeypatch.setenv("IMGA_PARTNER_LLM_MODEL", "partner-only-model")
+    response = await endpoint.post()
+    assert response.status_code == 200
+    assert json.loads(upstreams.requests[-1].content)["model"] == "partner-only-model"
+    assert "partner-only-model" not in response.text
+    assert len(upstreams.requests) == 2
+
+
+async def test_partner_model_setting_applies_when_gemini_fails_in_the_same_request(
+    endpoint: Endpoint, upstreams: Upstreams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("IMGA_PARTNER_LLM_MODEL", "partner-only-model")
+    upstreams.generate.side_effect = SdkError(402)
+    assert (await endpoint.post()).status_code == 200
+    upstreams.generate.assert_awaited_once()
+    assert json.loads(upstreams.requests[0].content)["model"] == "partner-only-model"
 
 
 @pytest.mark.parametrize(

@@ -1,11 +1,17 @@
-"""Provider selection shared by partner requests and the health probe."""
+"""Provider selection shared by partner requests and the health probe.
+
+Server settings: IMGA_PARTNER_LLM_PROVIDER picks the route (auto = Gemini first with the
+platform OpenRouter key as backup, gemini, platform = OpenRouter only).
+IMGA_PARTNER_LLM_MODEL names an OpenRouter model for partner calls only; unset keeps the
+platform model.
+"""
 
 from __future__ import annotations
 
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from threading import Lock
 from time import monotonic
@@ -160,7 +166,8 @@ def platform_selection() -> LlmKeySelection | None:
     selection = platform_fallback_selection()
     if selection is None or selection.provider != "openrouter":
         return None
-    return selection
+    model = os.environ.get("IMGA_PARTNER_LLM_MODEL", "").strip()
+    return replace(selection, model=model) if model else selection
 
 
 class PartnerGeminiProvider(GeminiProvider):
