@@ -18,6 +18,11 @@ from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
+from imga_core.llm import GeminiKey, LLMError, LLMProviderError, LLMTokenLimitError
+from imga_db.models import LlmCallAudit, User
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from imga_api.services import twitter_brand_service
 from imga_api.services.llm_credentials import LlmKeySelection, NoCredentialsError
 from imga_api.services.llm_provider_factory import StructuredProvider
@@ -34,10 +39,6 @@ from imga_api.services.twitter_brand_service import (
     sanitize_term,
 )
 from imga_api.services.twitter_import import build_search_query, parse_search_terms
-from imga_core.llm import GeminiKey, LLMError, LLMProviderError, LLMTokenLimitError
-from imga_db.models import LlmCallAudit, User
-from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncSession
 
 _SET_TENANT = "SELECT set_config('app.current_tenant_id', :t, true)"
 
@@ -127,12 +128,13 @@ def test_normalize_plan_response_falls_back_to_brand_when_include_empty() -> Non
     assert plan.handle is None
 
 
-def test_build_search_query_trims_negatives_to_length_limit() -> None:
+def test_build_search_query_does_not_silently_trim_negatives() -> None:
     exclude = [f"gereksiz negatif terim {i}" for i in range(40)]
     q = build_search_query(compose_term(["karaca tencere"], exclude), "karacaonline")
-    assert len(q) <= 500
+    assert len(q) > 1024
+    assert '-"gereksiz negatif terim 39"' in q
     assert q.startswith('"karaca tencere" -"gereksiz negatif terim 0"')
-    assert q.endswith("-from:karacaonline lang:tr -filter:retweets")
+    assert q.endswith("-from:karacaonline lang:tr -is:retweet")
 
 
 def test_parse_judge_response_maps_by_index_and_fails_open() -> None:

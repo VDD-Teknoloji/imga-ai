@@ -1,7 +1,7 @@
 """``/tenants/me/analyze/twitter-import`` — X/Twitter'dan çek, toplu analize ver.
 
 "Twitter'dan Çek" entegrasyonu: kullanıcının verdiği arama terimiyle
-twitterapi.io'dan en yeni Türkçe gönderiler çekilir, şablon uyumlu bir
+X API v2 üzerinden en yeni Türkçe gönderiler çekilir, şablon uyumlu bir
 CSV'ye (yorum + tarih + kaynak + bağlantı) yazılır ve NORMAL batch
 pipeline'a teslim edilir — ilerleme/SSE/geçmiş/batch-filtresi olduğu gibi
 çalışır. Bu uç yalnızca "dosyayı kullanıcı yerine biz üretiyoruz"
@@ -28,12 +28,13 @@ from __future__ import annotations
 import logging
 from dataclasses import asdict
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from imga_db.models import UserTenantRole
+from imga_db.models import AnalyzeBatchJob, UserTenantRole
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.auth_deps import CurrentUser, bind_tenant, require_role
@@ -47,6 +48,8 @@ from imga_api.services.twitter_brand_service import (
     plan_brand_search,
 )
 from imga_api.services.twitter_import import build_search_query, parse_search_terms
+from imga_api.services.x_api import XApi
+from imga_api.services.x_budget import BudgetError, ReadBudget, claim_fetch, release_fetch
 from imga_api.settings import Settings
 from imga_api.workers.twitter_fetch import (
     TwitterFetchPayload,
@@ -81,6 +84,7 @@ class TwitterImportRequest(BaseModel):
     sözdizimine ``compose_term`` ile çevrilir."""
 
     term: str = Field(min_length=2, max_length=400)
+    period_days: Literal[7, 30, 90, 365] = 90
     count: int = Field(default=200, ge=10, le=1000)
     # Resmi hesabın kendi paylaşımları müşteri sesi değildir — verilirse
     # -from: ile elenir; hesaba yazılan yanıtlar korunur. Başındaki @
@@ -125,7 +129,7 @@ class TwitterFetchJobStatusResponse(BaseModel):
     filtered_out: int
     # #işbirliği/#reklam/#sponsor/#sponsorlu etiketiyle elenen sayı.
     excluded_collab: int
-    # Tutulan gönderiler arasında en eski/en yeni atılma anı — "ne
+    # Okunan gönderiler arasında en eski/en yeni atılma anı — "ne
     # kadar geriye gidildi" sorusunun cevabı.
     oldest_tweet_at: datetime | None
     newest_tweet_at: datetime | None
@@ -139,6 +143,44 @@ class TwitterFetchJobStatusResponse(BaseModel):
     batch_job_id: UUID | None
     # Yalnız status="failed" iken dolu.
     error: str | None
+    retry_at: datetime | None
+    import_meta: dict[str, object] | None
+
+
+class TwitterConfig(BaseModel):
+    configured: bool
+    price_per_post_usd: float
+    daily_limit: int
+    daily_remaining: int
+    reset_at: datetime
+
+
+def _budget_error(exc: BudgetError) -> HTTPException:
+    detail = {"code": exc.code}
+    if exc.reset_at:
+        detail["reset_at"] = exc.reset_at.isoformat()
+    return HTTPException(
+        {"fetch_active": 409, "daily_limit_reached": 429}.get(exc.code, 503), detail
+    )
+
+
+@router.get("/config")
+async def twitter_config(
+    request: Request, current: Annotated[CurrentUser, _TenantMember]
+) -> TwitterConfig:
+    tenant_id = _require_active_tenant(current)
+    settings: Settings = request.app.state.settings
+    try:
+        balance = await ReadBudget(settings.x_daily_read_limit, tenant_id).balance()
+    except BudgetError as exc:
+        raise _budget_error(exc) from exc
+    return TwitterConfig(
+        configured=bool(settings.x_api_bearer_token),
+        price_per_post_usd=settings.x_api_price_per_post_usd,
+        daily_limit=settings.x_daily_read_limit,
+        daily_remaining=balance.remaining,
+        reset_at=balance.reset_at,
+    )
 
 
 class TwitterPlanRequest(BaseModel):
@@ -235,15 +277,17 @@ async def plan_twitter_import(
     status_code=status.HTTP_202_ACCEPTED,
     summary="X/Twitter'dan arama terimiyle gönderi çekmeyi arka planda başlat.",
     description=(
-        "twitterapi.io advanced_search ile en yeni Türkçe, RT'siz gönderiler "
+        "X API v2 ile en yeni Türkçe, RT'siz gönderiler "
         "ARKA PLANDA çekilir (istenirse resmi hesap hariç), #işbirliği/"
         "#reklam etiketli gönderiler + alaka filtresi + (açıksa) AI hakemi "
         "uygulanır, şablon uyumlu CSV üretilir ve standart batch işine "
         "kuyruklanır. İlerleme ``GET .../jobs/{job_id}`` ile 2sn "
-        "aralıklarla izlenir. Sunucuda IMGA_TWITTERAPI_IO_KEY tanımlı "
+        "aralıklarla izlenir. Sunucuda IMGA_X_API_BEARER_TOKEN tanımlı "
         "değilse 503."
     ),
     responses={
+        409: {"description": "Bu Kurum için devam eden bir X çekimi var."},
+        429: {"description": "Kurumun günlük X okuma sınırına ulaşıldı."},
         422: {"description": "Arama terimi geçersiz (en az 2 karakterlik pozitif terim yok)."},
         503: {"description": "Entegrasyon yapılandırılmamış ya da ilerleme izleme başlatılamadı."},
     },
@@ -255,10 +299,12 @@ async def import_from_twitter(
 ) -> TwitterImportEnqueuedResponse:
     tenant_id = _require_active_tenant(current)
     settings: Settings = request.app.state.settings
-    if not settings.twitterapi_io_key:
+    if not settings.x_api_bearer_token:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=("Twitter entegrasyonu bu sunucuda yapılandırılmamış (IMGA_TWITTERAPI_IO_KEY)."),
+            detail=(
+                "Twitter entegrasyonu bu sunucuda yapılandırılmamış (IMGA_X_API_BEARER_TOKEN)."
+            ),
         )
 
     term = body.term.strip()
@@ -276,21 +322,10 @@ async def import_from_twitter(
     handle = normalize_handle(body.exclude_handle)
 
     job_id = uuid4()
-    try:
-        await init_job(tenant_id, job_id, requested=body.count)
-    except Exception as exc:
-        log.exception(
-            "twitter fetch: init_job failed; refusing to enqueue an untracked job",
-            extra={"tenant_id": str(tenant_id)},
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Twitter içe aktarma şu anda kullanılamıyor, lütfen tekrar deneyin.",
-        ) from exc
-
     payload = TwitterFetchPayload(
         term=term,
         count=body.count,
+        period_days=body.period_days,
         exclude_handle=handle,
         auto_create_tickets=body.auto_create_tickets,
         relevance_check=body.relevance_check,
@@ -298,6 +333,32 @@ async def import_from_twitter(
         actor_user_id=current.user_id,
         client_ip=_client_ip(request),
     )
+    claimed = queued = False
+    try:
+        await claim_fetch(tenant_id, job_id)
+        claimed = True
+        await ReadBudget(settings.x_daily_read_limit, tenant_id).require_available()
+        await init_job(tenant_id, job_id, requested=body.count)
+        await _enqueue(request, tenant_id, job_id, payload, settings)
+        queued = True
+    except BudgetError as exc:
+        raise _budget_error(exc) from exc
+    except Exception as exc:
+        log.exception("X fetch could not be queued", extra={"tenant_id": str(tenant_id)})
+        raise HTTPException(503, {"code": "budget_unavailable"}) from exc
+    finally:
+        if claimed and not queued:
+            await release_fetch(tenant_id, job_id)
+    return TwitterImportEnqueuedResponse(job_id=job_id, status="queued")
+
+
+async def _enqueue(
+    request: Request,
+    tenant_id: UUID,
+    job_id: UUID,
+    payload: TwitterFetchPayload,
+    settings: Settings,
+) -> None:
 
     # Öncelik arq (prod): sır (api key) argümanlarda TAŞINMAZ — işçi
     # kendi ortamından okur (bkz. workers/twitter_fetch.py). arq
@@ -313,14 +374,15 @@ async def import_from_twitter(
                 "process_twitter_fetch_task",
                 str(job_id),
                 str(tenant_id),
-                term,
-                body.count,
-                handle,
-                body.auto_create_tickets,
-                body.relevance_check,
-                body.brand_summary,
-                str(current.user_id),
+                payload.term,
+                payload.count,
+                payload.exclude_handle,
+                payload.auto_create_tickets,
+                payload.relevance_check,
+                payload.brand_summary,
+                str(payload.actor_user_id),
                 payload.client_ip,
+                payload.period_days,
                 _job_id=f"twitter-fetch:{job_id}",
                 _queue_name="imga-batch",
             )
@@ -332,11 +394,17 @@ async def import_from_twitter(
         else:
             dispatched = arq_job is not None
     if not dispatched:
+        assert settings.x_api_bearer_token
         request.app.state.batch_scheduler.add_job(
             process_twitter_fetch_job,
             trigger="date",
             args=[job_id, tenant_id, payload, request.app.state.batch_worker_context],
-            kwargs={"api_key": settings.twitterapi_io_key},
+            kwargs={
+                "provider": XApi(settings.x_api_bearer_token),
+                "price_per_post": settings.x_api_price_per_post_usd,
+                "daily_limit": settings.x_daily_read_limit,
+                "scheduler": request.app.state.batch_scheduler,
+            },
             id=f"twitter-fetch-{job_id}",
             replace_existing=True,
         )
@@ -345,11 +413,10 @@ async def import_from_twitter(
         "twitter fetch queued: tenant=%s job_id=%s term=%r requested=%d dispatch=%s",
         tenant_id,
         job_id,
-        term,
-        body.count,
+        payload.term,
+        payload.count,
         "arq" if dispatched else "in-process",
     )
-    return TwitterImportEnqueuedResponse(job_id=job_id, status="queued")
 
 
 @router.get(
@@ -368,6 +435,7 @@ async def import_from_twitter(
 async def get_twitter_fetch_job(
     job_id: UUID,
     current: Annotated[CurrentUser, _TenantMember],
+    app_session: Annotated[AsyncSession, Depends(get_app_session)],
 ) -> TwitterFetchJobStatusResponse:
     tenant_id = _require_active_tenant(current)
     snapshot = await read_job(tenant_id, job_id)
@@ -376,4 +444,17 @@ async def get_twitter_fetch_job(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="twitter import job not found",
         )
-    return TwitterFetchJobStatusResponse(job_id=job_id, **asdict(snapshot))
+    result = TwitterFetchJobStatusResponse(job_id=job_id, **asdict(snapshot))
+    # Eşzamanlı içe aktarmalarda son mükerrer kontrolü CSV yazıldıktan sonra yapılır.
+    if snapshot.batch_job_id is not None:
+        async with app_session.begin():
+            await bind_tenant(app_session, current)
+            meta = await app_session.scalar(
+                select(AnalyzeBatchJob.import_meta).where(
+                    AnalyzeBatchJob.tenant_id == tenant_id,
+                    AnalyzeBatchJob.id == snapshot.batch_job_id,
+                )
+            )
+            if meta:
+                result.import_meta = meta
+    return result

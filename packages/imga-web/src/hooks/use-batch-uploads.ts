@@ -66,16 +66,6 @@ export function useBatchUploadMutation() {
 // kullanıcı /analyze/upload'a yönlenir ve useActiveBatchJob oradan
 // ilerlemeye bağlanır.
 
-export interface TwitterImportInput {
-  term: string;
-  count: number;
-  excludeHandle?: string;
-  /** /plan adımının marka özeti — AI hakemine bağlam (opsiyonel). */
-  brandSummary?: string;
-  /** AI alaka hakemi (varsayılan açık). */
-  relevanceCheck?: boolean;
-}
-
 export interface TwitterPlanInput {
   brand: string;
   handle?: string;

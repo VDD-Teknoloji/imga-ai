@@ -17,6 +17,16 @@ import {
   useSyncDataConnection,
   useUpdateDataConnection,
 } from "@/hooks/use-data-connections";
+import {
+  isBackfillActive,
+  normalizeXHandle,
+  currentAuthorCount,
+  useXAuthorReviews,
+  xAuthorKey,
+  useXBackfill,
+  xBackfillKey,
+  type XBackfillRun,
+} from "@/hooks/use-x-authors";
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 const realFetch = globalThis.fetch;
@@ -63,6 +73,100 @@ function mockApi(reply: (path: string, init: RequestInit) => Response) {
     return reply(url.pathname + url.search, init);
   };
 }
+
+test("X backfill status and optional retries stay within the selected Kurum", async () => {
+  const path = "/admin/tenants/a/x-authors/backfill";
+  const { start, latest } = renderHook(() => useXBackfill("a"));
+  mockApi((url, init) => {
+    expect([url, init.method]).toEqual([path, "GET"]);
+    return Response.json(null);
+  });
+  expect((await latest.refetch({ throwOnError: true })).data).toBeNull();
+  const queued: XBackfillRun = {
+    job_id: "x-job",
+    status: "queued",
+    checked: 0,
+    resolved: 0,
+    unresolved: 0,
+    not_found: 0,
+    unavailable: 0,
+    failed: 0,
+    updated_at: "2026-12-19T12:00:00Z",
+  };
+  for (const retry of [false, true]) {
+    mockApi((url, init) => {
+      expect([url, init.method]).toEqual([retry ? `${path}?retry_unresolved=true` : path, "POST"]);
+      return Response.json(queued, { status: 202 });
+    });
+    await start.mutateAsync(retry);
+    expect(client.getQueryData(xBackfillKey("a"))).toEqual(queued);
+    expect(client.getQueryData(xBackfillKey("b"))).toBeUndefined();
+  }
+  expect(isBackfillActive(queued)).toBe(true);
+  expect(isBackfillActive({ ...queued, status: "running" })).toBe(true);
+  expect(isBackfillActive({ ...queued, status: "completed" })).toBe(false);
+  expect(isBackfillActive({ ...queued, status: "failed" })).toBe(false);
+
+  const updated = [["reviews"], ["review-detail", "id"], xAuthorKey("a", "Test_1")];
+  const other = xAuthorKey("b", "Test_1");
+  for (const key of [...updated, other]) client.setQueryData(key, {});
+  const counts = { checked: 2, unresolved: 2, not_found: 1, unavailable: 1 };
+  mockApi(() => Response.json({ ...queued, ...counts, status: "running" }));
+  await latest.refetch({ throwOnError: true });
+  for (const key of updated) expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+  mockApi(() => Response.json({ ...queued, ...counts, status: "completed" }));
+  const result = await latest.refetch({ throwOnError: true });
+  expect(result.data).toMatchObject(counts);
+  for (const key of updated) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(other)?.isInvalidated).toBe(false);
+});
+
+test("X preview, guarded hide and restore use the route Kurum and exact post count", async () => {
+  expect(normalizeXHandle(" @Test_1 ")).toBe("Test_1");
+  expect(normalizeXHandle("invalid/path")).toBe("");
+  expect(normalizeXHandle(null)).toBe("");
+  const path = "/admin/tenants/a/reviews";
+  const handle = "Test_1";
+  const { preview, change } = renderHook(() => useXAuthorReviews("a", handle));
+  const key = xAuthorKey("a", handle);
+  const other = xAuthorKey("b", handle);
+  client.setQueryData(other, { count: 0, items: [] });
+  mockApi((url, init) => {
+    expect([url, init.method]).toEqual([`${path}/by-author?handle=Test_1`, "GET"]);
+    return Response.json({ count: 2, items: [] });
+  });
+  expect((await preview.refetch({ throwOnError: true })).data?.count).toBe(2);
+  mockApi((url, init) => {
+    expect([url, init.method, JSON.parse(String(init.body))]).toEqual([
+      `${path}/hide-by-author`,
+      "POST",
+      { handle, expected_count: 2 },
+    ]);
+    return Response.json({ detail: { current_count: 3 } }, { status: 409 });
+  });
+  const mismatch = await change.mutateAsync({ action: "hide", count: 2 }).catch(currentAuthorCount);
+  expect(mismatch).toBe(3);
+  expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  for (const action of ["hide", "restore"] as const) {
+    const candidates = ["intelligence", "a", "/customers/candidates"];
+    const otherCandidates = ["intelligence", "b", "/customers/candidates"];
+    for (const queryKey of [candidates, otherCandidates]) client.setQueryData(queryKey, {});
+    mockApi((url, init) => {
+      expect([url, init.method, JSON.parse(String(init.body))]).toEqual([
+        `${path}/${action}-by-author`,
+        "POST",
+        action === "hide" ? { handle, expected_count: 3 } : { handle },
+      ]);
+      return Response.json({ count: 3, linked_tickets: 1, customer_account_exists: true });
+    });
+    const result = await change.mutateAsync(action === "hide" ? { action, count: 3 } : { action });
+    expect(result.count).toBe(3);
+    expect(result.customer_account_exists).toBe(true);
+    expect(client.getQueryState(candidates)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(otherCandidates)?.isInvalidated).toBe(false);
+    expect(client.getQueryState(other)?.isInvalidated).toBe(false);
+  }
+});
 
 test("scopes connection lists to each Kurum and histories to both Kurum and connection", async () => {
   for (const tenant of ["a", "b"]) {

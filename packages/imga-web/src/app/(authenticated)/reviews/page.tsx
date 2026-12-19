@@ -19,6 +19,12 @@ import { toast } from "sonner";
 
 import { JourneyStageBadge } from "@/components/journey-stage-badge";
 import { BatchFilterDropdown } from "@/components/reviews/batch-filter-dropdown";
+import {
+  customerPill,
+  ReviewCustomerLinks,
+  ReviewText,
+  XPostNotice,
+} from "@/components/reviews/review-customer";
 import { SummaryPanel } from "@/components/reviews/summary-panel";
 import {
   AlertDialog,
@@ -291,6 +297,7 @@ function readFiltersFromParams(params: URLSearchParams): ReviewListFiltersExt {
     primary_categories: primaryCatsRaw?.split(",").filter(Boolean),
     has_ticket: params.has("has_ticket") ? params.get("has_ticket") === "true" : undefined,
     batch_job_id: params.get("batch_job_id") ?? undefined,
+    customer_external_id: params.get("customer_external_id") || undefined,
     hour_of_day: _int("hour_of_day"),
     day_of_week: _int("day_of_week"),
     week_of_year: _int("week_of_year"),
@@ -333,6 +340,7 @@ function filtersEq(a: ReviewListFiltersExt, b: ReviewListFiltersExt): boolean {
     arrEq(a.primary_categories, b.primary_categories) &&
     a.has_ticket === b.has_ticket &&
     a.batch_job_id === b.batch_job_id &&
+    a.customer_external_id === b.customer_external_id &&
     a.hour_of_day === b.hour_of_day &&
     a.day_of_week === b.day_of_week &&
     a.week_of_year === b.week_of_year &&
@@ -394,6 +402,7 @@ function ReviewsPageInner() {
         params.set("has_ticket", String(next.has_ticket));
       }
       if (next.batch_job_id) params.set("batch_job_id", next.batch_job_id);
+      if (next.customer_external_id) params.set("customer_external_id", next.customer_external_id);
       if (next.hour_of_day !== undefined) {
         params.set("hour_of_day", String(next.hour_of_day));
       }
@@ -617,7 +626,11 @@ function ReviewsPageInner() {
               selected={filters.order_by ?? "created_at"}
               onApply={(next) => applyFilters({ ...filters, order_by: next })}
             />
-            <FilterPills filters={filters} onApply={applyFilters} />
+            <FilterPills
+              filters={filters}
+              onApply={applyFilters}
+              authorHandle={items[0]?.author_handle}
+            />
           </div>
 
           {reviews.isLoading ? (
@@ -633,7 +646,11 @@ function ReviewsPageInner() {
             <ul className="space-y-2.5">
               {items.map((r) => (
                 <li key={r.id}>
-                  <ReviewRow review={r} listQuery={searchParams.toString()} />
+                  <ReviewRow
+                    review={r}
+                    listQuery={searchParams.toString()}
+                    onFilter={(id) => applyFilters({ ...filters, customer_external_id: id })}
+                  />
                 </li>
               ))}
             </ul>
@@ -690,7 +707,15 @@ function ReviewsPageInner() {
  *  renk şeridinde; kategori/tarih/kaynak ikincil. Tıklama → detay.
  *  listQuery: aktif filtre query-string'i detay URL'ine taşınır ki
  *  "Listeye dön" filtreleri geri getirebilsin. */
-function ReviewRow({ review: r, listQuery }: { review: ReviewListItem; listQuery: string }) {
+function ReviewRow({
+  review: r,
+  listQuery,
+  onFilter,
+}: {
+  review: ReviewListItem;
+  listQuery: string;
+  onFilter: (id: string) => void;
+}) {
   const { t } = useTranslation();
   // Ham BERT kodu (kargo_teslimat) yerine kurum sözlüğündeki etiket;
   // sorgu tek anahtar altında cache'lenir, satır başına maliyet yok.
@@ -701,15 +726,20 @@ function ReviewRow({ review: r, listQuery }: { review: ReviewListItem; listQuery
     r.company_perspective_label_tr ??
     (r.company_perspective_code ? t("reviews.review.removed") : null);
   return (
-    <Link
-      href={`/reviews/${r.id}${listQuery ? `?${listQuery}` : ""}`}
-      className={`hover-lift shadow-soft bg-card ring-foreground/5 group flex items-start gap-4 rounded-2xl border-l-2 p-4 ring-1 md:p-5 ${SENTIMENT_ACCENT[r.sentiment_label] ?? "border-l-zinc-300"}`}
+    <article
+      className={`hover-lift shadow-soft bg-card ring-foreground/5 group relative flex items-start gap-4 rounded-2xl border-l-2 p-4 ring-1 md:p-5 ${SENTIMENT_ACCENT[r.sentiment_label] ?? "border-l-zinc-300"}`}
     >
       <div className="min-w-0 flex-1">
-        <p className="text-foreground/90 line-clamp-2 text-sm leading-relaxed [overflow-wrap:anywhere] md:text-base">
-          {r.text}
-        </p>
+        <Link
+          href={`/reviews/${r.id}${listQuery ? `?${listQuery}` : ""}`}
+          className="block after:absolute after:inset-0 after:rounded-2xl"
+        >
+          <p className="text-foreground/90 line-clamp-2 text-sm leading-relaxed [overflow-wrap:anywhere] md:text-base">
+            <ReviewText review={r} />
+          </p>
+        </Link>
         <div className="text-muted-foreground mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <ReviewCustomerLinks review={r} listQuery={listQuery} onFilter={onFilter} />
           <span
             className={`inline-flex items-center rounded-full px-2 py-0.5 font-semibold ${SENTIMENT_CHIP[r.sentiment_label] ?? ""}`}
           >
@@ -742,29 +772,25 @@ function ReviewRow({ review: r, listQuery }: { review: ReviewListItem; listQuery
             </span>
           )}
           {r.source_url && (
-            // Kart bir <Link>; düğme yeni sekmede kaynağı açar ve kartın
-            // detay navigasyonunu bastırır (preventDefault + stopPropagation).
-            <button
-              type="button"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                window.open(r.source_url ?? "", "_blank", "noopener,noreferrer");
-              }}
-              className="border-border text-foreground/80 hover:bg-muted hover:text-foreground inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium transition-colors"
+            <a
+              href={r.source_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="border-border text-foreground/80 hover:bg-muted hover:text-foreground relative inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium transition-colors"
               title={r.source_url}
             >
               <ExternalLink className="size-3" aria-hidden />
               {t(sourceLinkLabelKey(r.source_url))}
-            </button>
+            </a>
           )}
+          {r.source_url && <XPostNotice state={r.x_post_state} />}
         </div>
       </div>
       <ChevronRight
         className="text-muted-foreground/40 group-hover:text-foreground mt-0.5 size-5 shrink-0 transition-colors"
         aria-hidden
       />
-    </Link>
+    </article>
   );
 }
 
@@ -801,12 +827,21 @@ const MONTH_LABEL_KEYS: Record<number, string> = {
 function FilterPills({
   filters,
   onApply,
+  authorHandle,
 }: {
   filters: ReviewListFiltersExt;
   onApply: (next: ReviewListFiltersExt) => void;
+  authorHandle?: string | null;
 }) {
   const { t } = useTranslation();
   const pills: { label: string; remove: () => void }[] = [];
+  if (filters.customer_external_id) {
+    const { key, value } = customerPill(filters.customer_external_id, authorHandle);
+    pills.push({
+      label: t(key, { value }),
+      remove: () => onApply({ ...filters, customer_external_id: undefined }),
+    });
+  }
   // 2026-08-20 — 6 boyut filtresi pill'i (tek şablon, bkz.
   // DIMENSION_FILTER_CONFIGS).
   for (const cfg of DIMENSION_FILTER_CONFIGS) {

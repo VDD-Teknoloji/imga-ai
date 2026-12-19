@@ -360,7 +360,29 @@ export interface CategoriesResponse {
 
 export type BatchJobStatus = "queued" | "processing" | "completed" | "failed" | "cancelled";
 
+export interface XImportMeta {
+  provider: string;
+  provider_error?: string | null;
+  retry_at?: string | null;
+  endpoint: "recent" | "all";
+  query: string;
+  start_time: string;
+  period_days?: number;
+  requested: number;
+  pages: number;
+  fetched: number;
+  dropped: Record<string, number>;
+  accepted: number;
+  oldest_at: string | null;
+  newest_at: string | null;
+  estimated_cost_usd: number;
+  read_limit: number;
+  bound_reached: boolean;
+  daily_limit_reached?: boolean;
+}
+
 export interface BatchJob {
+  import_meta?: XImportMeta | null;
   job_id: string;
   status: BatchJobStatus;
   file_name: string;
@@ -435,7 +457,16 @@ export interface OverrideHit {
   detail?: string | null;
 }
 
-export interface ReviewListItem {
+export type XPostState = "not_found" | "unavailable";
+
+export interface ReviewCustomer {
+  author_handle: string | null;
+  customer_external_id: string | null;
+  leading_mentions: string[];
+  same_customer_count: number;
+}
+
+export interface ReviewListItem extends ReviewCustomer {
   id: string;
   text: string;
   sentiment_label: string;
@@ -464,6 +495,7 @@ export interface ReviewListItem {
   // Kaynaktaki kalıcı bağlantı (tweet URL'si, pazar yeri yorum linki);
   // null = kaynakta bağlantı yok. Kart "Tweeti aç / Kaynağı aç" düğmesi.
   source_url?: string | null;
+  x_post_state: XPostState | null;
   // İçerik türü — tek değer, NULL = normal yorum (bkz. CONTENT_TYPES
   // yukarıda). Liste kartında rozet, /reviews/summary panelinde chip.
   content_type?: ContentType | null;
@@ -479,7 +511,7 @@ export interface ReviewListResponse {
   offset: number;
 }
 
-export interface ReviewDetail {
+export interface ReviewDetail extends ReviewCustomer {
   id: string;
   text: string;
   text_hash: string;
@@ -488,6 +520,7 @@ export interface ReviewDetail {
   source_type: ReviewSourceType;
   batch_job_id: string | null;
   source_url?: string | null;
+  x_post_state: XPostState | null;
   // bkz. ReviewListItem.content_type.
   content_type?: ContentType | null;
   sentiment: {
@@ -534,6 +567,7 @@ export const NPS_CATEGORY_LABELS: Record<NpsCategory, string> = localeLabels({
 });
 
 export interface ReviewListFilters {
+  customer_external_id?: string;
   date_from?: string;
   date_to?: string;
   sentiment_labels?: string[];

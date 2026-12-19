@@ -12,6 +12,7 @@ import {
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import * as React from "react";
 import { useEffect, useMemo, useState, type ChangeEvent } from "react";
 import { toast } from "sonner";
@@ -19,6 +20,7 @@ import { toast } from "sonner";
 import { ColumnMappingPreview } from "@/components/analyze/column-mapping-preview";
 import { PiiWarningBanner } from "@/components/analyze/pii-warning-banner";
 import { RequireRole } from "@/components/auth/require-role";
+import { XImportSummary } from "@/components/batch/x-import-summary";
 import {
   CategorySetupGate,
   useAwaitingCategorySetup,
@@ -36,13 +38,9 @@ import { useSmartPreview } from "@/hooks/use-smart-preview";
 import { useSmoothProgress } from "@/hooks/use-smooth-progress";
 import { ApiError, apiRawFetch } from "@/lib/api-client";
 import { useTranslation } from "@/lib/i18n/use-translation";
-import type {
-  BatchJob,
-  SmartFieldName,
-  SmartPreviewResponse,
-  ValidationReport,
-} from "@/lib/types";
+import type { BatchJob, SmartFieldName, SmartPreviewResponse, ValidationReport } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { readBatchId } from "@/lib/x-import";
 
 type Step = 1 | 2 | 3 | 4;
 
@@ -52,9 +50,33 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export default function BatchUploadPage() {
   return (
     <RequireRole level="write">
-      <BatchUploadPageInner />
+      <React.Suspense fallback={<Loader2 className="size-5 animate-spin" />}>
+        <BatchUploadTarget />
+      </React.Suspense>
     </RequireRole>
   );
+}
+
+function BatchUploadTarget() {
+  const params = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const [target, setTarget] = useState(() => readBatchId(params.get("batch_job_id")));
+  useEffect(() => {
+    // Geri/ileri gezinirken önceki işin SSE akışı ve özeti de sıfırlanmalı.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setTarget(readBatchId(params.get("batch_job_id")));
+  }, [params]);
+
+  function clearTarget() {
+    if (!target) return;
+    setTarget(null);
+    const next = new URLSearchParams(params.toString());
+    next.delete("batch_job_id");
+    router.push(next.size ? `${pathname}?${next}` : pathname, { scroll: false });
+  }
+
+  return <BatchUploadPageInner key={target} target={target} clearTarget={clearTarget} />;
 }
 
 /**
@@ -65,9 +87,15 @@ export default function BatchUploadPage() {
  *   3. Progress polling (3s)
  *   4. Completion summary + CTA to /reviews?batch_job_id=X
  */
-function BatchUploadPageInner() {
+function BatchUploadPageInner({
+  target,
+  clearTarget,
+}: {
+  target: string | null;
+  clearTarget: () => void;
+}) {
   const { t } = useTranslation();
-  const [step, setStep] = useState<Step>(1);
+  const [step, setStep] = useState<Step>(target ? 3 : 1);
   const [file, setFile] = useState<File | null>(null);
   // Sprint 13 — manuel "Metin/Kaynak sütunu" inputları kaldırıldı.
   // sourceColumn yalnız preview'dan sessizce türetilir; text kolonu
@@ -75,7 +103,7 @@ function BatchUploadPageInner() {
   // hiçbiri bulunamazsa backend REVIEW_TEXT'i kendisi çözer.
   const [sourceColumn, setSourceColumn] = useState("");
   const [autoCreateTickets, setAutoCreateTickets] = useState(false);
-  const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [activeJobId, setActiveJobId] = useState<string | null>(target);
 
   // Sprint 8.3.8 — preview state. ``overrides`` lets the user
   // change a column's detected field via the dropdown; ``preview``
@@ -83,9 +111,7 @@ function BatchUploadPageInner() {
   // button when the file carries PII columns (currently only
   // customer_name).
   const [preview, setPreview] = useState<SmartPreviewResponse | null>(null);
-  const [overrides, setOverrides] = useState<
-    Record<string, SmartFieldName | undefined>
-  >({});
+  const [overrides, setOverrides] = useState<Record<string, SmartFieldName | undefined>>({});
   const [piiConsented, setPiiConsented] = useState(false);
 
   // Sprint 8.3.8/13 — detector verdict + kullanıcı override'ından
@@ -133,13 +159,14 @@ function BatchUploadPageInner() {
   // hang this on, the transition is driven by the polled query
   // settling. Intentional, reviewed.
   useEffect(() => {
-    if (!job.data) return;
+    // Terminal SSE frames can arrive before the full GET with the import summary.
+    if (!job.data?.job_id || job.data.job_id !== activeJobId) return;
     const terminal = ["completed", "failed", "cancelled"].includes(job.data.status);
     if (terminal && step === 3) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setStep(4);
     }
-  }, [job.data, step]);
+  }, [job.data, step, activeJobId]);
 
   // Sprint 11.1 — yeniden bağlanma. Kullanıcı sayfadan ayrılıp
   // dönünce iş sunucuda koşmaya devam ediyordu ama UI step 1'e
@@ -154,9 +181,7 @@ function BatchUploadPageInner() {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setActiveJobId(running.job_id);
       setStep(3);
-      toast.info(
-        t("analyze.upload.reconnected", { file: running.file_name }),
-      );
+      toast.info(t("analyze.upload.reconnected", { file: running.file_name }));
     }
   }, [activeJob.data, step, activeJobId, t]);
 
@@ -169,6 +194,7 @@ function BatchUploadPageInner() {
   }
 
   function reset() {
+    clearTarget();
     setFile(null);
     setSourceColumn("");
     setAutoCreateTickets(false);
@@ -193,9 +219,7 @@ function BatchUploadPageInner() {
         setPreview(data);
         // source_column'u sessizce türet: customer_id tespit edilen
         // kolon varsa onu kullan (eski manuel inputun auto-fill'i).
-        const customerId = data.detected.find(
-          (d) => d.field_name === "customer_id",
-        );
+        const customerId = data.detected.find((d) => d.field_name === "customer_id");
         if (customerId) setSourceColumn(customerId.column_name);
       },
       onError: (err) => {
@@ -218,9 +242,7 @@ function BatchUploadPageInner() {
           <ChevronLeft className="size-4" /> {t("analyze.upload.backManual")}
         </Link>
         <h1 className="text-2xl font-semibold">{t("analyze.upload.title")}</h1>
-        <p className="text-muted-foreground text-sm">
-          {t("analyze.upload.subtitle")}
-        </p>
+        <p className="text-muted-foreground text-sm">{t("analyze.upload.subtitle")}</p>
       </header>
 
       <StepIndicator step={step} awaitingCategories={awaitingCategories} />
@@ -240,9 +262,7 @@ function BatchUploadPageInner() {
           preview={preview}
           previewLoading={previewMutation.isPending}
           overrides={overrides}
-          onOverrideChange={(column, next) =>
-            setOverrides((prev) => ({ ...prev, [column]: next }))
-          }
+          onOverrideChange={(column, next) => setOverrides((prev) => ({ ...prev, [column]: next }))}
           hasDateColumn={derivedDateColumn !== null}
           piiConsented={piiConsented}
           onPiiConsentChange={setPiiConsented}
@@ -289,13 +309,23 @@ function BatchUploadPageInner() {
         </Card>
       )}
 
-      {step === 3 && activeJobId && !awaitingCategories && (
-        <Step3Progress job={job.data ?? null} onCancel={cancelActiveJob} />
-      )}
+      {step === 3 &&
+        activeJobId &&
+        !awaitingCategories &&
+        (target && job.error && !job.isLoading && !job.data?.job_id ? (
+          <Card>
+            <CardContent className="space-y-3">
+              <p role="alert">{t("analyze.upload.resultUnavailable")}</p>
+              <Button variant="outline" type="button" onClick={reset}>
+                {t("analyze.upload.newUpload")}
+              </Button>
+            </CardContent>
+          </Card>
+        ) : (
+          <Step3Progress job={job.data ?? null} onCancel={cancelActiveJob} />
+        ))}
 
-      {step === 4 && job.data && (
-        <Step4Summary job={job.data} onReset={reset} />
-      )}
+      {step === 4 && job.data && <Step4Summary job={job.data} onReset={reset} />}
     </main>
   );
 }
@@ -315,9 +345,7 @@ function StepIndicator({
   const labels = [
     t("analyze.upload.step.file"),
     t("analyze.upload.step.columns"),
-    awaitingCategories
-      ? t("analyze.upload.step.categories")
-      : t("analyze.upload.step.progress"),
+    awaitingCategories ? t("analyze.upload.step.categories") : t("analyze.upload.step.progress"),
     t("analyze.upload.step.done"),
   ];
   return (
@@ -339,9 +367,7 @@ function StepIndicator({
               {done ? <CheckCircle2 className="size-4" /> : n}
             </span>
             <span className={cn(active && "font-medium")}>{label}</span>
-            {idx < labels.length - 1 && (
-              <ArrowRight className="text-muted-foreground size-3.5" />
-            )}
+            {idx < labels.length - 1 && <ArrowRight className="text-muted-foreground size-3.5" />}
           </li>
         );
       })}
@@ -390,23 +416,18 @@ function TemplateBanner() {
         <div className="bg-primary/15 text-primary flex size-10 shrink-0 items-center justify-center rounded-xl">
           <FileSpreadsheet className="size-5" aria-hidden />
         </div>
-        <div className="flex-1 min-w-0">
-          <p className="text-sm font-semibold">
-            {t("analyze.upload.template.heading")}
-          </p>
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-semibold">{t("analyze.upload.template.heading")}</p>
           <p className="text-muted-foreground text-xs leading-relaxed">
-            {t("analyze.upload.template.bodyBefore")}<strong>yorum</strong>{t("analyze.upload.template.bodyAfter")}
+            {t("analyze.upload.template.bodyBefore")}
+            <strong>yorum</strong>
+            {t("analyze.upload.template.bodyAfter")}
           </p>
           <p className="text-muted-foreground text-xs leading-relaxed">
             {t("analyze.upload.template.dateHint")}
           </p>
         </div>
-        <Button
-          variant="outline"
-          onClick={handleDownload}
-          disabled={downloading}
-          className="gap-2"
-        >
+        <Button variant="outline" onClick={handleDownload} disabled={downloading} className="gap-2">
           {downloading ? (
             <Loader2 className="size-4 animate-spin" aria-hidden />
           ) : (
@@ -474,16 +495,10 @@ function Step1FilePick({
         >
           <FileSpreadsheet className="text-muted-foreground size-12" />
           <div>
-            <p className="text-sm font-medium">
-              {t("analyze.upload.dropzone")}
-            </p>
-            <p className="text-muted-foreground text-xs">
-              {t("analyze.upload.dropzoneHint")}
-            </p>
+            <p className="text-sm font-medium">{t("analyze.upload.dropzone")}</p>
+            <p className="text-muted-foreground text-xs">{t("analyze.upload.dropzoneHint")}</p>
           </div>
-          {file && (
-            <p className="text-foreground text-sm">{file.name}</p>
-          )}
+          {file && <p className="text-foreground text-sm">{file.name}</p>}
           <input
             id="batch-file-input"
             type="file"
@@ -543,8 +558,8 @@ function Step2ColumnMapping({
       </CardHeader>
       <CardContent className="space-y-6">
         <p className="text-muted-foreground text-sm">
-          <span className="font-medium text-foreground">{file.name}</span>{" "}
-          ({(file.size / 1024 / 1024).toFixed(1)} MB)
+          <span className="text-foreground font-medium">{file.name}</span> (
+          {(file.size / 1024 / 1024).toFixed(1)} MB)
           {preview && (
             <>
               <span className="text-muted-foreground"> · </span>
@@ -559,10 +574,7 @@ function Step2ColumnMapping({
           </div>
         ) : preview ? (
           <>
-            <ValidationReportPanel
-              report={preview.validation}
-              hasDateColumn={hasDateColumn}
-            />
+            <ValidationReportPanel report={preview.validation} hasDateColumn={hasDateColumn} />
             <PiiWarningBanner
               preview={preview}
               consented={piiConsented}
@@ -575,7 +587,7 @@ function Step2ColumnMapping({
             />
           </>
         ) : (
-          <div className="bg-muted/30 rounded-md border p-3 text-xs text-muted-foreground">
+          <div className="bg-muted/30 text-muted-foreground rounded-md border p-3 text-xs">
             {t("analyze.upload.noAutoDetect")}
           </div>
         )}
@@ -627,29 +639,16 @@ function Step2ColumnMapping({
   );
 }
 
-function Step3Progress({
-  job,
-  onCancel,
-}: {
-  job: LiveBatchJob | null;
-  onCancel: () => void;
-}) {
+function Step3Progress({ job, onCancel }: { job: LiveBatchJob | null; onCancel: () => void }) {
   const { t } = useTranslation();
   const realPercent = useMemo(() => {
     if (!job) return 0;
-    return Math.min(
-      100,
-      (job.processed_rows / Math.max(1, job.total_rows)) * 100,
-    );
+    return Math.min(100, (job.processed_rows / Math.max(1, job.total_rows)) * 100);
   }, [job]);
   const running = job?.status === "queued" || job?.status === "processing";
   // Sprint 13 — gerçek kareler chunk başına gelir (200 satırda bir);
   // aradaki boşlukta bar tahmini hızla akmaya devam eder.
-  const percent = useSmoothProgress(
-    realPercent,
-    job?.eta_seconds ?? null,
-    running === true,
-  );
+  const percent = useSmoothProgress(realPercent, job?.eta_seconds ?? null, running === true);
 
   if (!job) {
     return (
@@ -669,8 +668,12 @@ function Step3Progress({
       <CardContent className="space-y-4">
         <p className="text-sm">
           <span className="font-medium">{job.file_name}</span>
-          <span className="text-muted-foreground"> · {t("analyze.upload.rowCount", { n: job.total_rows })}</span>
+          <span className="text-muted-foreground">
+            {" "}
+            · {t("analyze.upload.rowCount", { n: job.total_rows })}
+          </span>
         </p>
+        {job.import_meta && <XImportSummary meta={job.import_meta} />}
 
         <div className="bg-muted h-2 w-full overflow-hidden rounded">
           <div
@@ -686,7 +689,11 @@ function Step3Progress({
           <Stat label={t("analyze.upload.stat.succeeded")} value={job.succeeded_rows} />
           <Stat label={t("analyze.upload.stat.failed")} value={job.failed_rows} tone="danger" />
           <Stat label={t("analyze.upload.stat.duplicates")} value={job.duplicates_skipped} />
-          <Stat label={t("analyze.upload.stat.tickets")} value={job.tickets_created} tone="success" />
+          <Stat
+            label={t("analyze.upload.stat.tickets")}
+            value={job.tickets_created}
+            tone="success"
+          />
         </dl>
 
         {(() => {
@@ -723,18 +730,21 @@ function Step4Summary({ job, onReset }: { job: LiveBatchJob; onReset: () => void
             <AlertCircle className="size-5 text-amber-600" />
           )}
           {t("analyze.upload.step4Prefix")}
-          {ok
-            ? t("analyze.upload.status.completed")
-            : t(statusLabelKey(job.status))}
+          {ok ? t("analyze.upload.status.completed") : t(statusLabelKey(job.status))}
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
         <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
           <Stat label={t("analyze.upload.stat.processed")} value={job.processed_rows} />
-          <Stat label={t("analyze.upload.stat.succeeded")} value={job.succeeded_rows} tone="success" />
+          <Stat
+            label={t("analyze.upload.stat.succeeded")}
+            value={job.succeeded_rows}
+            tone="success"
+          />
           <Stat label={t("analyze.upload.stat.failed")} value={job.failed_rows} tone="danger" />
           <Stat label={t("analyze.upload.stat.tickets")} value={job.tickets_created} />
         </dl>
+        {job.import_meta && <XImportSummary meta={job.import_meta} />}
         <QualityCard job={job} />
         {job.error_summary.length > 0 && (
           <details className="rounded border p-3 text-sm">
@@ -853,10 +863,7 @@ function ValidationReportPanel({
     return (
       <div className="rounded-2xl border border-red-200 bg-red-50 p-4 dark:border-red-900/60 dark:bg-red-950/30">
         <div className="flex items-start gap-2.5">
-          <XCircle
-            className="mt-0.5 size-5 shrink-0 text-red-600 dark:text-red-400"
-            aria-hidden
-          />
+          <XCircle className="mt-0.5 size-5 shrink-0 text-red-600 dark:text-red-400" aria-hidden />
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold text-red-800 dark:text-red-300">
               {t("analyze.upload.validation.cannotUpload")}
@@ -865,7 +872,7 @@ function ValidationReportPanel({
               {errors.map((iss, idx) => (
                 <li
                   key={idx}
-                  className="text-sm leading-relaxed text-red-800/90 [overflow-wrap:anywhere] dark:text-red-200"
+                  className="text-sm leading-relaxed [overflow-wrap:anywhere] text-red-800/90 dark:text-red-200"
                 >
                   {iss.message}
                   {iss.hint && (
@@ -906,7 +913,7 @@ function ValidationReportPanel({
     <div className="bg-muted/50 rounded-2xl border p-4">
       <div className="flex items-start gap-2.5">
         <AlertCircle
-          className="text-zinc-400 mt-0.5 size-5 shrink-0 dark:text-zinc-500"
+          className="mt-0.5 size-5 shrink-0 text-zinc-400 dark:text-zinc-500"
           aria-hidden
         />
         <div className="min-w-0 flex-1">

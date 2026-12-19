@@ -5,12 +5,16 @@ from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import fakeredis.aioredis
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
 from imga_api.db_deps import get_admin_session
 from imga_api.routes import public_trial_twitter as adapter
 from imga_api.routes.public_trial import router
+from imga_api.services import x_budget
 from imga_api.services.llm_credentials import NoCredentialsError
 from imga_api.services.trial_analysis_service import TRIAL_TENANT_ID
 from imga_api.services.twitter_brand_service import (
@@ -20,6 +24,7 @@ from imga_api.services.twitter_brand_service import (
     RelevanceVerdict,
 )
 from imga_api.services.twitter_import import TwitterFetchResult, TwitterTweet, build_search_query
+from imga_api.services.x_api import XApi
 
 KEY = "local-twitter-contract-key"
 HEADERS = {"Authorization": f"Bearer {KEY}"}
@@ -32,10 +37,14 @@ BODY = {
 
 
 @pytest.fixture
-def client() -> Iterator[TestClient]:
+def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     app = FastAPI()
+    redis = fakeredis.aioredis.FakeRedis()
+    monkeypatch.setattr(x_budget, "get_redis_client", lambda: redis)
     app.state.settings = SimpleNamespace(
-        imga_api_trial_key=KEY, twitterapi_io_key="stub-provider-key"
+        imga_api_trial_key=KEY,
+        x_api_bearer_token="stub-provider-key",
+        x_trial_daily_read_limit=2000,
     )
     app.include_router(router)
     app.dependency_overrides[get_admin_session] = lambda: AsyncMock()
@@ -121,7 +130,12 @@ def test_fetch_applies_shared_relevance_and_returns_safe_details(
         TwitterTweet(
             "Ürün çok iyi",
             None,
-            "https://x.com/i/web/status/123",
+            "https://x.com/PrivateAuthor/status/123",
+            id="123",
+            author_handle="PrivateAuthor",
+            author_name="Private Name",
+            author_id="123456",
+            leading_mentions=["@karacaonline"],
             raw_text="@karacaonline Ürün çok iyi",
             like_count=2,
         ),
@@ -143,6 +157,8 @@ def test_fetch_applies_shared_relevance_and_returns_safe_details(
     result = client.post("/public/trial/twitter/fetch", headers=HEADERS, json=BODY)
     assert result.status_code == 200, result.text
     assert fetcher.call_args.kwargs["max_pages"] == 20
+    assert fetcher.call_args.kwargs["period_days"] == 7
+    assert fetcher.call_args.kwargs["read_limit"] == 30
     assert fetcher.call_args.kwargs["count"] == 20
     assert fetcher.call_args.kwargs["strict_match"] is True
     assert fetcher.call_args.kwargs["exclude_handle"] == "karacaonline"
@@ -169,7 +185,19 @@ def test_fetch_applies_shared_relevance_and_returns_safe_details(
     ]
     assert data["details"]["tweets"][0]["like_count"] == 2
     assert "raw_text" not in result.text and "author" not in result.text
+    assert "x_post_state" not in result.text and "unresolved_reason" not in result.text
     assert "@private_user" not in result.text
+    assert "PrivateAuthor" not in result.text and "Private Name" not in result.text
+    assert data["details"]["tweets"][0]["url"] == "https://x.com/i/web/status/123"
+    assert set(data["details"]["tweets"][0]) == {
+        "text",
+        "url",
+        "created_at",
+        "like_count",
+        "retweet_count",
+        "reply_count",
+        "view_count",
+    }
     assert (
         client.post(
             "/public/trial/twitter/fetch", headers=HEADERS, json={**BODY, "count": 101}
@@ -287,3 +315,35 @@ def test_fetch_without_judge_call(
     assert details["candidates"] == details["unjudged"] == details["filtered_by_ai"] == 0
     assert details["ai_check_skipped"] is False
     assert details["removed_samples"] == []
+
+
+def test_global_trial_budget_and_offline_refusal(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sizes: list[int] = []
+    client.app.state.settings.x_trial_daily_read_limit = 16
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/recent") and "start_time" not in request.url.params
+        size = int(request.url.params["max_results"])
+        sizes.append(size)
+        posts = [{"id": str(i), "text": "örnek gönderi"} for i in range(size)]
+        return httpx.Response(200, json={"meta": {"next_token": "more"}, "data": posts})
+
+    monkeypatch.setattr(
+        adapter, "XApi", lambda _: XApi("stub", transport=httpx.MockTransport(respond))
+    )
+    url = "/public/trial/twitter/fetch"
+    first = client.post(
+        url, headers=HEADERS, json={**BODY, "term": "örnek", "relevance_check": False}
+    )
+    assert first.status_code == 200
+    assert first.json()["details"]["fetched_total"] == 10
+    second = client.post(url, headers=HEADERS, json={**BODY, "term": "başka"})
+    assert second.status_code == 503 and second.json()["detail"] == "twitter_unavailable"
+    broken = AsyncMock()
+    broken.get.side_effect = ConnectionError()
+    monkeypatch.setattr(x_budget, "get_redis_client", lambda: broken)
+    failed = client.post(url, headers=HEADERS, json=BODY)
+    assert failed.status_code == 503 and failed.json()["detail"] == "twitter_unavailable"
+    assert sizes == [10]

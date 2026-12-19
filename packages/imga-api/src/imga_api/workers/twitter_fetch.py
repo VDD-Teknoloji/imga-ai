@@ -36,23 +36,14 @@ yoktur. Bu yüzden ``stage="judging"`` süresince ilerleme SABİT kalır
 YENİ bir parça-parça hakem kancası eklenmedi — 20-50sn'lik bekleme
 için gereksiz karmaşıklık olurdu.
 
-İki aşamalı kuyruklama: bu görevin kendisi (``process_twitter_fetch_task``)
-ile CSV/iş satırı hazır olduktan SONRA tetiklenen normal batch analizi
-(``process_batch_task``) AYRI arq işleridir — ikinci enqueue
-``workers/batch_analyzer.py``'daki ``_enqueue_root_cause_auto_gen``
-ile BİREBİR aynı çağrı şeklini kullanır (``context.arq_pool.
-enqueue_job(...)`` doğrudan, FastAPI ``app`` nesnesine hiç dokunmadan
-— bir worker görevinin içinden ``app.state`` erişilemez). ``context.
-arq_pool`` None ise (arq bağlı değilse) bu ikinci enqueue best-effort
-NO-OP'tur — ``_enqueue_root_cause_auto_gen``'ın zaten kabul ettiği aynı
-sınır: arq'sız bir dağıtımda bu özelliğin ikinci aşaması elle
-tetiklenmelidir, testlerde bu ``run_worker`` benzeri bir yardımcıyla
-elle yapılır (bkz. ``tests/test_twitter_import.py``).
+Çekim ve CSV analizi iki ayrı iştir. arq kullanılamıyorsa ikinci iş de
+ilk iş gibi uygulamanın APScheduler kuyruğuna girer.
 """
 
 from __future__ import annotations
 
 import csv
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -60,6 +51,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from imga_db import set_current_tenant
 from imga_db.models import AnalyzeBatchJob
 from sqlalchemy import update
@@ -69,14 +61,17 @@ from imga_api.services import AuditService, BatchAnalyzeService
 from imga_api.services.llm_credentials import NoCredentialsError
 from imga_api.services.twitter_brand_service import judge_tweet_relevance
 from imga_api.services.twitter_import import (
-    TwitterFetchError,
     TwitterFetchProgress,
     TwitterTweet,
     fetch_tweets,
     parse_search_terms,
 )
+from imga_api.services.x_api import SearchProvider, TwitterFetchError, XApi
+from imga_api.services.x_budget import ReadBudget, release_fetch
+from imga_api.services.x_reviews import existing_post_ids
 from imga_api.settings import Settings
 from imga_api.workers.batch_analyzer import WorkerContext
+from imga_api.workers.scheduler import submit_batch_job
 
 _logger = logging.getLogger("imga-api.workers.twitter_fetch")
 
@@ -176,6 +171,8 @@ class TwitterFetchJobSnapshot:
     ai_check_skipped: bool | None
     batch_job_id: UUID | None
     error: str | None
+    retry_at: datetime | None
+    import_meta: dict[str, object] | None
 
 
 async def init_job(tenant_id: UUID, job_id: UUID, *, requested: int) -> None:
@@ -291,6 +288,7 @@ async def mark_done(
     excluded_collab: int,
     filtered_by_ai: int,
     ai_check_skipped: bool,
+    import_meta: dict[str, object] | None = None,
 ) -> None:
     """Terminal yazım — ``AnalyzeBatchJob`` zaten Postgres'e kalıcı
     yazıldıktan SONRA çağrılır, bu yüzden bir hata burada ERROR
@@ -302,6 +300,7 @@ async def mark_done(
         key = _key(tenant_id, job_id)
         mapping = {
             "status": "done",
+            "import_meta": json.dumps(import_meta),
             "stage": "",
             "batch_job_id": str(batch_job_id),
             "requested": str(requested),
@@ -339,10 +338,9 @@ async def mark_failed(
     filtered_out: int | None = None,
     excluded_collab: int | None = None,
     tweets_found: int | None = None,
+    retry_at: datetime | None = None,
+    import_meta: dict[str, object] | None = None,
 ) -> None:
-    """Terminal yazım — hata kodu tam olarak ``"fetch_failed"`` |
-    ``"no_results"`` | ``"no_relevant_results"`` | ``"internal_error"``.
-    Aynı ``mark_done`` gibi ERROR seviyesinde loglanır + yutulur."""
     try:
         client = get_redis_client()
         key = _key(tenant_id, job_id)
@@ -350,6 +348,8 @@ async def mark_failed(
             "status": "failed",
             "stage": "",
             "error": error,
+            "retry_at": _enc_opt_dt(retry_at),
+            "import_meta": json.dumps(import_meta),
         }
         if fetched_total is not None:
             mapping["fetched_total"] = str(fetched_total)
@@ -397,6 +397,8 @@ async def read_job(tenant_id: UUID, job_id: UUID) -> TwitterFetchJobSnapshot | N
         ai_check_skipped=_dec_opt_bool(decoded.get("ai_check_skipped", "")),
         batch_job_id=(UUID(decoded["batch_job_id"]) if decoded.get("batch_job_id") else None),
         error=_dec_opt_str(decoded.get("error", "")),
+        retry_at=_dec_opt_dt(decoded.get("retry_at", "")),
+        import_meta=json.loads(decoded.get("import_meta") or "null"),
     )
 
 
@@ -407,12 +409,7 @@ async def read_job(tenant_id: UUID, job_id: UUID) -> TwitterFetchJobSnapshot | N
 
 @dataclass(frozen=True, slots=True)
 class TwitterFetchPayload:
-    """arq üzerinden taşınan (ya da APScheduler yedeğinde doğrudan
-    geçirilen) sabit girdi. ``twitterapi_io_key`` BİLEREK burada değil
-    — bir sır Redis'in iş kuyruğunda kalıcı yazılmaz; arq yolunda
-    işçi kendi ortam değişkeninden okur (bkz. ``process_twitter_fetch_task``),
-    APScheduler yedeğinde route zaten elindeki değeri doğrudan
-    ``process_twitter_fetch_job``'a ayrı bir argüman olarak geçirir."""
+    """Sırlar arq argümanlarına girmez, işçi kendi ortamından okur."""
 
     term: str
     count: int
@@ -422,6 +419,7 @@ class TwitterFetchPayload:
     brand_summary: str | None
     actor_user_id: UUID
     client_ip: str | None
+    period_days: int = 90
 
 
 async def process_twitter_fetch_job(
@@ -430,7 +428,10 @@ async def process_twitter_fetch_job(
     payload: TwitterFetchPayload,
     context: WorkerContext,
     *,
-    api_key: str,
+    provider: SearchProvider,
+    price_per_post: float,
+    daily_limit: int,
+    scheduler: AsyncIOScheduler | None = None,
 ) -> None:
     """``routes/tenant_twitter.py``'nin eski senkron gövdesinin arka
     plan karşılığı: fetch → (açıksa) hakem → CSV → ``AnalyzeBatchJob``
@@ -440,7 +441,16 @@ async def process_twitter_fetch_job(
     kendi retry/görünürlük mekanizması için — ``process_batch_task``
     ile aynı sözleşme)."""
     try:
-        await _run(job_id, tenant_id, payload, context, api_key=api_key)
+        await _run(
+            job_id,
+            tenant_id,
+            payload,
+            context,
+            provider=provider,
+            price_per_post=price_per_post,
+            budget=ReadBudget(daily_limit, tenant_id, job_id),
+            scheduler=scheduler,
+        )
     except Exception:
         _logger.exception(
             "twitter fetch job: unhandled failure",
@@ -448,6 +458,8 @@ async def process_twitter_fetch_job(
         )
         await mark_failed(tenant_id, job_id, error="internal_error")
         raise
+    finally:
+        await release_fetch(tenant_id, job_id)
 
 
 async def _run(
@@ -456,7 +468,10 @@ async def _run(
     payload: TwitterFetchPayload,
     context: WorkerContext,
     *,
-    api_key: str,
+    provider: SearchProvider,
+    price_per_post: float,
+    budget: ReadBudget,
+    scheduler: AsyncIOScheduler | None = None,
 ) -> None:
     terms = parse_search_terms(payload.term)
     brand = terms.positive[0] if terms.positive else payload.term.strip()
@@ -488,33 +503,29 @@ async def _run(
         newest_tweet_at=None,
     )
 
+    async def _existing(ids: set[str]) -> set[str]:
+        async with context.app_session_factory() as session, session.begin():
+            await set_current_tenant(session, tenant_id)
+            return await existing_post_ids(session, tenant_id, ids)
+
     try:
         result = await fetch_tweets(
-            api_key=api_key,
+            provider=provider,
+            budget=budget,
+            period_days=payload.period_days,
+            lookup_existing=_existing,
             term=payload.term,
             count=payload.count,
             exclude_handle=payload.exclude_handle,
             on_page=_on_page,
         )
-    except TwitterFetchError:
+    except TwitterFetchError as exc:
         _logger.warning(
             "twitter fetch job: fetch failed for term=%r (tenant=%s)",
             payload.term,
             tenant_id,
         )
-        await mark_failed(tenant_id, job_id, error="fetch_failed")
-        return
-
-    if not result.tweets:
-        await mark_failed(
-            tenant_id,
-            job_id,
-            error="no_results",
-            fetched_total=result.fetched_total,
-            filtered_out=result.filtered_out,
-            excluded_collab=result.excluded_collab,
-            tweets_found=0,
-        )
+        await mark_failed(tenant_id, job_id, error=exc.code, retry_at=exc.retry_at)
         return
 
     tweets: list[TwitterTweet] = list(result.tweets)
@@ -541,7 +552,7 @@ async def _run(
         newest_tweet_at=result.newest_tweet_at,
     )
 
-    if payload.relevance_check:
+    if tweets and payload.relevance_check:
         try:
             async with context.app_session_factory() as session, session.begin():
                 await set_current_tenant(session, tenant_id)
@@ -576,24 +587,7 @@ async def _run(
         ai_check_skipped=ai_check_skipped,
     )
 
-    if not tweets:
-        # tweets_found BURADA 0 DEĞİL: hakem çalışmadan önce
-        # ``len(result.tweets)`` kadar gönderi vardı, hepsini hakem
-        # eledi — "kaç çekildi ama hiçbiri alakalı çıkmadı" mesajı
-        # (analyze.twitter.noRelevantError) bu sayıyı okur, 0 değil.
-        await mark_failed(
-            tenant_id,
-            job_id,
-            error="no_relevant_results",
-            fetched_total=result.fetched_total,
-            filtered_out=result.filtered_out,
-            excluded_collab=result.excluded_collab,
-            tweets_found=len(result.tweets),
-        )
-        return
-
-    # Şablonla birebir aynı kolonlar — bkz. eski route gövdesindeki
-    # aynı yorum (tenant_twitter.py git geçmişi, 2026-09-02 öncesi).
+    meta = result.accounting(payload.count, len(tweets), price_per_post)
     dir_id = job_id
     job_dir = context.settings.upload_dir / str(tenant_id) / str(dir_id)
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -603,7 +597,21 @@ async def _run(
     with file_path.open("w", encoding="utf-8-sig", newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(
-            ["yorum", "tarih", "kaynak", "bağlantı", "beğeni", "retweet", "yanıt", "görüntülenme"]
+            [
+                "yorum",
+                "tarih",
+                "kaynak",
+                "bağlantı",
+                "beğeni",
+                "retweet",
+                "yanıt",
+                "görüntülenme",
+                "author_handle",
+                "customer_external_id",
+                "author_id",
+                "author_name",
+                "leading_mentions",
+            ]
         )
         for tweet in tweets:
             posted = tweet.created_at.isoformat() if tweet.created_at else ""
@@ -617,6 +625,11 @@ async def _run(
                     tweet.retweet_count if tweet.retweet_count is not None else "",
                     tweet.reply_count if tweet.reply_count is not None else "",
                     tweet.view_count if tweet.view_count is not None else "",
+                    tweet.author_handle or "",
+                    f"x-@{tweet.author_handle.lower()}" if tweet.author_handle else "",
+                    tweet.author_id or "",
+                    tweet.author_name or "",
+                    " ".join(tweet.leading_mentions),
                 ]
             )
     file_size = file_path.stat().st_size
@@ -637,13 +650,27 @@ async def _run(
             ip_address=payload.client_ip,
         )
         batch_job_id = batch_job.id
+        batch_job.import_meta = meta
+        if not tweets:
+            # Sıfır sonuçta da okuma maliyeti geçmişte kalsın.
+            await service.mark_completed(batch_job_id)
 
-    # İkinci aşama kuyruklama — ``_enqueue_root_cause_auto_gen`` ile
-    # birebir aynı çağrı şekli (bkz. modül docstring'i). arq bağlı
-    # değilse en-iyi-çaba NO-OP: bu iş satırı Postgres'e zaten yazıldı,
-    # yalnız kimse tetiklemez (aynı sınır root-cause auto-gen'de de
-    # var).
-    if context.arq_pool is not None:
+    if not tweets:
+        await mark_failed(
+            tenant_id,
+            job_id,
+            error="no_relevant_results" if result.tweets else "no_results",
+            fetched_total=result.fetched_total,
+            filtered_out=result.filtered_out,
+            excluded_collab=result.excluded_collab,
+            tweets_found=len(result.tweets),
+            import_meta=meta,
+        )
+        return
+
+    if scheduler is not None:
+        submit_batch_job(scheduler, job_id=batch_job_id, context=context)
+    elif context.arq_pool is not None:
         try:
             dispatched = await context.arq_pool.enqueue_job(
                 "process_batch_task",
@@ -699,6 +726,7 @@ async def _run(
         batch_job_id=batch_job_id,
         requested=payload.count,
         found=len(tweets),
+        import_meta=meta,
         exhausted=result.exhausted,
         fetched_total=result.fetched_total,
         filtered_out=result.filtered_out,
@@ -720,26 +748,29 @@ async def process_twitter_fetch_task(
     brand_summary: str | None,
     actor_user_id: str,
     client_ip: str | None,
+    period_days: int = 90,
 ) -> None:
     """arq görev girişi — ``process_batch_task`` ile aynı ince
-    sarmalayıcı şekli (``arq_worker.py``). ``twitterapi_io_key``
+    sarmalayıcı şekli (``arq_worker.py``). ``x_api_bearer_token``
     işçinin KENDİ ortamından okunur (``Settings.from_env()``) — arq
     argümanları Redis'e yazılır, bir sır orada kalıcı taşınmaz."""
     worker_context: WorkerContext = ctx["worker_context"]
     jid = UUID(job_id)
     tid = UUID(tenant_id)
-    api_key = Settings.from_env().twitterapi_io_key
-    if not api_key:
+    settings = Settings.from_env()
+    if not settings.x_api_bearer_token:
         _logger.error(
-            "arq twitter-fetch task: IMGA_TWITTERAPI_IO_KEY not set in worker "
+            "arq twitter-fetch task: IMGA_X_API_BEARER_TOKEN not set in worker "
             "environment despite route-time check passing",
             extra={"job_id": job_id, "tenant_id": tenant_id},
         )
-        await mark_failed(tid, jid, error="internal_error")
+        await mark_failed(tid, jid, error="token_missing")
+        await release_fetch(tid, jid)
         return
     payload = TwitterFetchPayload(
         term=term,
         count=count,
+        period_days=period_days,
         exclude_handle=exclude_handle,
         auto_create_tickets=auto_create_tickets,
         relevance_check=relevance_check,
@@ -748,7 +779,15 @@ async def process_twitter_fetch_task(
         client_ip=client_ip,
     )
     try:
-        await process_twitter_fetch_job(jid, tid, payload, worker_context, api_key=api_key)
+        await process_twitter_fetch_job(
+            jid,
+            tid,
+            payload,
+            worker_context,
+            provider=XApi(settings.x_api_bearer_token),
+            price_per_post=settings.x_api_price_per_post_usd,
+            daily_limit=settings.x_daily_read_limit,
+        )
     except Exception:
         _logger.exception(
             "arq twitter-fetch task failed",

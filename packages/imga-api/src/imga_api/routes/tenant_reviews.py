@@ -43,7 +43,9 @@ from imga_api.services.review_list_service import (
     ReviewListItem,
     ReviewListService,
     ReviewSummary,
+    leading_mentions,
 )
+from imga_api.services.x_reviews import XPostState, x_post_state
 from imga_api.workers.reanalyzer import (
     NoReanalysisCandidatesError,
     create_reanalysis_job,
@@ -83,10 +85,7 @@ def _split_csv(raw: str | None) -> tuple[str, ...]:
 
 
 def _cast_source_meta(raw: dict[str, object] | None) -> dict[str, int] | None:
-    """``Review.source_meta`` is declared ``dict[str, object]`` at the
-    column level even though the parser only ever writes ints
-    (file_parser.ParsedRow.source_meta is ``dict[str, int] | None``) —
-    cast defensively rather than trust the column type."""
+    """Keep the counter-only API contract. Author fields are projected separately."""
     if not raw:
         return None
     out: dict[str, int] = {}
@@ -104,6 +103,11 @@ def _cast_source_meta(raw: dict[str, object] | None) -> dict[str, int] | None:
 class ReviewItemResponse(BaseModel):
     id: UUID
     text: str
+    author_handle: str | None
+    customer_external_id: str | None
+    leading_mentions: list[str]
+    x_post_state: XPostState | None
+    same_customer_count: int
     sentiment_label: str
     sentiment_score: float
     primary_category: str
@@ -272,6 +276,11 @@ class ReviewFactsBlock(BaseModel):
 class ReviewDetailResponse(BaseModel):
     id: UUID
     text: str
+    author_handle: str | None
+    customer_external_id: str | None
+    leading_mentions: list[str]
+    x_post_state: XPostState | None
+    same_customer_count: int
     text_hash: str
     analyzed_at: datetime
     review_date: datetime
@@ -293,10 +302,7 @@ class ReviewDetailResponse(BaseModel):
     # "question" | "suggestion" | "thanks" | "request" | "escalation" |
     # None (migration 0050).
     content_type: str | None = None
-    # Migration 0049 — açık uçlu kaynak-özel sayaçlar (tweet like/retweet
-    # vb.). JSONB kolonu ``dict[str, object]`` deklare eder; parser hep int
-    # yazar ama kolon tipini garanti etmez, bu yüzden ``_cast_source_meta``
-    # savunmacı — bkz. tanımı.
+    # Üst düzey etkileşim sayaçları.
     source_meta: dict[str, int] | None = None
 
 
@@ -319,6 +325,7 @@ async def list_reviews(
     ),
     has_ticket: bool | None = None,
     batch_job_id: UUID | None = None,
+    customer_external_id: str | None = Query(default=None, max_length=128),
     source_types: str | None = Query(default=None, description="CSV: manual,batch"),
     decisions: str | None = Query(
         default=None,
@@ -440,6 +447,7 @@ async def list_reviews(
         sentiment_labels=_split_csv(sentiment_labels),
         has_ticket=has_ticket,
         batch_job_id=batch_job_id,
+        customer_external_id=customer_external_id,
         source_types=_split_csv(source_types),
         decisions=_split_csv(decisions),
         perspective_codes=_split_csv(perspective_codes),
@@ -560,6 +568,7 @@ async def review_summary(
     ),
     has_ticket: bool | None = None,
     batch_job_id: UUID | None = None,
+    customer_external_id: str | None = Query(default=None, max_length=128),
     source_types: str | None = Query(default=None, description="CSV: manual,batch"),
     decisions: str | None = Query(
         default=None,
@@ -682,6 +691,7 @@ async def review_summary(
         sentiment_labels=_split_csv(sentiment_labels),
         has_ticket=has_ticket,
         batch_job_id=batch_job_id,
+        customer_external_id=customer_external_id,
         source_types=_split_csv(source_types),
         decisions=_split_csv(decisions),
         perspective_codes=_split_csv(perspective_codes),
@@ -728,7 +738,7 @@ async def get_review(
         result = await service.get_review(tenant_id=tenant_id, review_id=review_id)
         if result is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="review not found")
-        review, perspective_label_tr = result
+        review, perspective_label_tr, same_customer_count = result
         # Sprint 8.3.4 — overrides_applied JSONB now populated by the
         # bridge (and the batch worker on the dedup/opt-out paths). Rows
         # analyzed before migration 0014 carry NULL; surface as []. The
@@ -770,6 +780,11 @@ async def get_review(
             id=review.id,
             text=review.text,
             text_hash=review.text_hash,
+            author_handle=review.author_handle,
+            customer_external_id=review.customer_external_id,
+            leading_mentions=leading_mentions(review),
+            x_post_state=x_post_state(review),
+            same_customer_count=same_customer_count,
             analyzed_at=review.analyzed_at,
             review_date=review.review_date,
             source_type="batch" if review.batch_job_id else "manual",
@@ -1162,6 +1177,11 @@ def _to_item_response(item: ReviewListItem) -> ReviewItemResponse:
     return ReviewItemResponse(
         id=item.id,
         text=item.text,
+        author_handle=item.author_handle,
+        customer_external_id=item.customer_external_id,
+        leading_mentions=item.leading_mentions,
+        x_post_state=item.x_post_state,
+        same_customer_count=item.same_customer_count,
         sentiment_label=item.sentiment_label,
         sentiment_score=item.sentiment_score,
         primary_category=item.primary_category,

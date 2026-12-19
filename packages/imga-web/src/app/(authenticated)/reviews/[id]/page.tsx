@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import { CorrectReviewDialog } from "@/components/reviews/correct-review-dialog";
 import { OverrideStack } from "@/components/reviews/override-display";
+import { ReviewCustomerLinks, ReviewText, XPostNotice } from "@/components/reviews/review-customer";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -230,22 +231,28 @@ function ReviewDetailInner() {
                   {new Date(detail.data.analyzed_at).toLocaleString("tr-TR")}
                 </p>
                 {detail.data.source_url && (
-                  <a
-                    href={detail.data.source_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="border-border hover:bg-muted mt-2 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors"
-                  >
-                    <ExternalLink className="size-3.5" aria-hidden />
-                    {t(sourceLinkLabelKey(detail.data.source_url))}
-                  </a>
+                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <a
+                      href={detail.data.source_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="border-border hover:bg-muted inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors"
+                    >
+                      <ExternalLink className="size-3.5" aria-hidden />
+                      {t(sourceLinkLabelKey(detail.data.source_url))}
+                    </a>
+                    <XPostNotice state={detail.data.x_post_state} />
+                  </div>
                 )}
                 <EngagementChips sourceMeta={detail.data.source_meta} />
+                <ReviewCustomerLinks review={detail.data} listQuery={listQs} />
               </div>
 
               <div>
                 <p className="text-muted-foreground text-xs">{t("reviews.detail.text")}</p>
-                <p className="text-sm whitespace-pre-wrap">{detail.data.text}</p>
+                <p className="text-sm [overflow-wrap:anywhere] whitespace-pre-wrap">
+                  <ReviewText review={detail.data} />
+                </p>
               </div>
             </CardContent>
           </Card>

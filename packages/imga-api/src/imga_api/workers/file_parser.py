@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import csv
 import itertools
+import re
 import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -59,6 +60,7 @@ from imga_api.services.smart_parser.detectors.turkish_date import (
     parse_date_value,
 )
 from imga_api.services.source_record import CONNECTOR_COLUMNS
+from imga_api.services.x_reviews import post_id
 
 
 class FileParseError(Exception):
@@ -146,9 +148,8 @@ class ParsedRow:
     ``source_meta`` (migration 0049) — tweet etkileşim sayaçları
     (like_count/retweet_count/reply_count/view_count), başlığı
     ``_META_INT_HEADERS`` ile otomatik tanınan kolonlardan okunur.
-    ``facts`` gibi yalnız DOLU/geçerli sayaç değerlerini taşır — hiçbiri
-    yoksa (kolon yok ya da tüm hücreler boş/geçersiz) None, tek anahtar
-    bile bulunursa dict.
+    Geçerli sayaçlara ek olarak X gönderilerinde yazar bilgileri ve
+    metinden ayrılan hitaplar ``x`` altında yer alır.
     """
 
     row_number: int
@@ -163,11 +164,18 @@ class ParsedRow:
     review_date: datetime | None = None
     facts: dict[str, str] = field(default_factory=dict)
     source_url: str | None = None
-    source_meta: dict[str, int] | None = None
+    source_meta: dict[str, object] | None = None
+    author_handle: str | None = None
     customer_external_id: str | None = None
     external_id: str | None = None
     connection_id: UUID | None = None
     star_rating: int | None = None
+
+    @property
+    def x_post_id(self) -> str | None:
+        if self.source_meta and "x" in self.source_meta:
+            return post_id(self.source_url)
+        return None
 
     @property
     def connector_fields(self) -> dict[str, object]:
@@ -244,6 +252,7 @@ _MAX_SOURCE_URL_LENGTH = 2048
 # deseniyle birebir aynı yaklaşım: başlık kolon adından OTOMATİK tanınır,
 # tenant konfigürasyonu gerekmez. Anahtarlar ``Review.source_meta``
 # JSONB'sindeki alan adlarıyla birebir aynı.
+_X_HEADERS = ("author_handle", "author_id", "author_name", "leading_mentions")
 _META_INT_HEADERS: dict[str, frozenset[str]] = {
     "like_count": frozenset({"beğeni", "begeni", "like", "likes", "beğeni sayısı"}),
     "retweet_count": frozenset({"retweet", "rt", "retweet sayısı"}),
@@ -286,20 +295,29 @@ def _parse_meta_int(cell: Any) -> int | None:
 def _extract_meta(
     row: list[Any] | tuple[Any, ...],
     meta_idx_by_key: dict[str, int],
-) -> dict[str, int] | None:
-    """Pull tweet-engagement (or other source-specific) integer cell
-    values out of a row given the resolved indices. Same omit-on-empty
-    convention as ``_extract_facts`` for individual keys; unlike that
-    helper this returns ``None`` (not ``{}``) when nothing was found,
-    matching ``ParsedRow.source_meta``'s "no source metadata" sentinel."""
-    out: dict[str, int] = {}
+    source: str | None,
+) -> tuple[dict[str, object] | None, str | None]:
+    out: dict[str, object] = {}
+    x: dict[str, str] = {}
     for meta_key, idx in meta_idx_by_key.items():
         if idx >= len(row):
+            continue
+        if meta_key in _X_HEADERS:
+            if source == "twitter":
+                x[meta_key] = str(row[idx] or "").strip()
             continue
         value = _parse_meta_int(row[idx])
         if value is not None:
             out[meta_key] = value
-    return out or None
+    if not x:
+        return out or None, None
+    handle = x.get("author_handle", "").removeprefix("@")
+    out["x"] = {
+        "author_id": x.get("author_id") or None,
+        "author_name": x.get("author_name") or None,
+        "leading_mentions": x.get("leading_mentions", "").split(),
+    }
+    return out, handle if re.fullmatch(r"[a-zA-Z0-9_]{1,64}", handle) else None
 
 
 def _normalize_header(name: str) -> str:
@@ -469,7 +487,10 @@ def _resolve_columns(
     meta_skip = set(reserved_idx)
     if url_idx is not None:
         meta_skip.add(url_idx)
-    for meta_key, meta_header_names in _META_INT_HEADERS.items():
+    for meta_key, meta_header_names in {
+        **_META_INT_HEADERS,
+        **{key: frozenset({key}) for key in _X_HEADERS},
+    }.items():
         for idx, name in enumerate(norm_header):
             if idx in meta_skip:
                 continue
@@ -701,7 +722,7 @@ def _iter_csv(
                 source_url = parse_source_url(row[url_idx])
             dims = _extract_dimensions(row, dim_idx_by_key)
             facts = _extract_facts(row, fact_idx_by_key)
-            source_meta = _extract_meta(row, meta_idx_by_key)
+            source_meta, handle = _extract_meta(row, meta_idx_by_key, source)
             yield ParsedRow(
                 row_number=i,
                 text=text,
@@ -716,6 +737,7 @@ def _iter_csv(
                 facts=facts,
                 source_url=source_url,
                 source_meta=source_meta,
+                author_handle=handle,
                 customer_external_id=_customer_id(header, row),
             )
 
@@ -800,7 +822,7 @@ def _iter_xlsx(
                 source_url = parse_source_url(row[url_idx])
             dims = _extract_dimensions(list(row), dim_idx_by_key)
             facts = _extract_facts(list(row), fact_idx_by_key)
-            source_meta = _extract_meta(list(row), meta_idx_by_key)
+            source_meta, handle = _extract_meta(row, meta_idx_by_key, source)
             yield ParsedRow(
                 row_number=i,
                 text=text,
@@ -815,6 +837,7 @@ def _iter_xlsx(
                 facts=facts,
                 source_url=source_url,
                 source_meta=source_meta,
+                author_handle=handle,
                 customer_external_id=_customer_id(header, row),
             )
     finally:

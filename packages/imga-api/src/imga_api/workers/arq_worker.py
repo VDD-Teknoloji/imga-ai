@@ -69,6 +69,7 @@ from imga_api.workers.email_outbox_worker import (
 )
 from imga_api.workers.scheduled_briefings import scheduled_briefing_tick
 from imga_api.workers.twitter_fetch import process_twitter_fetch_task
+from imga_api.workers.x_backfill import process_x_backfill_task
 
 #: Tenant genelinde bu eşiğin altında yorum varsa auto-gen hiç
 #: denenmez — küçük/yeni tenant'ta 90 günlük pencere zaten MIN_REVIEWS
@@ -479,6 +480,7 @@ class WorkerSettings:
         process_reanalysis_task,
         generate_root_causes_task,
         process_twitter_fetch_task,
+        process_x_backfill_task,
         process_connection_sync_task,
     ]
     on_startup = staticmethod(startup)

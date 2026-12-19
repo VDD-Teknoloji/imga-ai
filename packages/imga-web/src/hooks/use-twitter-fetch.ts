@@ -6,18 +6,41 @@
 // taşıyor); ilerleme GET /tenants/me/analyze/twitter-import/jobs/{id}
 // üzerinden 2 sn'de bir poll edilir (Redis hash — backend tarafı bu
 // oturumda paralel inşa ediliyor, burada sözleşmeye göre kodlanıyor).
-//
-// use-batch-uploads.ts'teki useTwitterImportMutation / TwitterImportResult
-// bu akışta artık kullanılmıyor (POST yanıt şekli kökten değişti) —
-// o dosya bu görevin kapsamı dışında; temizliği ayrı bir iş.
 
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { apiRequest, ApiError } from "@/lib/api-client";
+import { useAuthStore } from "@/lib/auth-store";
+import type { Locale } from "@/lib/i18n/config";
+import type { XImportMeta } from "@/lib/types";
+import { formatXImportSummary, type XPeriod } from "@/lib/x-import";
+
+interface TwitterImportConfig {
+  price_per_post_usd: number;
+  configured: boolean;
+  daily_remaining: number;
+  daily_limit: number;
+  reset_at: string;
+}
+
+export function useTwitterImportConfig(enabled: boolean) {
+  const tenant = useAuthStore((state) => state.activeContext?.tenant_id);
+  return useQuery({
+    queryKey: ["twitter-import-config", tenant],
+    queryFn: ({ signal }) =>
+      apiRequest<TwitterImportConfig>("/tenants/me/analyze/twitter-import/config", { signal }),
+    enabled: enabled && Boolean(tenant),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+}
 
 export interface TwitterImportSubmitInput {
   term: string;
   count: number;
+  periodDays: XPeriod;
   excludeHandle?: string;
   /** /plan adımının marka özeti — AI hakemine bağlam (opsiyonel). */
   brandSummary?: string;
@@ -30,14 +53,30 @@ export interface TwitterImportEnqueuedResponse {
   status: "queued";
 }
 
+export function xImportError(error: unknown) {
+  if (!(error instanceof ApiError)) return null;
+  const body = error.body;
+  const detail = body && typeof body === "object" && "detail" in body ? body.detail : null;
+  if (detail && typeof detail === "object" && "code" in detail && typeof detail.code === "string") {
+    const retryAt =
+      "reset_at" in detail && typeof detail.reset_at === "string" ? detail.reset_at : null;
+    return { code: detail.code, retryAt };
+  }
+  if (error.status === 503 && error.detail.includes("IMGA_X_API_BEARER_TOKEN")) {
+    return { code: "token_missing", retryAt: null };
+  }
+  return null;
+}
+
 export function useTwitterImportSubmitMutation() {
   return useMutation<TwitterImportEnqueuedResponse, Error, TwitterImportSubmitInput>({
-    mutationFn: async ({ term, count, excludeHandle, brandSummary, relevanceCheck }) =>
+    mutationFn: async ({ term, count, periodDays, excludeHandle, brandSummary, relevanceCheck }) =>
       apiRequest<TwitterImportEnqueuedResponse>("/tenants/me/analyze/twitter-import", {
         method: "POST",
         body: {
           term,
           count,
+          period_days: periodDays,
           exclude_handle: excludeHandle?.trim() || null,
           brand_summary: brandSummary?.trim() || null,
           relevance_check: relevanceCheck ?? true,
@@ -49,6 +88,14 @@ export function useTwitterImportSubmitMutation() {
 export type TwitterFetchJobStatus = "queued" | "running" | "done" | "failed";
 export type TwitterFetchJobStage = "fetching" | "judging" | "finalizing";
 export type TwitterFetchJobError =
+  | "token_missing"
+  | "token_rejected"
+  | "access_denied"
+  | "budget_unavailable"
+  | "daily_limit_reached"
+  | "rate_limited"
+  | "credits_exhausted"
+  | "query_too_long"
   | "fetch_failed"
   | "no_results"
   | "no_relevant_results"
@@ -72,6 +119,8 @@ export interface TwitterFetchJobStatusResponse {
   ai_check_skipped: boolean | null;
   batch_job_id: string | null;
   error: TwitterFetchJobError | null;
+  retry_at: string | null;
+  import_meta: XImportMeta | null;
 }
 
 const TERMINAL_JOB_STATUSES: ReadonlySet<TwitterFetchJobStatus> = new Set(["done", "failed"]);
@@ -120,10 +169,17 @@ export function buildTwitterImportSummary(
     | "filtered_out"
     | "filtered_by_ai"
     | "ai_check_skipped"
+    | "import_meta"
   >,
   relevanceCheckRequested: boolean,
   t: (key: string, vars?: Record<string, string | number>) => string,
+  locale: Locale,
 ): string {
+  if (data.import_meta) {
+    const skipped =
+      relevanceCheckRequested && data.ai_check_skipped ? t("analyze.twitter.aiSkippedNote") : "";
+    return formatXImportSummary(data.import_meta, locale, t) + skipped;
+  }
   const found = data.kept_after_filter ?? data.tweets_found;
   const base =
     data.exhausted === true && found < data.requested

@@ -39,7 +39,7 @@ export const assistant: Bundle = {
     "assistant.error": "Yanıt alınamadı. Lütfen tekrar deneyin.",
     "assistant.empty": "Henüz soru yok. Bir örnek soru seçin ya da kendi sorunuzu yazın.",
     "assistant.privacy":
-      "Alıntılar e-posta, telefon ve ad kalıplarından arındırılır; Twitter gönderileri yazar kimliği taşımaz.",
+      "Alıntılar e-posta, telefon ve ad kalıplarından arındırılır. Arşivde X gönderileriyle birlikte yazarın kullanıcı adı kaydedilir.",
     "assistant.noFocus": "Belirli bir konu seçilmedi; genel dağılım kullanıldı.",
     "assistant.sampleCurrent": "{count} yorum",
     "assistant.vsPrevious": "önceki dönem {count}",
@@ -81,7 +81,7 @@ export const assistant: Bundle = {
     "assistant.error": "No answer received. Please try again.",
     "assistant.empty": "No questions yet. Pick an example or type your own.",
     "assistant.privacy":
-      "Quotes are stripped of e-mail, phone and name patterns; Twitter posts carry no author identity.",
+      "Quotes are stripped of email, phone and name patterns. The archive stores the author’s handle with each X post.",
     "assistant.noFocus": "No specific topic detected; the overall distribution was used.",
     "assistant.sampleCurrent": "{count} reviews",
     "assistant.vsPrevious": "previous period {count}",

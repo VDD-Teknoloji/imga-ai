@@ -57,6 +57,50 @@ export const admin: Bundle = {
 
     // --- Veri bağlantıları ------------------------------------------------
     "admin.connections.title": "Veri bağlantıları",
+    "admin.x.backfill.title": "X yazarlarını tamamla",
+    "admin.x.backfill.help":
+      "Yazar bilgisi eksik yorumların herkese açık X gönderilerini kontrol eder. Kullanıcı adını ve baştaki etiketlemeleri ekler. Yorum metni değişmez.",
+    "admin.x.backfill.empty": "Henüz kontrol yapılmadı.",
+    "admin.x.backfill.start": "Kontrolü başlat",
+    "admin.x.backfill.retryUnresolved": "Daha önce erişilemeyen gönderileri tekrar kontrol et",
+    "admin.x.backfill.loadError": "Son kontrolün durumu alınamadı.",
+    "admin.x.backfill.startError": "Kontrol başlatılamadı. Son durumu kontrol edip tekrar deneyin.",
+    "admin.x.backfill.state.queued": "Sırada",
+    "admin.x.backfill.state.running": "Kontrol sürüyor",
+    "admin.x.backfill.state.completed": "Tamamlandı",
+    "admin.x.backfill.state.failed": "Kontrol yarıda kaldı",
+    "admin.x.backfill.checked": "Kontrol edilen",
+    "admin.x.backfill.resolved": "Yazarı bulunan",
+    "admin.x.backfill.unresolved": "Erişilemeyen toplam",
+    "admin.x.backfill.not_found": "X’te bulunamadı",
+    "admin.x.backfill.unavailable": "X’te görüntülenemiyor",
+    "admin.x.backfill.failed": "Hata alınan",
+    "admin.x.visibility.title": "X hesabına göre gizle",
+    "admin.x.visibility.help":
+      "Bağlı Ticket kayıtları değişmez. Geri getir işlemi yalnızca bu araçla gizlenen yorumları açar.",
+    "admin.x.visibility.label": "X kullanıcı adı",
+    "admin.x.visibility.invalid": "Kullanıcı adında yalnızca harf, rakam ve alt çizgi kullanın.",
+    "admin.x.visibility.preview": "Önizle",
+    "admin.x.visibility.clear": "Temizle",
+    "admin.x.visibility.loadError": "Yorumlar alınamadı. Önizlemeyi tekrar deneyin.",
+    "admin.x.visibility.count": "@{handle} hesabından {count} görünür yorum",
+    "admin.x.visibility.previewLimit": "İlk {shown} yorum gösteriliyor.",
+    "admin.x.visibility.customerAccount":
+      "Bu müşteri hesabı, yorumlar gizlense de Müşteri kayıp riski sayfasında görünür. Hesabı o sayfadan silebilirsiniz.",
+    "admin.x.visibility.hide": "Gizle",
+    "admin.x.visibility.restore": "Geri getir",
+    "admin.x.visibility.open": "X’te aç",
+    "admin.x.visibility.ticket": "Ticket bağlı",
+    "admin.x.visibility.confirmHide": "@{handle} hesabının {count} yorumu gizlensin mi?",
+    "admin.x.visibility.confirmRestore":
+      "@{handle} hesabının gizlenen yorumları geri getirilsin mi?",
+    "admin.x.visibility.hidden":
+      "@{handle} hesabının {count} yorumu gizlendi. {tickets} bağlı Ticket korundu.",
+    "admin.x.visibility.restored": "@{handle} hesabının {count} yorumu geri getirildi.",
+    "admin.x.visibility.conflict":
+      "Yorum sayısı değişti. Güncel sayı {count}. Önizlemeyi tekrar inceleyin.",
+    "admin.x.visibility.changeError":
+      "Yorumların görünürlüğü güncellenemedi. Önizlemeyi kontrol edin.",
     "admin.connections.tenant": "Kurum: {tenant}",
     "admin.connections.empty": "Bu kurum için henüz veri bağlantısı yok.",
     "admin.connections.addTitle": "Yeni bağlantı",
@@ -96,14 +140,17 @@ export const admin: Bundle = {
     "admin.connections.stream.review": "Mağaza yorumları",
     "admin.connections.stream.ticket": "Kapanmış destek talepleri",
     "admin.connections.stream.customers": "Müşteriler",
-    "admin.connections.error.source_not_configured": "Kaynak bağlantısı sunucuda yapılandırılmamış.",
+    "admin.connections.error.source_not_configured":
+      "Kaynak bağlantısı sunucuda yapılandırılmamış.",
     "admin.connections.error.source_unavailable": "Veri kaynağına şu anda ulaşılamıyor.",
-    "admin.connections.error.source_tenant_not_found": "Bu kimlikle eşleşen kurum veri kaynağında bulunamadı.",
+    "admin.connections.error.source_tenant_not_found":
+      "Bu kimlikle eşleşen kurum veri kaynağında bulunamadı.",
     "admin.connections.error.no_new_records": "Çekilecek yeni kayıt yok.",
     "admin.connections.error.sync_busy": "Bu bağlantı için bir çekim zaten devam ediyor.",
     "admin.connections.error.connection_exists": "Bu kurumda bu türde bir bağlantı zaten var.",
     "admin.connections.error.connection_not_found": "Bağlantı bulunamadı.",
-    "admin.connections.error.connection_paused": "Bağlantı duraklatılmış. Çekim için önce sürdürün.",
+    "admin.connections.error.connection_paused":
+      "Bağlantı duraklatılmış. Çekim için önce sürdürün.",
     "admin.connections.error.connection_removed": "Bağlantı kaldırıldığı için çekim durdu.",
     "admin.connections.error.source_account_conflict": "Bu kaynak hesabı başka bir kuruma bağlı.",
     "admin.connections.error.invalid_account": "Kaynak kimliği bu tür için geçerli değil.",
@@ -467,6 +514,49 @@ export const admin: Bundle = {
 
     // --- Veri bağlantıları ------------------------------------------------
     "admin.connections.title": "Data connections",
+    "admin.x.backfill.title": "Fill in missing X authors",
+    "admin.x.backfill.help":
+      "Check public X posts for reviews missing author details. This adds the author’s handle and leading mentions and leaves the review text unchanged.",
+    "admin.x.backfill.empty": "No checks yet.",
+    "admin.x.backfill.start": "Start check",
+    "admin.x.backfill.retryUnresolved": "Check previously unavailable posts again",
+    "admin.x.backfill.loadError": "Could not load the latest status.",
+    "admin.x.backfill.startError":
+      "Could not start the check. Review the latest status and try again.",
+    "admin.x.backfill.state.queued": "Queued",
+    "admin.x.backfill.state.running": "Checking posts",
+    "admin.x.backfill.state.completed": "Completed",
+    "admin.x.backfill.state.failed": "Check interrupted",
+    "admin.x.backfill.checked": "Checked",
+    "admin.x.backfill.resolved": "Authors found",
+    "admin.x.backfill.unresolved": "Total inaccessible",
+    "admin.x.backfill.not_found": "Not found on X",
+    "admin.x.backfill.unavailable": "Cannot be viewed on X",
+    "admin.x.backfill.failed": "Failed",
+    "admin.x.visibility.title": "Hide reviews by X account",
+    "admin.x.visibility.help":
+      "Linked Tickets stay unchanged. Restore brings back only reviews hidden through this tool.",
+    "admin.x.visibility.label": "X handle",
+    "admin.x.visibility.invalid": "Use only letters, numbers and underscores in the handle.",
+    "admin.x.visibility.preview": "Preview",
+    "admin.x.visibility.clear": "Clear",
+    "admin.x.visibility.loadError": "Could not load the reviews. Try previewing again.",
+    "admin.x.visibility.count": "{count} visible reviews from @{handle}",
+    "admin.x.visibility.previewLimit": "Showing the first {shown} reviews.",
+    "admin.x.visibility.customerAccount":
+      "After the reviews are hidden, this account still appears on the Customer retention page. You can erase the account there.",
+    "admin.x.visibility.hide": "Hide",
+    "admin.x.visibility.restore": "Restore",
+    "admin.x.visibility.open": "Open on X",
+    "admin.x.visibility.ticket": "Ticket linked",
+    "admin.x.visibility.confirmHide": "Hide {count} reviews from @{handle}?",
+    "admin.x.visibility.confirmRestore": "Restore hidden reviews from @{handle}?",
+    "admin.x.visibility.hidden":
+      "Hid {count} reviews from @{handle}. Left {tickets} linked Tickets unchanged.",
+    "admin.x.visibility.restored": "Restored {count} reviews from @{handle}.",
+    "admin.x.visibility.conflict":
+      "The review count changed to {count}. Check the updated preview before trying again.",
+    "admin.x.visibility.changeError": "Could not update review visibility. Check the preview.",
     "admin.connections.tenant": "Organization: {tenant}",
     "admin.connections.empty": "This organization has no data connections yet.",
     "admin.connections.addTitle": "New connection",
@@ -506,16 +596,22 @@ export const admin: Bundle = {
     "admin.connections.stream.review": "Store reviews",
     "admin.connections.stream.ticket": "Closed support tickets",
     "admin.connections.stream.customers": "Customers",
-    "admin.connections.error.source_not_configured": "The source connection has not been configured on the server.",
+    "admin.connections.error.source_not_configured":
+      "The source connection has not been configured on the server.",
     "admin.connections.error.source_unavailable": "The data source is currently unavailable.",
-    "admin.connections.error.source_tenant_not_found": "No organization with this ID was found in the data source.",
+    "admin.connections.error.source_tenant_not_found":
+      "No organization with this ID was found in the data source.",
     "admin.connections.error.no_new_records": "There are no new records to sync.",
     "admin.connections.error.sync_busy": "A sync is already in progress for this connection.",
-    "admin.connections.error.connection_exists": "This organization already has a connection of this kind.",
+    "admin.connections.error.connection_exists":
+      "This organization already has a connection of this kind.",
     "admin.connections.error.connection_not_found": "Connection not found.",
-    "admin.connections.error.connection_paused": "The connection is paused. Resume it before syncing.",
-    "admin.connections.error.connection_removed": "The sync stopped because the connection was removed.",
-    "admin.connections.error.source_account_conflict": "This source account is linked to another organization.",
+    "admin.connections.error.connection_paused":
+      "The connection is paused. Resume it before syncing.",
+    "admin.connections.error.connection_removed":
+      "The sync stopped because the connection was removed.",
+    "admin.connections.error.source_account_conflict":
+      "This source account is linked to another organization.",
     "admin.connections.error.invalid_account": "The source ID is not valid for this kind.",
     "admin.connections.error.invalid_streams": "The selected streams are not valid for this kind.",
     "admin.connections.error.invalid_request": "The request is invalid. Check the fields.",

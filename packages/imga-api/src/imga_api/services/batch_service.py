@@ -92,6 +92,7 @@ class BatchProgress:
     quality_empty_delta: int = 0
     quality_informational_delta: int = 0
     quality_meaningless_delta: int = 0
+    x_already_imported_delta: int = 0
 
 
 class BatchAnalyzeService:
@@ -334,7 +335,24 @@ class BatchAnalyzeService:
         job_id: UUID,
         progress: BatchProgress,
     ) -> AnalyzeBatchJob:
-        job = await self.get_job(job_id)
+        overlap = progress.x_already_imported_delta
+        job = await self.get_job(job_id, lock=bool(overlap))
+        # Commit late X duplicates with the checkpoint, so replaying a chunk
+        # after a failed progress write cannot subtract the same posts twice.
+        if overlap and job.import_meta:
+            if progress.checkpoint_row <= job.last_checkpoint_row:
+                return job
+            meta = job.import_meta
+            dropped, accepted = meta["dropped"], meta["accepted"]
+            if isinstance(dropped, dict) and isinstance(accepted, int):
+                job.import_meta = {
+                    **meta,
+                    "accepted": accepted - overlap,
+                    "dropped": {
+                        **dropped,
+                        "already_imported": dropped.get("already_imported", 0) + overlap,
+                    },
+                }
         job.processed_rows += progress.processed_delta
         job.succeeded_rows += progress.succeeded_delta
         job.failed_rows += progress.failed_delta

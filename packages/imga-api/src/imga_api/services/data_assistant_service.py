@@ -7,8 +7,8 @@ LLM anahtarı yoksa ya da çağrı başarısızsa kural tabanlı özet üretilir
 (``llm_used=False``), böylece asistan anahtarsız kurumda da çalışır.
 Alıntılar KVKK maskesinden geçer ve kısaltılır.
 
-Twitter kısıtı: gönderiler yazar kimliği taşımaz; kanıt paketi müşteri
-değil yorum sayar. ``journey_stage`` (migration 0052) kanıt paketinde
+X gönderileri hesap adıyla saklanabilir. Kanıt paketi yorum sayar.
+``journey_stage`` (migration 0052) kanıt paketinde
 "aşama" ekseni olarak yer alır.
 """
 

@@ -7,6 +7,7 @@ import { toast } from "sonner";
 
 import { RequireRole } from "@/components/auth/require-role";
 import { QualityReportDialog } from "@/components/batch/quality-report-dialog";
+import { XImportSummary } from "@/components/batch/x-import-summary";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,14 +28,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import {
-  useBatchHistory,
-  useRetryBatchJobMutation,
-} from "@/hooks/use-batch-uploads";
-import {
-  useReanalyzeAllReviews,
-  useReanalyzeBatchJob,
-} from "@/hooks/use-reanalyze";
+import { useBatchHistory, useRetryBatchJobMutation } from "@/hooks/use-batch-uploads";
+import { useReanalyzeAllReviews, useReanalyzeBatchJob } from "@/hooks/use-reanalyze";
 import { useRoleFlags } from "@/hooks/use-role-flags";
 import { ApiError } from "@/lib/api-client";
 import { useTranslation } from "@/lib/i18n/use-translation";
@@ -175,11 +170,19 @@ function BatchHistoryPageInner() {
             <TableRow>
               <TableHead>{t("analyze.history.col.date")}</TableHead>
               <TableHead>{t("analyze.history.col.file")}</TableHead>
-              <TableHead className="hidden text-right md:table-cell">{t("analyze.history.col.rows")}</TableHead>
+              <TableHead className="hidden text-right md:table-cell">
+                {t("analyze.history.col.rows")}
+              </TableHead>
               <TableHead>{t("analyze.history.col.status")}</TableHead>
-              <TableHead className="hidden text-right md:table-cell">{t("analyze.history.col.succeeded")}</TableHead>
-              <TableHead className="hidden text-right md:table-cell">{t("analyze.history.col.failed")}</TableHead>
-              <TableHead className="hidden text-right md:table-cell">{t("analyze.history.col.tickets")}</TableHead>
+              <TableHead className="hidden text-right md:table-cell">
+                {t("analyze.history.col.succeeded")}
+              </TableHead>
+              <TableHead className="hidden text-right md:table-cell">
+                {t("analyze.history.col.failed")}
+              </TableHead>
+              <TableHead className="hidden text-right md:table-cell">
+                {t("analyze.history.col.tickets")}
+              </TableHead>
               <TableHead />
             </TableRow>
           </TableHeader>
@@ -190,8 +193,9 @@ function BatchHistoryPageInner() {
                   <TableCell className="text-muted-foreground text-xs">
                     {new Date(job.created_at).toLocaleString("tr-TR")}
                   </TableCell>
-                  <TableCell className="max-w-xs truncate font-medium">
-                    {job.file_name}
+                  <TableCell className="max-w-xs font-medium">
+                    <p className="truncate">{job.file_name}</p>
+                    {job.import_meta && <XImportSummary meta={job.import_meta} />}
                   </TableCell>
                   <TableCell className="hidden text-right md:table-cell">
                     {job.total_rows}
@@ -215,8 +219,7 @@ function BatchHistoryPageInner() {
                   </TableCell>
                   <TableCell className="text-right">
                     <span className="inline-flex items-center gap-3">
-                      {(job.status === "failed" ||
-                        job.status === "cancelled") && (
+                      {(job.status === "failed" || job.status === "cancelled") && (
                         <Button
                           variant="link"
                           className="text-primary h-auto gap-1 p-0"
@@ -271,7 +274,9 @@ function BatchHistoryPageInner() {
             onClick={() => history.fetchNextPage()}
             disabled={history.isFetchingNextPage}
           >
-            {history.isFetchingNextPage ? t("analyze.history.loading") : t("analyze.history.loadMore")}
+            {history.isFetchingNextPage
+              ? t("analyze.history.loading")
+              : t("analyze.history.loadMore")}
           </Button>
         </div>
       )}
@@ -284,9 +289,7 @@ function BatchHistoryPageInner() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("analyze.history.reanalyze.confirmTitle")}
-            </AlertDialogTitle>
+            <AlertDialogTitle>{t("analyze.history.reanalyze.confirmTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
               {t("analyze.history.reanalyze.confirmDesc", {
                 // Analiz edilmiş satır sayısı — yeniden analiz toplam
@@ -299,10 +302,7 @@ function BatchHistoryPageInner() {
             <AlertDialogCancel disabled={reanalyze.isPending}>
               {t("analyze.history.reanalyze.cancel")}
             </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleReanalyzeConfirm}
-              disabled={reanalyze.isPending}
-            >
+            <AlertDialogAction onClick={handleReanalyzeConfirm} disabled={reanalyze.isPending}>
               {reanalyze.isPending
                 ? t("analyze.history.reanalyze.submitting")
                 : t("analyze.history.reanalyze.confirm")}
@@ -314,9 +314,7 @@ function BatchHistoryPageInner() {
       <AlertDialog open={reanalyzeAllOpen} onOpenChange={setReanalyzeAllOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("analyze.history.reanalyze.allConfirmTitle")}
-            </AlertDialogTitle>
+            <AlertDialogTitle>{t("analyze.history.reanalyze.allConfirmTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
               {t("analyze.history.reanalyze.allConfirmDesc")}
             </AlertDialogDescription>

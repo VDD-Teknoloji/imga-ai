@@ -1,9 +1,9 @@
 """ "Twitter'dan Çek" entegrasyonu — route seviyesi testler.
 
-Gerçek twitterapi.io çağrısı yok: ``fetch_tweets``/``judge_tweet_relevance``
+Gerçek X API çağrısı yok: ``fetch_tweets``/``judge_tweet_relevance``
 ``imga_api.workers.twitter_fetch`` üzerinden monkeypatch'lenir (ARTIK route
 modülünde değil — 2026-09-02'den beri o zincir arka planda koşuyor). Kapsam:
-  * 503 — IMGA_TWITTERAPI_IO_KEY yapılandırılmamış
+  * 503 — IMGA_X_API_BEARER_TOKEN yapılandırılmamış
   * 202 — mutlu yol: POST anında job_id döner, arka plan işi (elle
     tetiklenir — ``_run_twitter_fetch_worker``) CSV'yi diske yazar +
     Redis ilerleme kaydını "done"a taşır
@@ -21,16 +21,20 @@ import asyncio
 import csv
 from dataclasses import replace
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
+import fakeredis
+import fakeredis.aioredis
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from imga_db.models import User, UserTenantRole
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from imga_api.cache.redis_client import set_redis_client
 from imga_api.main import app
 from imga_api.routes import tenant_twitter
@@ -38,27 +42,21 @@ from imga_api.services import AuditService, UserService
 from imga_api.services.llm_credentials import NoCredentialsError
 from imga_api.services.twitter_brand_service import BrandSearchPlan, RelevanceVerdict
 from imga_api.services.twitter_import import (
-    MAX_QUERY_LENGTH,
     SearchTerms,
     TwitterFetchProgress,
     TwitterFetchResult,
     TwitterTweet,
     _turkish_suffix_forms,
     build_search_query,
-    clean_tweet_text,
     fetch_tweets,
     is_collab_hashtag,
     parse_search_terms,
-    parse_tweet_created_at,
     root_terms,
     tweet_matches_terms,
-    tweet_url_from_item,
 )
+from imga_api.services.x_api import XApi, clean_tweet_text
 from imga_api.workers import batch_analyzer, twitter_fetch
-from imga_db.models import User, UserTenantRole
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from tests.batch_helpers import fetch_job, login_token
+from tests.batch_helpers import fetch_job, login_token, run_worker
 
 # --- Redis ilerleme HASH'i — event-loop'a bağlı olmayan stub ----------
 #
@@ -72,34 +70,19 @@ from tests.batch_helpers import fetch_job, login_token
 # emniyeti şart" dersiyle aynı köke sahip önceki bir kesinti —
 # tenant_twitter git geçmişindeki 4d9d3e8 committeki döngü-bağımsız
 # Redis stub deseni; ikiz bir kopyası test_root_cause_overview.py'de).
-# Bu yüzden fakeredis DEĞİL, bellek-içi düz bir sözlükle çalışan minik
-# bir stub kullanılır — hangi loop'tan çağrıldığı önemsiz.
+# Aynı sunucuyu paylaşan iki ayrı bağlantı ile WATCH/MULTI de sınanır.
 
 
 class _StubRedis:
-    """``workers/twitter_fetch.py``'ın kullandığı tek komut kümesi:
-    HASH (hset mapping=, expire, hgetall). Event-loop'a bağlı hiçbir
-    kaynak açmaz."""
-
     def __init__(self) -> None:
-        self._hashes: dict[str, dict[bytes, bytes]] = {}
+        self.server = fakeredis.FakeServer()
+        self.clients: dict[asyncio.AbstractEventLoop, Any] = {}
 
-    async def hset(self, key: str, mapping: dict[str, object] | None = None) -> int:
-        bucket = self._hashes.setdefault(key, {})
-        added = 0
-        for field, value in (mapping or {}).items():
-            field_b = field.encode() if isinstance(field, str) else field
-            if field_b not in bucket:
-                added += 1
-            bucket[field_b] = str(value).encode()
-        return added
-
-    async def expire(self, key: str, seconds: int) -> bool:
-        del seconds
-        return key in self._hashes
-
-    async def hgetall(self, key: str) -> dict[bytes, bytes]:
-        return dict(self._hashes.get(key, {}))
+    def __getattr__(self, name: str) -> Any:
+        loop = asyncio.get_running_loop()
+        if loop not in self.clients:
+            self.clients[loop] = fakeredis.aioredis.FakeRedis(server=self.server)
+        return getattr(self.clients[loop], name)
 
 
 @pytest.fixture(autouse=True)
@@ -116,13 +99,13 @@ def _twitter_fetch_redis_stub() -> Any:
 
 
 def test_build_search_query_quotes_term_and_filters() -> None:
-    q = build_search_query("Navlungo", None)
-    assert q == '"Navlungo" lang:tr -filter:retweets'
+    q = build_search_query("Ornekmarka", None)
+    assert q == '"Ornekmarka" lang:tr -is:retweet'
 
 
 def test_build_search_query_excludes_official_handle() -> None:
-    q = build_search_query("Navlungo", "@navlungo")
-    assert q == '"Navlungo" -from:navlungo lang:tr -filter:retweets'
+    q = build_search_query("Ornekmarka", "@ornekmarka")
+    assert q == '"Ornekmarka" -from:ornekmarka lang:tr -is:retweet'
 
 
 def test_parse_search_terms_splits_positive_and_negative() -> None:
@@ -138,8 +121,7 @@ def test_parse_search_terms_all_negative_has_no_positive() -> None:
 def test_build_search_query_multi_term_or_group_and_negatives() -> None:
     q = build_search_query("karaca tencere, @karacaonline, -cem karaca", "karacaonline")
     assert q == (
-        '("karaca tencere" OR @karacaonline) -"cem karaca" '
-        "-from:karacaonline lang:tr -filter:retweets"
+        '("karaca tencere" OR @karacaonline) -"cem karaca" -from:karacaonline lang:tr -is:retweet'
     )
 
 
@@ -160,14 +142,13 @@ def test_build_search_query_root_brand_term_is_replaced_by_suffixed_forms() -> N
         "#karaca",
     ):
         assert form in q, form
-    assert q.endswith('-"cem karaca" -from:karacaonline lang:tr -filter:retweets')
-    assert len(q) <= MAX_QUERY_LENGTH
+    assert q.endswith('-"cem karaca" -from:karacaonline lang:tr -is:retweet')
 
 
 def test_build_search_query_single_bare_term_is_unchanged() -> None:
     # Kök tespiti başka bir pozitif terim ister — tek başına "karaca"
     # (kullanıcı bilinçli yazdıysa) eski davranışıyla kalır.
-    assert build_search_query("karaca", None) == '"karaca" lang:tr -filter:retweets'
+    assert build_search_query("karaca", None) == '"karaca" lang:tr -is:retweet'
 
 
 def test_turkish_suffix_forms_vowel_harmony_and_hardening() -> None:
@@ -182,7 +163,7 @@ def test_turkish_suffix_forms_vowel_harmony_and_hardening() -> None:
 
 def test_root_terms_requires_single_word_prefix_of_another_positive() -> None:
     assert root_terms(("karaca", "karaca home", "@karacaonline")) == {"karaca"}
-    assert root_terms(("navlungo", "@navlungo")) == set()
+    assert root_terms(("ornekmarka", "@ornekmarka")) == set()
     assert root_terms(("karaca home", "karaca tencere")) == set()
 
 
@@ -300,128 +281,20 @@ def test_non_strict_match_accepts_raw_link_and_mention_substrings(term: str, pos
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("strict", "filtered_out"), [(True, 3), (False, 0)])
 async def test_fetch_tweets_counts_strict_matches_only_when_requested(
-    monkeypatch: pytest.MonkeyPatch, strict: bool, filtered_out: int
+    strict: bool, filtered_out: int
 ) -> None:
     texts = ["destroy yazıyor", "selam @x_troy", "troy konseri", "Troy kart çalışıyor"]
-    page = {"tweets": [{"text": text} for text in texts]}
+    page = {"data": [{"id": str(i), "text": text} for i, text in enumerate(texts)], "meta": {}}
     transport = httpx.MockTransport(lambda _request: httpx.Response(200, json=page))
-    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
-
-    result = await fetch_tweets(api_key="k", term="troy, -konser", count=10, strict_match=strict)
+    result = await fetch_tweets(
+        provider=XApi("stub", transport=transport),
+        period_days=7,
+        term="troy, -konser",
+        count=10,
+        strict_match=strict,
+    )
     assert result.filtered_out == filtered_out
     assert [tweet.text for tweet in result.tweets] == (texts[-1:] if strict else texts)
-
-
-def test_tweet_url_from_item_strips_handle_via_id() -> None:
-    # KVKK: id sayısalsa hesap adı hiç okunmaz, url alanı yok sayılır.
-    assert (
-        tweet_url_from_item({"url": "https://x.com/handle/status/1", "id": "1"})
-        == "https://x.com/i/web/status/1"
-    )
-    assert tweet_url_from_item({"id": "2092540287411159128"}) == (
-        "https://x.com/i/web/status/2092540287411159128"
-    )
-
-
-def test_tweet_url_from_item_extracts_id_from_url_when_id_missing() -> None:
-    # id eksik/sayısal değilse url'deki status id'si regex ile çıkarılır
-    # ama hesap adı ("handle" kısmı) sonuca hiç taşınmaz.
-    assert (
-        tweet_url_from_item({"url": "https://x.com/handle/status/42", "id": "abc"})
-        == "https://x.com/i/web/status/42"
-    )
-    assert (
-        tweet_url_from_item({"url": "https://twitter.com/handle/status/7"})
-        == "https://x.com/i/web/status/7"
-    )
-    assert tweet_url_from_item({"url": "https://x.com/handle/status/not-a-number"}) is None
-    assert tweet_url_from_item({"id": "abc"}) is None
-    assert tweet_url_from_item({}) is None
-
-
-@pytest.mark.asyncio
-async def test_fetch_tweets_filters_noise_and_keeps_url(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Yazar adıyla eşleşen gürültü elenir, markaya yazılan yanıt ve
-    metninde terim geçen gönderi bağlantısıyla kalır."""
-    page = {
-        "tweets": [
-            {
-                "id": "1",
-                "url": "https://x.com/tugce/status/1",
-                "text": "ÖSYMyi de akademiye al sayın @Yusuf__Tekin",
-                "createdAt": "Wed Aug 26 09:10:56 +0000 2026",
-                "author": {"userName": "tugce", "name": "Tuğçe Karaca"},
-            },
-            {
-                "id": "2",
-                "url": "https://x.com/musteri/status/2",
-                "text": "@karacaonline tencerenin dibi 2 ayda tuttu https://t.co/x",
-                "createdAt": "Wed Aug 26 09:00:00 +0000 2026",
-                "inReplyToUsername": "karacaonline",
-                # Migration 0049 — engagement counts, one absent
-                # (replyCount) and one malformed (viewCount) to hit the
-                # None path alongside the happy-path ints.
-                "likeCount": 12,
-                "retweetCount": 3,
-                "viewCount": "not-a-number",
-            },
-            {
-                "id": "3",
-                "text": "Karaca'nın porselenleri gerçekten kaliteli",
-                "createdAt": "2026-08-26T08:00:00Z",
-                "likeCount": 0,
-                "retweetCount": 0,
-                "replyCount": 0,
-                "viewCount": 99,
-            },
-        ],
-        "has_next_page": False,
-        "next_cursor": "",
-    }
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.headers["x-api-key"] == "k"
-        assert request.url.params["queryType"] == "Latest"
-        return httpx.Response(200, json=page)
-
-    transport = httpx.MockTransport(handler)
-    real_client = httpx.AsyncClient
-
-    def patched_client(**kwargs: object) -> httpx.AsyncClient:
-        return real_client(transport=transport, **kwargs)  # type: ignore[arg-type]
-
-    # twitter_import modülü ``httpx.AsyncClient(...)`` diye çağırır; aynı
-    # modül nesnesi olduğundan httpx üzerinde yamalamak yeterli.
-    monkeypatch.setattr(httpx, "AsyncClient", patched_client)
-
-    result = await fetch_tweets(api_key="k", term="karaca", count=10, exclude_handle="karacaonline")
-    assert result.fetched_total == 3
-    assert result.filtered_out == 1
-    assert result.exhausted is True
-    assert [t.text for t in result.tweets] == [
-        "tencerenin dibi 2 ayda tuttu",
-        "Karaca'nın porselenleri gerçekten kaliteli",
-    ]
-    # id alanı sayısal olduğundan, item["url"]'deki "musteri" hesap
-    # adı çıktıya hiç taşınmaz (KVKK) — her iki gönderi de kanonik,
-    # hesap adı içermeyen bağlantıyla döner.
-    assert result.tweets[0].url == "https://x.com/i/web/status/2"
-    assert result.tweets[1].url == "https://x.com/i/web/status/3"
-    assert result.tweets[1].created_at == datetime(2026, 8, 26, 8, 0, tzinfo=UTC)
-    # Migration 0049 — likeCount/retweetCount parsed; absent replyCount
-    # and malformed viewCount both fall back to None (tolerant, never
-    # raises). Second tweet: all four counts present, including the
-    # legitimate 0 case (must NOT be confused with "absent").
-    assert result.tweets[0].like_count == 12
-    assert result.tweets[0].retweet_count == 3
-    assert result.tweets[0].reply_count is None
-    assert result.tweets[0].view_count is None
-    assert result.tweets[1].like_count == 0
-    assert result.tweets[1].retweet_count == 0
-    assert result.tweets[1].reply_count == 0
-    assert result.tweets[1].view_count == 99
 
 
 # --- birim: #işbirliği/#reklam ön-filtresi ---------------------------
@@ -461,129 +334,129 @@ def test_is_collab_hashtag_false_without_hashtag() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fetch_tweets_excludes_collab_hashtag_before_relevance_filter(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """İşbirliği etiketli gönderi hakeme hiç gitmeden ``excluded_collab``a
-    sayılır — aynı gönderi konu dışı da olsa ``filtered_out``a DEĞİL."""
-    page = {
-        "tweets": [
-            {
-                "id": "1",
-                "text": "Karaca ürünü harika #işbirliği",
-                "createdAt": "2026-08-26T08:00:00Z",
-            },
-            {"id": "2", "text": "Karaca ürünü berbat geldi", "createdAt": "2026-08-26T09:00:00Z"},
-        ],
-        "has_next_page": False,
-        "next_cursor": "",
-    }
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=page)
-
-    transport = httpx.MockTransport(handler)
-    real_client = httpx.AsyncClient
-
-    def patched_client(**kwargs: object) -> httpx.AsyncClient:
-        return real_client(transport=transport, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(httpx, "AsyncClient", patched_client)
-
-    result = await fetch_tweets(api_key="k", term="karaca", count=10)
-    assert result.excluded_collab == 1
-    assert result.filtered_out == 0
-    assert [t.text for t in result.tweets] == ["Karaca ürünü berbat geldi"]
-
-
-@pytest.mark.asyncio
-async def test_fetch_tweets_on_page_hook_reports_running_progress(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``on_page`` her sayfa sonunda (son sayfa dahil) bir kez çağrılır;
-    en eski/en yeni tarih çalışırken güncellenir."""
-    pages = [
-        {
-            "tweets": [
-                {"id": "1", "text": "Karaca ürünü harika", "createdAt": "2026-08-20T10:00:00Z"}
-            ],
-            "has_next_page": True,
-            "next_cursor": "c2",
-        },
-        {
-            "tweets": [
-                {"id": "2", "text": "Karaca kargo geç geldi", "createdAt": "2026-08-25T10:00:00Z"}
-            ],
-            "has_next_page": False,
-            "next_cursor": "",
-        },
+async def test_post_id_filters_progress_and_accounting() -> None:
+    data = [
+        {"id": "1", "text": "@B @Shop Marka teslimat kötü", "author_id": "42"},
+        {"id": "2", "text": "Marka teslimat kötü", "author_id": "43"},
+        {"id": "1", "text": "Marka değişen metin"},
+        {"id": "3", "text": "Marka zaten kayıtlı"},
+        {"id": "4", "text": "Marka repost", "referenced_posts": [{"type": "reposted"}]},
+        {"id": "5", "text": "@Shop ok"},
+        {"id": "6", "text": "ilgisiz"},
+        {"id": "7", "text": "Marka is good", "lang": "en"},
+        {"id": "8", "text": "#reklam ilgisiz"},
+        {"text": "Marka kimliksiz"},
     ]
-    responses = iter(pages)
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=next(responses))
-
-    transport = httpx.MockTransport(handler)
-    real_client = httpx.AsyncClient
-
-    def patched_client(**kwargs: object) -> httpx.AsyncClient:
-        return real_client(transport=transport, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(httpx, "AsyncClient", patched_client)
-
-    snapshots: list[TwitterFetchProgress] = []
-
-    async def on_page(progress: TwitterFetchProgress) -> None:
-        snapshots.append(progress)
-
-    result = await fetch_tweets(api_key="k", term="karaca", count=10, on_page=on_page)
-    assert [s.pages_done for s in snapshots] == [1, 2]
-    assert snapshots[-1].tweets_found == 2
-    assert snapshots[-1].oldest_tweet_at == datetime(2026, 8, 20, 10, 0, tzinfo=UTC)
-    assert snapshots[-1].newest_tweet_at == datetime(2026, 8, 25, 10, 0, tzinfo=UTC)
-    assert result.oldest_tweet_at == snapshots[-1].oldest_tweet_at
-    assert result.newest_tweet_at == snapshots[-1].newest_tweet_at
-
-
-@pytest.mark.asyncio
-async def test_fetch_tweets_on_page_hook_exception_is_swallowed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Kanca bir istisna fırlatsa bile çekim durmaz, sonuç eksiksiz döner."""
     page = {
-        "tweets": [{"id": "1", "text": "Karaca ürünü harika", "createdAt": "2026-08-26T08:00:00Z"}],
-        "has_next_page": False,
-        "next_cursor": "",
+        "data": data,
+        "meta": {},
+        "includes": {
+            "users": [
+                {"id": "42", "username": "UserOne", "name": "Ada"},
+                {"id": "43", "username": "UserTwo"},
+            ]
+        },
     }
+    provider = XApi("stub", transport=httpx.MockTransport(lambda _: httpx.Response(200, json=page)))
+    progress: list[TwitterFetchProgress] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=page)
+    async def on_page(update: TwitterFetchProgress) -> None:
+        progress.append(update)
+        raise RuntimeError("progress write failed")
 
-    transport = httpx.MockTransport(handler)
-    real_client = httpx.AsyncClient
+    async def existing(ids: set[str]) -> set[str]:
+        return ids & {"3"}
 
-    def patched_client(**kwargs: object) -> httpx.AsyncClient:
-        return real_client(transport=transport, **kwargs)  # type: ignore[arg-type]
+    result = await fetch_tweets(
+        provider=provider,
+        term="marka",
+        count=10,
+        period_days=7,
+        exclude_handle="Shop",
+        on_page=on_page,
+        lookup_existing=existing,
+    )
+    assert [t.id for t in result.tweets] == ["1", "2"]
+    assert [t.text for t in result.tweets] == ["Marka teslimat kötü"] * 2
+    assert result.tweets[0].leading_mentions == ["@B", "@Shop"]
+    assert result.tweets[0].author_handle == "UserOne"
+    assert result.tweets[0].author_name == "Ada"
+    assert result.tweets[0].author_id == "42"
+    assert progress[0].tweets_found == 2
+    assert progress[0].excluded_collab == progress[0].filtered_out == 1
+    meta = result.accounting(requested=10, accepted=1, price=0.01)
+    assert meta["estimated_cost_usd"] == 0.1
+    assert meta["endpoint"] == "recent"
+    assert meta["dropped"] == {
+        "already_imported": 1,
+        "duplicate": 1,
+        "retweet": 1,
+        "too_short": 1,
+        "language": 1,
+        "relevance": 1,
+        "collab": 1,
+        "ai": 1,
+        "invalid": 1,
+        "over_target": 0,
+    }
+    assert meta["fetched"] == 1 + sum(result.dropped.values()) + 1
 
-    monkeypatch.setattr(httpx, "AsyncClient", patched_client)
 
-    async def bad_hook(progress: TwitterFetchProgress) -> None:
-        raise RuntimeError("boom")
+async def test_late_rate_limit_keeps_paid_results_and_retry_time() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if "next_token" in request.url.params:
+            return httpx.Response(429, headers={"retry-after": "40"})
+        return httpx.Response(
+            200,
+            json={"data": [{"id": "123", "text": "Kargo gelmedi"}], "meta": {"next_token": "next"}},
+        )
 
-    result = await fetch_tweets(api_key="k", term="karaca", count=10, on_page=bad_hook)
-    assert len(result.tweets) == 1
+    result = await fetch_tweets(
+        provider=XApi("stub", transport=httpx.MockTransport(respond)),
+        term="kargo",
+        count=10,
+        period_days=7,
+    )
+    meta = result.accounting(10, len(result.tweets), 0.01)
+    assert meta["accepted"] == meta["fetched"] == 1
+    assert meta["estimated_cost_usd"] == 0.01
+    assert meta["provider_error"] == "rate_limited"
+    assert result.retry_at and meta["retry_at"] == result.retry_at.isoformat()
+
+
+async def test_read_guard_accounts_for_every_paid_post() -> None:
+    def page(request: httpx.Request) -> httpx.Response:
+        n = int(request.url.params.get("next_token", "0"))
+        assert n < 3
+        return httpx.Response(
+            200,
+            json={
+                "data": [{"id": str(i + n * 10), "text": "diğer"} for i in range(10)],
+                "meta": {"next_token": str(n + 1)},
+            },
+        )
+
+    result = await fetch_tweets(
+        provider=XApi("stub", transport=httpx.MockTransport(page)),
+        term="marka",
+        count=10,
+        period_days=7,
+    )
+    meta = result.accounting(10, 0, 0.005)
+    assert meta["bound_reached"] is True
+    assert meta["fetched"] == meta["read_limit"] == 30
+    assert meta["estimated_cost_usd"] == 0.15
+    assert result.dropped["relevance"] == 30
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("blocked_page", [1, 2, None])
-async def test_fetch_tweets_page_deadline(
-    monkeypatch: pytest.MonkeyPatch, blocked_page: int | None
-) -> None:
+async def test_fetch_tweets_page_deadline(blocked_page: int | None) -> None:
     cursors: list[str | None] = []
     cancelled: list[int] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        cursor = request.url.params.get("cursor")
+        cursor = request.url.params.get("next_token")
         cursors.append(cursor)
         page = 1 if cursor is None else 2
         if page == blocked_page:
@@ -595,17 +468,16 @@ async def test_fetch_tweets_page_deadline(
         return httpx.Response(
             200,
             json={
-                "tweets": [{"text": f"Karaca yorumu {page}"}],
-                "has_next_page": page == 1,
-                "next_cursor": "c2" if page == 1 else "",
+                "data": [{"id": str(page), "text": f"Karaca yorumu {page}"}],
+                "meta": {"next_token": "c2"} if page == 1 else {},
             },
         )
 
-    transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
-    monkeypatch.setattr("imga_api.services.twitter_import.PAGE_DELAY_SECONDS", 0)
+    provider = XApi("stub", transport=httpx.MockTransport(handler))
     deadline = asyncio.get_running_loop().time() + 0.1 if blocked_page else None
-    fetch = fetch_tweets(api_key="k", term="karaca", count=10, deadline=deadline)
+    fetch = fetch_tweets(
+        provider=provider, period_days=7, term="karaca", count=10, deadline=deadline
+    )
     if blocked_page == 1:
         with pytest.raises(TimeoutError):
             await fetch
@@ -621,24 +493,27 @@ async def test_fetch_tweets_page_deadline(
             assert result.pages == result.fetched_total == 2
             assert [t.text for t in result.tweets] == ["Karaca yorumu 1", "Karaca yorumu 2"]
             assert result.exhausted
-            assert result == await fetch_tweets(api_key="k", term="karaca", count=10)
+            assert (
+                result.tweets
+                == (
+                    await fetch_tweets(provider=provider, period_days=7, term="karaca", count=10)
+                ).tweets
+            )
             assert cursors == [None, "c2"] * 2
     assert cancelled == ([blocked_page] if blocked_page else [])
 
 
 @pytest.mark.asyncio
-async def test_fetch_tweets_expired_deadline_requests_no_page(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_fetch_tweets_expired_deadline_requests_no_page() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         pytest.fail("expired collection started a page")
 
-    monkeypatch.setattr(
-        httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(handler))
-    )
     with pytest.raises(TimeoutError):
         await fetch_tweets(
-            api_key="k", term="karaca", count=10, deadline=asyncio.get_running_loop().time()
+            provider=XApi("stub", transport=httpx.MockTransport(handler)),
+            term="karaca",
+            count=10,
+            deadline=asyncio.get_running_loop().time(),
         )
 
 
@@ -647,27 +522,9 @@ def test_clean_tweet_text_strips_urls_and_leading_mentions() -> None:
     assert clean_tweet_text(raw) == "Paket hâlâ gelmedi çok kötü"
 
 
-def test_parse_tweet_created_at_twitter_classic_format() -> None:
-    parsed = parse_tweet_created_at("Tue Dec 10 07:00:30 +0000 2024")
-    assert parsed == datetime(2024, 12, 10, 7, 0, 30, tzinfo=UTC)
-
-
-def test_parse_tweet_created_at_iso_fallback() -> None:
-    parsed = parse_tweet_created_at("2026-05-12T10:30:00Z")
-    assert parsed == datetime(2026, 5, 12, 10, 30, tzinfo=UTC)
-
-
-@pytest.mark.parametrize("raw", [None, "", "bilinmeyen"])
-def test_parse_tweet_created_at_unparseable_is_none(raw: object) -> None:
-    assert parse_tweet_created_at(raw) is None
-
-
-# --- route yardımcıları ----------------------------------------------
-
-
 def _enable_key(client: TestClient) -> None:
     test_app = client.app  # type: ignore[attr-defined]
-    test_app.state.settings = replace(test_app.state.settings, twitterapi_io_key="test-key")
+    test_app.state.settings = replace(test_app.state.settings, x_api_bearer_token="test-key")
 
 
 def _post(client: TestClient, token: str, payload: dict[str, object]) -> httpx.Response:
@@ -709,7 +566,6 @@ async def _run_twitter_fetch_worker(client: TestClient, entry: dict[str, Any]) -
     call_args = entry["kwargs"]["args"]
     call_kwargs = entry["kwargs"]["kwargs"]
     job_id, tenant_id, payload, _stale_context = call_args
-    api_key = call_kwargs["api_key"]
 
     test_app = client.app  # type: ignore[attr-defined]
     pipeline = test_app.state.pipeline
@@ -722,7 +578,7 @@ async def _run_twitter_fetch_worker(client: TestClient, entry: dict[str, Any]) -
     )
     try:
         await twitter_fetch.process_twitter_fetch_job(
-            job_id, tenant_id, payload, context, api_key=api_key
+            job_id, tenant_id, payload, context, **call_kwargs
         )
     finally:
         await context.dispose()
@@ -762,8 +618,20 @@ async def test_twitter_import_requires_configuration(
 ) -> None:
     user, tid, pw = semi_auto_tenant
     token = login_token(batch_client, user.email, pw, tid)
-    r = _post(batch_client, token, {"term": "Navlungo"})
+    r = _post(batch_client, token, {"term": "Ornekmarka"})
     assert r.status_code == 503, r.text
+    assert "IMGA_X_API_BEARER_TOKEN" in r.text
+    app.state.settings = replace(
+        app.state.settings, x_api_bearer_token="stub", x_api_price_per_post_usd=0.012
+    )
+    config = batch_client.get(
+        "/tenants/me/analyze/twitter-import/config", headers={"Authorization": f"Bearer {token}"}
+    )
+    values = config.json()
+    assert values["configured"] is True and values["price_per_post_usd"] == 0.012
+    assert values["daily_limit"] == values["daily_remaining"] == 10_000
+    assert datetime.fromisoformat(values["reset_at"]).hour == 0
+    assert _post(batch_client, token, {"term": "Ornekmarka", "period_days": 8}).status_code == 422
 
 
 @pytest.mark.asyncio
@@ -777,36 +645,33 @@ async def test_twitter_import_happy_path(
     token = login_token(batch_client, user.email, pw, tid)
     _enable_key(batch_client)
 
-    async def fake_fetch(
-        *,
-        api_key: str,
-        term: str,
-        count: int,
-        exclude_handle: str | None = None,
-        on_page: object = None,
-    ) -> TwitterFetchResult:
-        assert api_key == "test-key"
-        assert term == "Navlungo"
-        assert count == 100
-        return TwitterFetchResult(
-            tweets=[
-                TwitterTweet(
-                    text="kargo çok iyi geldi",
-                    created_at=datetime(2026, 5, 12, 8, 15, tzinfo=UTC),
-                    url="https://x.com/i/web/status/123",
-                ),
-                TwitterTweet(text="teslimat kötü ve geç", created_at=None),
-            ],
-            fetched_total=3,
-            pages=1,
-            exhausted=True,
-            filtered_out=1,
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/all")
+        assert request.url.params["query"] == build_search_query("Ornekmarka", None)
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "123",
+                        "text": "@Ornekmarka @Kargo kargo çok iyi geldi",
+                        "created_at": "2026-05-12T08:15:00Z",
+                        "author_id": "55",
+                    },
+                    {"id": "124", "text": "@Ornekmarka teslimat kötü ve geç"},
+                    {"id": "125", "text": "başka konu"},
+                ],
+                "meta": {"result_count": 3},
+                "includes": {"users": [{"id": "55", "username": "CaseUser", "name": "Ad Soyad"}]},
+            },
         )
 
-    monkeypatch.setattr(twitter_fetch, "fetch_tweets", fake_fetch)
+    monkeypatch.setattr(
+        tenant_twitter, "XApi", lambda _: XApi("stub", transport=httpx.MockTransport(respond))
+    )
     monkeypatch.setattr(twitter_fetch, "judge_tweet_relevance", _keep_all_judge)
 
-    r = _post(batch_client, token, {"term": "Navlungo", "count": 100})
+    r = _post(batch_client, token, {"term": "Ornekmarka", "count": 100})
     assert r.status_code == 202, r.text
     body = r.json()
     assert body["status"] == "queued"
@@ -816,6 +681,8 @@ async def test_twitter_import_happy_path(
     status_body = _get_job(batch_client, token, job_id).json()
     assert status_body["status"] == "queued"
     assert status_body["requested"] == 100
+    conflict = _post(batch_client, token, {"term": "örnek"})
+    assert conflict.status_code == 409 and conflict.json()["detail"]["code"] == "fetch_active"
 
     scheduler = app.state.batch_scheduler
     assert len(scheduler.added) == 1
@@ -838,10 +705,12 @@ async def test_twitter_import_happy_path(
     # okuyacağı gerçek CSV.
     job = await fetch_job(admin_session, UUID(batch_job_id))
     assert job.status == "queued"
+    assert scheduler.added[-1]["args"][0] is batch_analyzer.process_batch_job
+    assert scheduler.added[-1]["kwargs"]["args"][0] == job.id
     assert job.total_rows == 2
     assert job.text_column == "yorum"
     assert job.source_column == "kaynak"
-    assert job.file_name == "twitter-navlungo.csv"
+    assert job.file_name == "twitter-ornekmarka.csv"
     file_path = Path(job.file_path)
     assert file_path.exists()
     with file_path.open(encoding="utf-8-sig", newline="") as fh:
@@ -855,23 +724,55 @@ async def test_twitter_import_happy_path(
         "retweet",
         "yanıt",
         "görüntülenme",
+        "author_handle",
+        "customer_external_id",
+        "author_id",
+        "author_name",
+        "leading_mentions",
     ]
     assert rows[1] == [
         "kargo çok iyi geldi",
         "2026-05-12T08:15:00+00:00",
         "twitter",
-        "https://x.com/i/web/status/123",
+        "https://x.com/CaseUser/status/123",
         "",
         "",
         "",
         "",
+        "CaseUser",
+        "x-@caseuser",
+        "55",
+        "Ad Soyad",
+        "@Ornekmarka @Kargo",
     ]
-    # Tarihi çözülemeyen tweet boş 'tarih' hücresiyle iner — parser
-    # bunu None'a çevirir, satır yine analiz edilir. Bağlantısız tweet
-    # de boş 'bağlantı' hücresiyle iner; bu fake_fetch hiçbir sayaç
-    # vermediği için dört yeni kolon da boş kalır (migration 0049).
-    assert rows[2] == ["teslimat kötü ve geç", "", "twitter", "", "", "", "", ""]
+    assert rows[2] == [
+        "teslimat kötü ve geç",
+        "",
+        "twitter",
+        "https://x.com/i/web/status/124",
+        *[""] * 8,
+        "@Ornekmarka",
+    ]
+    meta = status_body["import_meta"]
+    assert job.import_meta == meta
+    assert meta["fetched"] == meta["accepted"] + sum(meta["dropped"].values())
+    assert meta["accepted"] == 2
+    assert meta["period_days"] == 90 and not meta["daily_limit_reached"]
+    config = batch_client.get(
+        "/tenants/me/analyze/twitter-import/config", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert config.json()["daily_remaining"] == 9_997
+    assert meta["endpoint"] == "all"
+    assert meta["query"] == build_search_query("Ornekmarka", None)
+    assert meta["oldest_at"] == meta["newest_at"] == "2026-05-12T08:15:00+00:00"
     assert len(rows) == 3
+    await run_worker(batch_client, UUID(batch_job_id))
+    repeated = _post(batch_client, token, {"term": "Ornekmarka", "count": 100})
+    await _run_twitter_fetch_worker(batch_client, scheduler.added[-1])
+    second = _get_job(batch_client, token, repeated.json()["job_id"]).json()["import_meta"]
+    assert second["accepted"] == 0
+    assert second["dropped"]["already_imported"] == 2
+    assert second["fetched"] == sum(second["dropped"].values())
 
 
 @pytest.mark.asyncio
@@ -891,7 +792,7 @@ async def test_twitter_import_dispatches_via_arq_when_available_and_never_leaks_
     arq_pool.enqueue_job.return_value = SimpleNamespace(job_id="arq-job-1")
     test_app.state.arq_pool = arq_pool
     try:
-        r = _post(batch_client, token, {"term": "Navlungo", "count": 50})
+        r = _post(batch_client, token, {"term": "Ornekmarka", "count": 50, "period_days": 365})
         assert r.status_code == 202, r.text
         job_id = r.json()["job_id"]
 
@@ -900,8 +801,9 @@ async def test_twitter_import_dispatches_via_arq_when_available_and_never_leaks_
         assert call_args[0] == "process_twitter_fetch_task"
         assert call_args[1] == job_id
         assert call_args[2] == str(tid)
-        assert call_args[3] == "Navlungo"
+        assert call_args[3] == "Ornekmarka"
         assert call_args[4] == 50
+        assert call_args[-1] == 365
         assert "test-key" not in call_args
         assert call_kwargs["_job_id"] == f"twitter-fetch:{job_id}"
         assert call_kwargs["_queue_name"] == "imga-batch"
@@ -966,6 +868,9 @@ async def test_twitter_import_ai_judge_drops_irrelevant_and_reports_counts(
     assert status_body["fetched_total"] == 5
     assert status_body["filtered_out"] == 3
     assert status_body["filtered_by_ai"] == 1
+    meta = status_body["import_meta"]
+    assert meta["dropped"]["ai"] == 1
+    assert meta["fetched"] == meta["accepted"] + sum(meta["dropped"].values())
     assert status_body["ai_check_skipped"] is False
     # Hakem HAM metni görür (mention atılmamış), plan bağlamı geçer.
     assert captured["tweets"] == [
@@ -1142,7 +1047,7 @@ async def test_twitter_plan_returns_term_and_query_preview(
     assert body["term"] == "karaca tencere, @karacaonline, -cem karaca, -hidayet karaca"
     assert body["query_preview"] == (
         '("karaca tencere" OR @karacaonline) -"cem karaca" -"hidayet karaca" '
-        "-from:karacaonline lang:tr -filter:retweets"
+        "-from:karacaonline lang:tr -is:retweet"
     )
     assert body["bare_name_ambiguous"] is True
     assert body["handle"] == "karacaonline"
@@ -1188,14 +1093,7 @@ async def test_twitter_import_empty_results_marks_job_failed(
     token = login_token(batch_client, user.email, pw, tid)
     _enable_key(batch_client)
 
-    async def fake_fetch(
-        *,
-        api_key: str,
-        term: str,
-        count: int,
-        exclude_handle: str | None = None,
-        on_page: object = None,
-    ) -> TwitterFetchResult:
+    async def fake_fetch(**kwargs: object) -> TwitterFetchResult:
         return TwitterFetchResult(tweets=[], fetched_total=0, pages=1, exhausted=True)
 
     monkeypatch.setattr(twitter_fetch, "fetch_tweets", fake_fetch)
@@ -1233,7 +1131,7 @@ async def test_twitter_import_viewer_forbidden(
     try:
         token = login_token(batch_client, viewer_email, plain, tid)
         _enable_key(batch_client)
-        r = _post(batch_client, token, {"term": "Navlungo"})
+        r = _post(batch_client, token, {"term": "Ornekmarka"})
         assert r.status_code == 403, r.text
     finally:
         from sqlalchemy import text as sql_text
