@@ -20,9 +20,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from imga_api.auth_deps import CurrentUser, bind_tenant, require_role
+from imga_api.auth_deps import CurrentUser, bind_tenant, require_role, require_super_admin
 from imga_api.db_deps import get_app_session
 from imga_api.dependencies import get_review_service
+from imga_api.routes.category_expert import expert_transaction
 from imga_api.routes.tenant_batch import BatchJobResponse, dispatch_reanalysis
 from imga_api.services import (
     CategoryNotConfiguredError,
@@ -31,6 +32,7 @@ from imga_api.services import (
     ReviewService,
     reanalysis_service,
 )
+from imga_api.services.category_expert import CategoryExplanation, explain_category
 from imga_api.services.correction_service import (
     CorrectionError,
     CorrectionService,
@@ -726,6 +728,30 @@ async def review_summary(
         service = ReviewListService(app_session)
         summary = await service.summarize(tenant_id=tenant_id, filters=filters)
     return _to_summary_response(summary)
+
+
+class CategoryExplanationRequest(BaseModel):
+    force: bool = False
+
+
+@router.post("/{review_id}/category-explanation", response_model_exclude_none=True)
+async def category_explanation(
+    review_id: UUID,
+    request: Request,
+    current: Annotated[CurrentUser, Depends(require_super_admin)],
+    app_session: Annotated[AsyncSession, Depends(get_app_session)],
+    body: CategoryExplanationRequest | None = None,
+) -> CategoryExplanation:
+    tenant_id = _require_active_tenant(current)
+    async with expert_transaction(app_session, current):
+        return await explain_category(
+            app_session,
+            tenant_id,
+            current.user_id,
+            review_id,
+            force=body.force if body else False,
+            request_id=getattr(request.state, "request_id", None),
+        )
 
 
 @router.get(

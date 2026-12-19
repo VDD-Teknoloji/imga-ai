@@ -6,6 +6,7 @@ import { useParams, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { toast } from "sonner";
 
+import { ReviewCategoryExpert } from "@/components/reviews/category-explanation";
 import { CorrectReviewDialog } from "@/components/reviews/correct-review-dialog";
 import { OverrideStack } from "@/components/reviews/override-display";
 import { ReviewCustomerLinks, ReviewText, XPostNotice } from "@/components/reviews/review-customer";
@@ -23,6 +24,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useCategories } from "@/hooks/use-categories";
+import { explanationKey } from "@/hooks/use-category-expert";
 import { useReanalyzeReview } from "@/hooks/use-reanalyze";
 import { useRoleFlags } from "@/hooks/use-role-flags";
 import { useManualPromoteReview, useReviewDetail, type ReviewFacts } from "@/hooks/use-reviews";
@@ -116,10 +118,28 @@ function ReviewDetailInner() {
   const promote = useManualPromoteReview();
   const reanalyze = useReanalyzeReview();
   const [reanalyzeOpen, setReanalyzeOpen] = useState(false);
-  const { isAdmin } = useRoleFlags();
+  const { isAdmin, isSuperAdmin } = useRoleFlags();
   const categories = useCategories();
   const categoryLabelFor = (code: string): string =>
     categories.data?.find((c) => c.code === code)?.label_tr ?? code;
+  const classification = detail.data && explanationKey(detail.data);
+  const category = detail.data && (
+    <div>
+      <p className="text-muted-foreground text-xs">{t("reviews.detail.category")}</p>
+      <p className="text-sm">{categoryLabelFor(detail.data.categorization.primary)}</p>
+    </div>
+  );
+  const correction = detail.data && (
+    <CorrectReviewDialog
+      key={classification}
+      reviewId={detail.data.id}
+      currentSentiment={detail.data.sentiment.label}
+      currentCategory={detail.data.categorization.primary}
+      currentScore={detail.data.sentiment.final_score}
+      currentExperienceType={detail.data.experience_type ?? null}
+      currentPerspectiveCode={detail.data.company_perspective.code}
+    />
+  );
   // Deneyim tipi backend alanından okunur; eski satırlarda alan yok,
   // effectiveExperience kategori yedeğine düşer, o da boşsa "—".
   const experienceLabel = (kind: ExperienceType | null): string =>
@@ -258,9 +278,9 @@ function ReviewDetailInner() {
           </Card>
 
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
               <CardTitle className="text-base">{t("reviews.detail.analysis")}</CardTitle>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {/* F2 (2026-09-01) — satır bazlı yeniden analiz. Uç
                     _TenantAdmin'e kapalı (maliyetli iş), bu yüzden düğme
                     de yalnız yöneticide görünür — analist görüp 403
@@ -286,14 +306,7 @@ function ReviewDetailInner() {
                 {/* Sprint 11.0 — düzeltme-geri-besleme girişi. Yanlış
                     karar buradan düzeltilir; sistem benzer yorumlarda
                     düzeltmeyi örnek alır. */}
-                <CorrectReviewDialog
-                  reviewId={detail.data.id}
-                  currentSentiment={detail.data.sentiment.label}
-                  currentCategory={detail.data.categorization.primary}
-                  currentScore={detail.data.sentiment.final_score}
-                  currentExperienceType={detail.data.experience_type ?? null}
-                  currentPerspectiveCode={detail.data.company_perspective.code}
-                />
+                {correction}
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -321,10 +334,17 @@ function ReviewDetailInner() {
                 />
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <p className="text-muted-foreground text-xs">{t("reviews.detail.category")}</p>
-                  <p className="text-sm">{categoryLabelFor(detail.data.categorization.primary)}</p>
-                </div>
+                {isSuperAdmin ? (
+                  <ReviewCategoryExpert
+                    key={classification}
+                    reviewId={detail.data.id}
+                    correction={correction}
+                  >
+                    {category}
+                  </ReviewCategoryExpert>
+                ) : (
+                  category
+                )}
                 <div>
                   <p className="text-muted-foreground text-xs">{t("reviews.detail.experience")}</p>
                   <p className="text-sm">

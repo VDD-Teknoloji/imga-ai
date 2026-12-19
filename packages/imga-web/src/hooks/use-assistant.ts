@@ -6,6 +6,7 @@
 
 import { useMutation, useQuery } from "@tanstack/react-query";
 
+import type { ExpertEvidence } from "@/hooks/use-category-expert";
 import { apiRequest } from "@/lib/api-client";
 import { useAuthStore } from "@/lib/auth-store";
 
@@ -99,7 +100,7 @@ export interface AssistantAnswer {
   follow_ups: string[];
   data_gaps: string[];
   scope: AssistantScope;
-  evidence: AssistantEvidence;
+  evidence: AssistantEvidence | ExpertEvidence;
   llm_used: boolean;
   model: string | null;
   provider: string | null;
