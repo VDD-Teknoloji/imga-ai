@@ -5,6 +5,7 @@ import "./digital-audits-detail.cases";
 import "./category-setup-flow.cases";
 import "./home-page.cases";
 import "./profile-draft.cases";
+import "./review-pages.cases";
 
 test.use({ channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL, locale: "tr-TR" });
 

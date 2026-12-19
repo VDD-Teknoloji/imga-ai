@@ -34,6 +34,7 @@ import type {
   RiskBand,
 } from "@/lib/intelligence-types";
 import { journeyLabelKey } from "@/lib/journey";
+import { CustomerSuggestions } from "./customer-suggestions";
 
 const bands: RiskBand[] = BAND_ORDER;
 const bandStyles: Record<RiskBand, string> = BAND_TEXT;
@@ -86,7 +87,7 @@ function TenantChurn() {
   return <ChurnPage key={tenant} />;
 }
 function ChurnPage() {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const { canWrite } = useRoleFlags();
   const tenant = useIntelligenceTenant();
   const qc = useQueryClient();
@@ -229,12 +230,14 @@ function ChurnPage() {
       ) : null}
       {view === "list" ? (
         <>
+          <CustomerSuggestions params={params} change={change} />
+          <h2 className="text-lg font-semibold">{t("intel.registered")}</h2>
           <div className="grid grid-cols-3 gap-4 border-y py-4 lg:grid-cols-6">
             {bands.map((value) => (
               <div key={value}>
                 <p className={`text-sm ${bandStyles[value]}`}>{t(`intel.${value}`)}</p>
                 <p className="mt-1 text-2xl font-semibold tabular-nums">
-                  {query.data?.counts[value] ?? 0}
+                  {(query.data?.counts[value] ?? 0).toLocaleString(locale)}
                 </p>
               </div>
             ))}
@@ -298,7 +301,9 @@ function ChurnPage() {
                         <JourneyStageBadge stage={item.journey?.latest_stage} showUnassigned />
                         {item.journey && item.journey.churn_intent > 0 ? (
                           <p className="text-sentiment-negative mt-1 text-xs">
-                            {t("intel.churnIntentCount", { count: item.journey.churn_intent })}
+                            {t("intel.churnIntentCount", {
+                              count: item.journey.churn_intent.toLocaleString(locale),
+                            })}
                           </p>
                         ) : null}
                       </td>

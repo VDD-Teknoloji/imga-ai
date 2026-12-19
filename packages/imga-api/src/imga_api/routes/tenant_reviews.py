@@ -420,6 +420,7 @@ async def list_reviews(
         default=None,
         description="CSV: question,suggestion,thanks,request,escalation",
     ),
+    without_customer_id: bool = False,
     journey_stages: str | None = Query(
         default=None,
         description=(
@@ -458,6 +459,7 @@ async def list_reviews(
         include_flagged=include_flagged,
         content_types=_split_csv(content_types),
         journey_stages=_split_csv(journey_stages),
+        without_customer_id=without_customer_id,
         order_by=order_by,
         order=order,
     )
@@ -659,6 +661,7 @@ async def review_summary(
         default=None,
         description="CSV: question,suggestion,thanks,request,escalation",
     ),
+    without_customer_id: bool = False,
     journey_stages: str | None = Query(
         default=None,
         description=(
@@ -698,6 +701,7 @@ async def review_summary(
         include_flagged=include_flagged,
         content_types=_split_csv(content_types),
         journey_stages=_split_csv(journey_stages),
+        without_customer_id=without_customer_id,
     )
     async with app_session.begin():
         await bind_tenant(app_session, current)

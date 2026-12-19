@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -19,7 +19,7 @@ from imga_db.models import (
     Tenant,
     UserTenantRole,
 )
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,15 +33,20 @@ from imga_api.services.customer_profiles import (
     MAX_CUSTOMERS,
     ProfileCapacityError,
     StaleProfileError,
+    create_candidates,
     import_profiles,
+    list_candidates,
     review_signals,
 )
+from imga_api.services.date_bounds import day_ceil, day_floor
 from imga_api.services.intelligence_schemas import (
     CompanyContext,
+    Contract,
     CustomerProfile,
     CustomerUpdate,
     DocumentKind,
     DocumentUpdate,
+    ExternalId,
     PrdDocument,
     ReviewSignals,
 )
@@ -313,6 +318,73 @@ async def list_customers(
             "method": "rules-v1",
             "is_probability": False,
         }
+
+
+class CandidateSelection(Contract):
+    external_ids: list[ExternalId] = Field(default_factory=list, max_length=MAX_CUSTOMERS)
+    all: bool = False
+
+
+def _candidate_window(
+    date_from: datetime | None = None, date_to: datetime | None = None
+) -> tuple[datetime, datetime]:
+    end = date_to or datetime.now(UTC)
+    if end.tzinfo is None:
+        end = day_ceil(end.date()) if end.time() == datetime.min.time() else end.replace(tzinfo=UTC)
+    start = date_from or end - timedelta(days=30)
+    if start.tzinfo is None:
+        start = (
+            day_floor(start.date())
+            if start.time() == datetime.min.time()
+            else start.replace(tzinfo=UTC)
+        )
+    if start > end:
+        raise HTTPException(422, "Başlangıç tarihi bitiş tarihinden sonra olamaz.")
+    return start, end
+
+
+CandidateWindow = Annotated[tuple[datetime, datetime], Depends(_candidate_window)]
+
+
+@router.get("/customers/candidates")
+async def customer_candidates(
+    current: Annotated[CurrentUser, _Reader],
+    session: Session,
+    window: CandidateWindow,
+    suggested_only: bool = False,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=100),
+) -> dict[str, Any]:
+    async with session.begin():
+        await bind_tenant(session, current)
+        return await list_candidates(
+            session, _tenant(current), *window, page, page_size, suggested_only
+        )
+
+
+@router.post("/customers/candidates")
+async def add_customer_candidates(
+    body: CandidateSelection,
+    current: Annotated[CurrentUser, _Writer],
+    session: Session,
+    window: CandidateWindow,
+    suggested_only: bool = False,
+) -> dict[str, list[str]]:
+    if bool(body.external_ids) == body.all:
+        raise HTTPException(422, "Müşteri numaralarını veya tüm önerileri seçin.")
+    async with session.begin():
+        await _lock_tenant(session, current)
+        try:
+            return await create_candidates(
+                session,
+                _tenant(current),
+                current.user_id,
+                *window,
+                None if body.all else body.external_ids,
+                suggested_only,
+            )
+        except ProfileCapacityError as exc:
+            raise HTTPException(422, "Kurum başına 5000 müşteri sınırı aşılır.") from exc
 
 
 @router.get("/customers/critical")

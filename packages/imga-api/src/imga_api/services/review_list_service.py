@@ -101,6 +101,7 @@ class ReviewListFilters:
     # (imga_core.journey.JOURNEY_STAGES); the literal ``atanmamis`` selects
     # rows whose stage is NULL (not yet classified / classic path).
     journey_stages: tuple[str, ...] = ()
+    without_customer_id: bool = False
     order_by: OrderField = "created_at"
     order: OrderDir = "desc"
 
@@ -381,6 +382,10 @@ class ReviewListService:
         # W2-A — content_type filter (CSV, currently just "question").
         if filters.content_types:
             conditions.append(Review.content_type.in_(filters.content_types))
+        if filters.without_customer_id:
+            conditions.append(
+                func.nullif(func.btrim(Review.customer_external_id, " \t\n\r"), "").is_(None)
+            )
         if filters.journey_stages:
             stage_codes = tuple(s for s in filters.journey_stages if s != "atanmamis")
             stage_conditions = []
@@ -390,6 +395,11 @@ class ReviewListService:
                 stage_conditions.append(Review.journey_stage.is_(None))
             conditions.append(or_(*stage_conditions))
         return conditions
+
+    async def count_reviews(self, *, tenant_id: UUID, filters: ReviewListFilters) -> int:
+        conditions = self._build_conditions(tenant_id=tenant_id, filters=filters)
+        stmt = select(func.count()).select_from(Review).where(*conditions)
+        return (await self._session.execute(stmt)).scalar_one()
 
     async def list_reviews(
         self,

@@ -61,7 +61,9 @@ export function BriefingHistory({ items, isLoading, selectedId, onSelect }: Prop
                   <span className="text-muted-foreground shrink-0 text-xs" title={b.generated_at}>
                     {formatDateTr(b.generated_at)}
                   </span>
-                  <p className="min-w-0 flex-1 truncate text-sm">{b.headline}</p>
+                  <p className="line-clamp-2 min-w-0 basis-full text-sm wrap-anywhere sm:flex-1">
+                    {b.headline}
+                  </p>
                 </button>
               </li>
             );

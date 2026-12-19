@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -30,6 +31,7 @@ from imga_api.workers.file_parser import FileParseError, iter_rows
 
 TODAY = datetime.now(UTC).date()
 BASE = "/tenants/me/intelligence"
+CANDIDATES = BASE + "/customers/candidates"
 
 
 def customer(**kwargs: Any) -> CustomerProfile:
@@ -436,6 +438,17 @@ async def test_manual_and_batch_build_published_mena_context(
 # --- 2026-10-14 — yolculuk aşaması + ayrılma niyeti sinyali -------------------
 
 
+def test_single_churn_statement_is_enough_for_watch_but_negative_alone_is_not() -> None:
+    intent = ReviewSignals(total=1, churn_intent=1, latest_stage="ayrilma")
+    risk = score_customer(customer(), intent, as_of=TODAY)
+    assert risk.observed_domains == 1 and risk.data_status == "sufficient"
+    assert risk.score == 25 and risk.band == "watch"
+    assert [signal.code for signal in risk.signals] == ["churn_intent"]
+    assert "ayrılma" in risk.signals[0].evidence
+    other = score_customer(customer(), ReviewSignals(total=1, negative=1), as_of=TODAY)
+    assert other.data_status == "insufficient" and other.score is None
+
+
 def test_churn_intent_signal_is_its_own_domain() -> None:
     signals = ReviewSignals(total=1, negative=1, churn_intent=1, latest_stage="ayrilma")
     # Tek yorum "linked_review_history" alanı için yetmez (>=3), ama açık
@@ -457,6 +470,207 @@ def test_churn_intent_signal_is_its_own_domain() -> None:
         )
         > intent.points
     )
+
+
+@pytest_asyncio.fixture
+async def candidate_window(e2e_client: TestClient, e2e_seed: Any) -> dict[str, str]:
+    from imga_core import review_text_hash
+    from imga_db import create_engine, create_session_factory, set_current_tenant
+    from imga_db.models import Review
+
+    login(e2e_client, e2e_seed)
+    response = e2e_client.put(
+        BASE + "/customers/0001",
+        json={"expected_revision": 0, "profile": customer().model_dump(mode="json")},
+    )
+    assert response.status_code == 200, response.text
+    end = (datetime.now(UTC) - timedelta(days=1)).replace(microsecond=0)
+    start = end - timedelta(days=6)
+
+    def review(
+        key: str | None,
+        when: datetime,
+        stage: str = "ayrilma",
+        *,
+        positive: bool = False,
+        flagged: bool = False,
+        deleted: bool = False,
+    ) -> Review:
+        body = f"Yorum {key!r} {stage} {when.isoformat()} {flagged} {deleted}"
+        return Review(
+            text=body,
+            text_hash=review_text_hash(body),
+            sentiment_label="POZITIF" if positive else "NEGATIF",
+            sentiment_score=0.6 if positive else -0.6,
+            primary_category="kargo",
+            primary_confidence=0.9,
+            automation_mode="semi_auto",
+            decision="skipped_threshold",
+            analyzed_at=end,
+            review_date=when,
+            customer_external_id=key,
+            journey_stage=stage,
+            quality_flag="duplicate" if flagged else None,
+            deleted_at=end if deleted else None,
+        )
+
+    day = timedelta(days=1)
+    acme = [
+        review("0001", end),
+        review("ms-1", start),
+        review("ms-1", start + day, "teslimat", positive=True),
+        review("ms-1", end - day, "destek"),
+        review("ms-3", end),
+        review("ms-2", end),
+        review("ms-0", start),
+        review("repeat", end, "destek"),
+        review("repeat", end - day, "destek"),
+        review("repeat", end - 2 * day, "destek"),
+        review("positive", end, "teslimat", positive=True),
+        review("old", start - day),
+        review("recent", end + timedelta(hours=1)),
+        review("deleted", end, deleted=True),
+        review("flagged", end, flagged=True),
+        review(None, start),
+        review("  ", end),
+        review(None, end, "destek"),
+        review(None, end, deleted=True),
+        review(None, end, flagged=True),
+        review(None, start - day),
+    ]
+    beta = [review("beta-only", start), review("0001", end), review(None, end)]
+    batches = [(e2e_seed.acme_tenant_id, acme), (e2e_seed.beta_tenant_id, beta)]
+    engine = create_engine("app")
+    try:
+        factory = create_session_factory(engine)
+        for tenant_id, rows in batches:
+            async with factory() as session, session.begin():
+                await set_current_tenant(session, tenant_id)
+                for row in rows:
+                    row.tenant_id = tenant_id
+                    session.add(row)
+    finally:
+        await engine.dispose()
+    return {"date_from": start.isoformat(), "date_to": end.isoformat()}
+
+
+@pytest.mark.asyncio
+async def test_candidates_order_pagination_and_viewer_isolation(
+    e2e_client: TestClient, e2e_seed: Any, candidate_window: dict[str, str]
+) -> None:
+    client = e2e_client
+    items = []
+    for page in (1, 2, 3):
+        response = client.get(CANDIDATES, params={**candidate_window, "page_size": 2, "page": page})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["total"] == 6 and result["page"] == page and result["page_size"] == 2
+        assert len(result["items"]) == 2
+        items.extend(result["items"])
+    assert [row["external_id"] for row in items] == [
+        "ms-1",
+        "ms-2",
+        "ms-3",
+        "ms-0",
+        "repeat",
+        "positive",
+    ]
+    first = items[0]
+    assert first["review_count"] == 3 and first["negative_count"] == 2
+    assert first["churn_intent_count"] == 1
+    end = datetime.fromisoformat(candidate_window["date_to"])
+    assert datetime.fromisoformat(first["last_review_date"]) == end - timedelta(days=1)
+
+    login(client, e2e_seed, "bob", "beta")
+    beta = client.get(CANDIDATES, params=candidate_window).json()
+    assert [row["external_id"] for row in beta["items"]] == ["0001", "beta-only"]
+    assert beta["unlinked_churn_count"] == 1
+    assert client.post(CANDIDATES, json={"external_ids": ["beta-only"]}).status_code == 403
+    assert client.post(CANDIDATES, json={"all": True}).status_code == 403
+    assert client.get(BASE + "/customers").json()["account_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_unlinked_churn_count_matches_archive_and_summary(
+    e2e_client: TestClient, candidate_window: dict[str, str]
+) -> None:
+    client = e2e_client
+    count = client.get(CANDIDATES, params=candidate_window).json()["unlinked_churn_count"]
+    query = {
+        **candidate_window,
+        "journey_stages": "ayrilma",
+        "without_customer_id": "true",
+        "include_flagged": "false",
+    }
+    archive = "/tenants/me/reviews"
+    listed = client.get(archive, params=query).json()
+    summary = client.get(archive + "/summary", params=query).json()
+    assert count == listed["total"] == summary["total"] == 2
+    assert {datetime.fromisoformat(row["review_date"]) for row in listed["items"]} == {
+        datetime.fromisoformat(candidate_window["date_from"]),
+        datetime.fromisoformat(candidate_window["date_to"]),
+    }
+    assert all(row["journey_stage"] == "ayrilma" for row in listed["items"])
+    del query["without_customer_id"]
+    assert client.get(archive, params=query).json()["total"] == 7
+
+
+@pytest.mark.asyncio
+async def test_add_all_suggestions_only_imports_the_risk_signals_in_the_window(
+    e2e_client: TestClient, candidate_window: dict[str, str]
+) -> None:
+    query = {**candidate_window, "suggested_only": "true"}
+    listed = e2e_client.get(CANDIDATES, params={**query, "page_size": 1}).json()
+    assert listed["total"] == 5 and len(listed["items"]) == 1
+    response = e2e_client.post(CANDIDATES, params=query, json={"all": True})
+    assert response.status_code == 200, response.text
+    assert sorted(response.json()["created"]) == ["ms-0", "ms-1", "ms-2", "ms-3", "repeat"]
+    assert e2e_client.get(CANDIDATES, params=query).json()["total"] == 0
+    remaining = e2e_client.get(CANDIDATES, params=candidate_window).json()
+    assert [item["external_id"] for item in remaining["items"]] == ["positive"]
+
+
+@pytest.mark.asyncio
+async def test_add_candidates_rechecks_window_and_preserves_existing_accounts(
+    e2e_client: TestClient, e2e_seed: Any, candidate_window: dict[str, str]
+) -> None:
+    client = e2e_client
+    login(client, e2e_seed, "bob", "acme")
+    skipped = ["0001", "beta-only", "deleted", "flagged", "old", "recent"]
+    body = {"external_ids": ["ms-2", "ms-2", "positive", *skipped]}
+    response = client.post(CANDIDATES, params=candidate_window, json=body)
+    assert response.status_code == 200, response.text
+    assert sorted(response.json()["created"]) == ["ms-2", "positive"]
+    assert sorted(response.json()["skipped"]) == skipped
+
+    again = client.post(CANDIDATES, params=candidate_window, json=body).json()
+    assert again["created"] == []
+    assert sorted(again["skipped"]) == sorted(set(body["external_ids"]))
+    listed = client.get(BASE + "/customers").json()
+    assert listed["account_count"] == 3
+    accounts = {row["profile"]["external_id"]: row for row in listed["items"]}
+    assert accounts["0001"]["profile"] == customer().model_dump(mode="json")
+    assert accounts["positive"]["risk"]["score"] is None
+    risk = accounts["ms-2"]["risk"]
+    assert risk["band"] == "watch" and risk["score"] == 25
+    assert [s["code"] for s in risk["signals"]] == ["churn_intent"]
+    for key in accounts:
+        history = client.get(BASE + f"/customers/{key}/history").json()
+        assert [row["revision"] for row in history] == [1]
+
+    remaining = client.get(CANDIDATES, params=candidate_window).json()
+    assert [row["external_id"] for row in remaining["items"]] == [
+        "ms-1",
+        "ms-3",
+        "ms-0",
+        "repeat",
+    ]
+    added = client.post(CANDIDATES, params=candidate_window, json={"all": True}).json()
+    assert sorted(added["created"]) == ["ms-0", "ms-1", "ms-3", "repeat"]
+    empty = client.get(CANDIDATES, params=candidate_window).json()
+    assert empty["total"] == 0 and empty["items"] == []
+    assert empty["unlinked_churn_count"] == 2
+    assert client.get(BASE + "/customers").json()["account_count"] == 7
 
 
 def test_review_signals_replays_legacy_history_payload() -> None:

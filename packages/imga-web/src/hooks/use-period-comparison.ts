@@ -8,7 +8,7 @@
 // DEĞİL. dateOnlyToLocalIso genişletmesi burada YANLIŞ — 422 döner.
 // Tarihler URL'den geldiği gibi, çıplak string olarak gider.
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
 import { apiRequest } from "@/lib/api-client";
 import type { NPSSummary } from "@/lib/types";
@@ -94,7 +94,6 @@ export function usePeriodComparison(params: PeriodComparisonParams) {
     enabled: valid,
     queryFn: () =>
       apiRequest<PeriodComparisonResponse>(`/tenants/me/analytics/period-comparison?${qs}`),
-    placeholderData: keepPreviousData,
   });
 }
 
@@ -135,14 +134,11 @@ export function monthRangeFor(year: number, month1to12: number): DateRange {
 export function weekRange(weekOffset: number, base: Date = new Date()): DateRange {
   const day = base.getDay(); // 0=Pazar .. 6=Cumartesi
   const isoDay = day === 0 ? 7 : day; // 1=Pazartesi .. 7=Pazar
-  const monday = new Date(base.getFullYear(), base.getMonth(), base.getDate() - (isoDay - 1) + weekOffset * 7);
+  const monday = new Date(
+    base.getFullYear(),
+    base.getMonth(),
+    base.getDate() - (isoDay - 1) + weekOffset * 7,
+  );
   const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
   return { from: toYmd(monday), to: toYmd(sunday) };
-}
-
-/** 1-12 (Ocak..Aralık) → `compare.month.<n>` i18n anahtarı. Ay adları
- *  UI metni olduğu için sözlükte yaşar (compare.ts); burada yalnız
- *  anahtar üretimi. */
-export function monthLabelKey(month1to12: number): string {
-  return `compare.month.${month1to12}`;
 }

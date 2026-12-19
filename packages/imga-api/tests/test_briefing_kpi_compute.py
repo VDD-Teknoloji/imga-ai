@@ -73,6 +73,18 @@ def test_kpi_changes_happy_path_produces_expected_delta() -> None:
     assert negshare["direction"] == "down"
 
 
+def test_kpi_changes_preserves_exact_count_and_distinguishes_missing_from_zero() -> None:
+    current = _stats(total_reviews=2000, negative_share=501 / 2000, negative_count=501)
+    previous = _stats(total_reviews=50, nps_score=0)
+    rows = _compute_kpi_changes(current, previous)
+    negative = next(r for r in rows if r["metric"] == "Negatif Yorum Oranı")
+    assert negative["current"] == 0.25 and negative["negative_count"] == 501
+    nps = next(r for r in rows if r["metric"] == "NPS")
+    assert nps["current_has_data"] is False and nps["previous_has_data"] is True
+    empty = _compute_kpi_changes(_stats(), previous)
+    assert all(row["current_has_data"] is False for row in empty)
+
+
 def test_kpi_changes_omits_metric_when_both_periods_missing() -> None:
     """Tenants without NPS-bearing rows have nps_score=None on both
     sides — that metric drops out so the briefing doesn't emit a

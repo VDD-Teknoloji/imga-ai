@@ -34,6 +34,19 @@ export function useSaveDocument<T>(kind: "prd" | "company") {
     },
   });
 }
+export function useAddCandidates(windowQuery: string) {
+  const tenant = useIntelligenceTenant();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { external_ids: string[] } | { all: true }) =>
+      apiRequest<{ created: string[]; skipped: string[] }>(
+        `${INTELLIGENCE_API}/customers/candidates?${windowQuery}`,
+        { method: "POST", body },
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["intelligence", tenant] }),
+  });
+}
+
 export function useIntelligenceUrl() {
   const params = useSearchParams();
   const router = useRouter();

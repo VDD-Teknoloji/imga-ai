@@ -6,13 +6,15 @@ from typing import Any
 from uuid import UUID
 
 from imga_db.models import CustomerAccount, CustomerObservation, Review, ReviewFact
-from sqlalchemy import func, or_, select
+from sqlalchemy import Subquery, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from imga_api.services.audit_service import AuditService
 from imga_api.services.churn_scoring import score_customer
 from imga_api.services.intelligence_schemas import CustomerProfile, ReviewSignals
+from imga_api.services.review_list_service import ReviewListFilters, ReviewListService
 
 MAX_CUSTOMERS = 5000
 
@@ -25,7 +27,7 @@ class StaleProfileError(Exception):
     pass
 
 
-def _linked_review_conditions(tenant_id: UUID, now: datetime) -> list[Any]:
+def _linked_review_conditions(tenant_id: UUID) -> list[ColumnElement[bool]]:
     return [
         Review.tenant_id == tenant_id,
         Review.deleted_at.is_(None),
@@ -37,13 +39,95 @@ def _linked_review_conditions(tenant_id: UUID, now: datetime) -> list[Any]:
             (Review.primary_confidence >= 0.6)
             & Review.analysis_language.in_(["ar", "ur", "tr", "en"]),
         ),
-        Review.review_date < now,
     ]
+
+
+def _candidate_conditions(
+    tenant_id: UUID, date_from: datetime, date_to: datetime
+) -> list[ColumnElement[bool]]:
+    existing = select(CustomerAccount.external_id).where(
+        CustomerAccount.tenant_id == tenant_id,
+        CustomerAccount.external_id == Review.customer_external_id,
+    )
+    return [
+        *_linked_review_conditions(tenant_id),
+        Review.review_date.between(date_from, date_to),
+        Review.customer_external_id.regexp_match(r"^[^[:space:]/\\]+$"),
+        ~existing.exists(),
+    ]
+
+
+def _candidate_groups(
+    tenant_id: UUID, date_from: datetime, date_to: datetime, suggested_only: bool
+) -> Subquery:
+    conditions = _candidate_conditions(tenant_id, date_from, date_to)
+    key = Review.customer_external_id
+    negative = func.count().filter(Review.sentiment_label == "NEGATIF")
+    intent = func.count().filter(Review.journey_stage == "ayrilma")
+    latest = func.max(Review.review_date)
+    stmt = (
+        select(
+            key.label("external_id"),
+            func.count().label("review_count"),
+            negative.label("negative_count"),
+            intent.label("churn_intent_count"),
+            latest.label("last_review_date"),
+        )
+        .where(*conditions)
+        .group_by(key)
+    )
+    if suggested_only:
+        # Match the explicit intent and repeat_complaints rules in churn_scoring.
+        stmt = stmt.having((intent >= 1) | ((negative >= 3) & (negative * 2 >= func.count())))
+    return stmt.subquery()
+
+
+async def list_candidates(
+    session: AsyncSession,
+    tenant_id: UUID,
+    date_from: datetime,
+    date_to: datetime,
+    page: int,
+    page_size: int,
+    suggested_only: bool,
+) -> dict[str, Any]:
+    groups = _candidate_groups(tenant_id, date_from, date_to, suggested_only)
+    stmt = (
+        select(groups)
+        .order_by(
+            groups.c.churn_intent_count.desc(),
+            groups.c.negative_count.desc(),
+            groups.c.last_review_date.desc(),
+            groups.c.external_id.asc(),
+        )
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    items = (await session.execute(stmt)).mappings().all()
+    count = select(func.count()).select_from(groups)
+    total = (await session.execute(count)).scalar_one()
+    unlinked = await ReviewListService(session).count_reviews(
+        tenant_id=tenant_id,
+        filters=ReviewListFilters(
+            date_from=date_from,
+            date_to=date_to,
+            include_flagged=False,
+            journey_stages=("ayrilma",),
+            without_customer_id=True,
+        ),
+    )
+    return {
+        "items": [dict(row) for row in items],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "unlinked_churn_count": unlinked,
+    }
 
 
 async def review_signals(session: AsyncSession, tenant_id: UUID) -> dict[str, ReviewSignals]:
     now = datetime.now(UTC)
-    base = _linked_review_conditions(tenant_id, now)
+    base = [*_linked_review_conditions(tenant_id), Review.review_date < now]
     window = Review.review_date >= now - timedelta(days=30)
     rows = (
         await session.execute(
@@ -101,6 +185,35 @@ async def review_signals(session: AsyncSession, tenant_id: UUID) -> dict[str, Re
     for key, stage in latest.items():
         signals.setdefault(key, ReviewSignals(latest_stage=stage))
     return signals
+
+
+async def create_candidates(
+    session: AsyncSession,
+    tenant_id: UUID,
+    actor_id: UUID,
+    date_from: datetime,
+    date_to: datetime,
+    external_ids: Sequence[str] | None,
+    suggested_only: bool,
+) -> dict[str, list[str]]:
+    """Recheck eligibility under the same tenant lock as manual and CSV writes."""
+    groups = _candidate_groups(tenant_id, date_from, date_to, suggested_only)
+    key = groups.c.external_id
+    stmt = select(key)
+    if external_ids is not None:
+        stmt = stmt.where(key.in_(external_ids))
+    found = await session.scalars(stmt.order_by(key).limit(MAX_CUSTOMERS + 1))
+    eligible = {item for item in found if item is not None}
+    requested = sorted(eligible) if external_ids is None else list(dict.fromkeys(external_ids))
+    created = [item for item in requested if item in eligible]
+    if created:
+        today = datetime.now(UTC).date()
+        profiles = [
+            CustomerProfile(external_id=item, name=item, source="reviews", observed_on=today)
+            for item in created
+        ]
+        await import_profiles(session, tenant_id, actor_id, profiles)
+    return {"created": created, "skipped": [item for item in requested if item not in eligible]}
 
 
 async def import_profiles(

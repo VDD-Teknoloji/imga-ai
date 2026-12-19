@@ -577,6 +577,7 @@ export interface ReviewListFilters {
   /** 2026-10-14 (migration 0052) — CSV of lib/journey.ts
    *  JOURNEY_FILTER_VALUES ("atanmamis" = journey_stage IS NULL). */
   journey_stages?: string[];
+  without_customer_id?: boolean;
   limit?: number;
   offset?: number;
   order_by?: "created_at" | "sentiment_score";
@@ -1297,6 +1298,9 @@ export const BRIEFING_PERIOD_LABELS: Record<BriefingPeriod, string> = {
 
 export interface BriefingKpiChange {
   metric: string;
+  current_has_data?: boolean;
+  previous_has_data?: boolean;
+  negative_count?: number;
   current: number;
   previous: number;
   /** Sprint 8.3.11 R2 — null when ``previous`` was 0 or missing

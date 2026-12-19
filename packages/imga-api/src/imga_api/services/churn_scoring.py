@@ -156,7 +156,7 @@ def score_customer(
             "Yenileme görüşmesini mevcut sorunlar için çözüm planıyla birlikte yapın.",
         )
         points = min(100, points + 10)
-    sufficient = domains >= 2 or profile.cancellation_requested is True
+    sufficient = domains >= 2 or profile.cancellation_requested is True or reviews.churn_intent >= 1
     band = "unknown"
     if sufficient:
         band = (

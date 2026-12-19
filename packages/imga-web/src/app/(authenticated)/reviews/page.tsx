@@ -305,6 +305,7 @@ function readFiltersFromParams(params: URLSearchParams): ReviewListFiltersExt {
     content_types: contentTypesRaw?.split(",").filter(Boolean),
     // 2026-10-14 (migration 0052) — yolculuk aşaması çoklu seçim.
     journey_stages: journeyStagesRaw?.split(",").filter(Boolean),
+    without_customer_id: params.get("without_customer_id") === "true" || undefined,
     // F1 (2026-09-02) — sıralama; geçersiz/eksik değer undefined'a
     // düşer (backend "created_at" varsayılanını kullanır).
     order_by: isOrderByValue(orderByRaw) ? orderByRaw : undefined,
@@ -341,6 +342,7 @@ function filtersEq(a: ReviewListFiltersExt, b: ReviewListFiltersExt): boolean {
     a.include_flagged === b.include_flagged &&
     arrEq(a.content_types, b.content_types) &&
     arrEq(a.journey_stages, b.journey_stages) &&
+    a.without_customer_id === b.without_customer_id &&
     a.order_by === b.order_by &&
     DIMENSION_FILTER_CONFIGS.every((cfg) => arrEq(a[cfg.filterKey], b[cfg.filterKey]))
   );
@@ -419,6 +421,7 @@ function ReviewsPageInner() {
       if (next.journey_stages?.length) {
         params.set("journey_stages", next.journey_stages.join(","));
       }
+      if (next.without_customer_id) params.set("without_customer_id", "true");
       // F1 (2026-09-02) — sıralama; "created_at" backend varsayılanı,
       // URL'i kirletmemek için yalnız varsayılan-dışı yazılır.
       if (next.order_by && next.order_by !== "created_at") {
@@ -872,6 +875,12 @@ function FilterPills({
         const remaining = (filters.content_types ?? []).filter((c) => c !== ct);
         onApply({ ...filters, content_types: remaining.length > 0 ? remaining : undefined });
       },
+    });
+  }
+  if (filters.without_customer_id) {
+    pills.push({
+      label: t("reviews.pill.withoutCustomerId"),
+      remove: () => onApply({ ...filters, without_customer_id: undefined }),
     });
   }
   for (const stage of filters.journey_stages ?? []) {
