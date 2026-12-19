@@ -8,6 +8,7 @@ import "./home-page.cases";
 import "./profile-draft.cases";
 import "./review-pages.cases";
 import "./x-pipeline.cases";
+import "./category-expert.cases";
 
 test.use({ channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL, locale: "tr-TR" });
 

@@ -1,21 +1,21 @@
 """Veri asistanı uçları — /tenants/me/assistant (2026-10-15).
 
-Tüm kurum üyeleri soru sorabilir (yalnız okuma: kanıt paketi mevcut
-yorum verisinden derlenir, hiçbir kayıt değişmez). LLM çağrısı
-``llm_call_audit``'e ``assistant`` türüyle yazılır (migration 0053).
+Tüm Kurum üyeleri soru sorabilir. Yalnız süper yönetici kategori
+açıklaması isteyebilir. Bu açıklama yorum üzerinde saklanır.
 """
 
 from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from imga_db.models import UserTenantRole
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.auth_deps import CurrentUser, bind_tenant, require_role
 from imga_api.db_deps import get_app_session
+from imga_api.routes.category_expert import expert_transaction
 from imga_api.services.data_assistant_service import (
     MAX_HISTORY_TURNS,
     MAX_QUESTION_LENGTH,
@@ -69,13 +69,19 @@ def _tenant(current: CurrentUser) -> Any:
 @router.post("/ask", response_model=AskResponse)
 async def ask(
     body: AskRequest,
+    request: Request,
     current: Annotated[CurrentUser, _AnyMember],
     session: Session,
 ) -> AskResponse:
     tenant_id = _tenant(current)
-    async with session.begin():
-        await bind_tenant(session, current)
-        service = DataAssistantService(session, tenant_id, current.user_id)
+    async with expert_transaction(session, current):
+        service = DataAssistantService(
+            session,
+            tenant_id,
+            current.user_id,
+            is_super_admin=current.is_super_admin,
+            request_id=getattr(request.state, "request_id", None),
+        )
         try:
             result = await service.ask(
                 body.question,

@@ -13,6 +13,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 
+import { CategoryExpertAnswer } from "@/components/category-expert-answer";
 import { JourneyStageBadge } from "@/components/journey-stage-badge";
 import { Loading, Workspace } from "@/components/intelligence/fields";
 import { Button } from "@/components/ui/button";
@@ -21,8 +22,12 @@ import {
   useAskAssistant,
   useAssistantSuggestions,
   type AssistantAnswer,
+  type AssistantEvidence,
+  type AssistantScope,
   type AssistantTurn,
 } from "@/hooks/use-assistant";
+import { expertError } from "@/hooks/use-category-expert";
+import { useRoleFlags } from "@/hooks/use-role-flags";
 import { useTranslation } from "@/lib/i18n/use-translation";
 import { journeyLabelKey } from "@/lib/journey";
 
@@ -35,14 +40,15 @@ interface Message {
 }
 
 export default function Page() {
+  const { role, isSuperAdmin } = useRoleFlags();
   return (
     <Suspense fallback={<Loading />}>
-      <AssistantPage />
+      <AssistantPage key={`${role}-${isSuperAdmin}`} isSuperAdmin={isSuperAdmin} />
     </Suspense>
   );
 }
 
-function AssistantPage() {
+function AssistantPage({ isSuperAdmin }: { isSuperAdmin: boolean }) {
   const { t, locale } = useTranslation();
   const params = useSearchParams();
   const router = useRouter();
@@ -51,6 +57,7 @@ function AssistantPage() {
   const suggestions = useAssistantSuggestions();
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   // Kendi meşgul bayrağı: useMutation.isPending StrictMode'un simüle
   // unmount'unda gözlemciyi kaybedip takılı kalabiliyor.
   const [busy, setBusy] = useState(false);
@@ -61,6 +68,7 @@ function AssistantPage() {
   async function submit(question: string) {
     const trimmed = question.trim();
     if (!trimmed || busy) return;
+    autoAsked.current = true;
     const history: AssistantTurn[] = messages
       .filter((m) => !m.error)
       .map((m) => ({ role: m.role, content: m.content }));
@@ -79,10 +87,11 @@ function AssistantPage() {
         ...prev,
         { id: userId + 1, role: "assistant", content: data.answer, answer: data },
       ]);
-    } catch {
+    } catch (error) {
+      const detail = isSuperAdmin && expertError(error, locale, t);
       setMessages((prev) => [
         ...prev,
-        { id: userId + 1, role: "assistant", content: t("assistant.error"), error: true },
+        { id: userId + 1, role: "assistant", content: detail || t("assistant.error"), error: true },
       ]);
     } finally {
       setBusy(false);
@@ -114,6 +123,15 @@ function AssistantPage() {
   }
 
   const chips = suggestions.data?.items ?? [];
+
+  function prepareReference() {
+    const question = t("expert.askReference");
+    setDraft(question);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(1, question.indexOf(" "));
+    });
+  }
 
   return (
     <Workspace
@@ -151,6 +169,29 @@ function AssistantPage() {
         </section>
       ) : null}
 
+      {isSuperAdmin && (
+        <section aria-label={t("expert.title")} className="space-y-2">
+          <h2 className="text-muted-foreground text-xs font-medium tracking-wide uppercase">
+            {t("expert.title")}
+          </h2>
+          <div className="flex flex-wrap gap-2">
+            {["expert.askSentiment", "expert.askChurn", "expert.askReference"].map((key) => (
+              <button
+                key={key}
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  key === "expert.askReference" ? prepareReference() : submit(t(key))
+                }
+                className="border-primary/25 hover:bg-muted rounded-xl border px-3 py-1.5 text-left text-sm disabled:opacity-60"
+              >
+                {t(key)}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       <section aria-live="polite" className="space-y-4">
         {messages.length === 0 && !busy ? (
           <p className="text-muted-foreground py-8 text-center text-sm">{t("assistant.empty")}</p>
@@ -158,7 +199,7 @@ function AssistantPage() {
         {messages.map((message) =>
           message.role === "user" ? (
             <div key={message.id} className="flex justify-end">
-              <div className="bg-primary text-primary-foreground max-w-[80%] rounded-2xl rounded-br-sm px-4 py-2.5 text-sm">
+              <div className="bg-primary text-primary-foreground max-w-[80%] rounded-2xl rounded-br-sm px-4 py-2.5 text-sm [overflow-wrap:anywhere]">
                 <span className="sr-only">{t("assistant.you")}: </span>
                 {message.content}
               </div>
@@ -167,6 +208,7 @@ function AssistantPage() {
             <AssistantMessage
               key={message.id}
               message={message}
+              isSuperAdmin={isSuperAdmin}
               nf={nf}
               onFollowUp={submit}
               busy={busy}
@@ -192,6 +234,7 @@ function AssistantPage() {
         <div className="flex items-end gap-2">
           <Textarea
             id="assistant-question"
+            ref={inputRef}
             dir="auto"
             rows={2}
             maxLength={500}
@@ -218,11 +261,13 @@ function AssistantPage() {
 
 function AssistantMessage({
   message,
+  isSuperAdmin,
   nf,
   onFollowUp,
   busy,
 }: {
   message: Message;
+  isSuperAdmin: boolean;
   nf: Intl.NumberFormat;
   onFollowUp: (question: string) => void;
   busy: boolean;
@@ -230,22 +275,33 @@ function AssistantMessage({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const answer = message.answer;
+  const expert = answer && "kind" in answer.evidence ? answer.evidence : null;
+  if (expert && !isSuperAdmin) return null;
   return (
     <div className="flex gap-3">
       <div className="bg-muted mt-1 flex size-8 shrink-0 items-center justify-center rounded-full">
         <Bot className="size-4" aria-hidden />
       </div>
       <div className="min-w-0 flex-1 space-y-3">
-        <div
-          className={`bg-card max-w-[90%] rounded-2xl rounded-tl-sm border px-4 py-3 text-sm whitespace-pre-line ${
-            message.error ? "border-destructive text-destructive" : ""
-          }`}
-          dir="auto"
-        >
-          <span className="sr-only">{t("assistant.bot")}: </span>
-          {message.content}
-        </div>
-        {answer ? (
+        {expert && answer ? (
+          <CategoryExpertAnswer
+            evidence={expert}
+            answer={answer.answer}
+            scope={answer.scope}
+            nf={nf}
+          />
+        ) : (
+          <div
+            className={`bg-card max-w-[90%] rounded-2xl rounded-tl-sm border px-4 py-3 text-sm whitespace-pre-line ${
+              message.error ? "border-destructive text-destructive" : ""
+            }`}
+            dir="auto"
+          >
+            <span className="sr-only">{t("assistant.bot")}: </span>
+            {message.content}
+          </div>
+        )}
+        {answer && !("kind" in answer.evidence) ? (
           <>
             {answer.highlights.length > 0 ? (
               <ul className="ml-1 list-disc space-y-1 pl-4 text-sm">
@@ -292,7 +348,7 @@ function AssistantMessage({
               {open ? <ChevronUp /> : <ChevronDown />}
               {open ? t("assistant.evidenceHide") : t("assistant.evidence")}
             </Button>
-            {open ? <EvidenceCard answer={answer} nf={nf} /> : null}
+            {open ? <EvidenceCard scope={answer.scope} evidence={answer.evidence} nf={nf} /> : null}
           </>
         ) : null}
       </div>
@@ -305,9 +361,16 @@ function pctText(value: number | null): string {
   return `${value > 0 ? "+" : ""}${value}%`;
 }
 
-function EvidenceCard({ answer, nf }: { answer: AssistantAnswer; nf: Intl.NumberFormat }) {
+function EvidenceCard({
+  scope,
+  evidence,
+  nf,
+}: {
+  scope: AssistantScope;
+  evidence: AssistantEvidence;
+  nf: Intl.NumberFormat;
+}) {
   const { t } = useTranslation();
-  const { scope, evidence } = answer;
   const cur = evidence.current;
   const prev = evidence.previous;
   const listParams = new URLSearchParams({
@@ -464,7 +527,7 @@ function MoverTable({
   nf,
 }: {
   title: string;
-  rows: AssistantAnswer["evidence"]["category_movers"];
+  rows: AssistantEvidence["category_movers"];
   nf: Intl.NumberFormat;
 }) {
   if (rows.length === 0) return null;

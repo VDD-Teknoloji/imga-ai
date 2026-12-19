@@ -207,6 +207,7 @@ class Review(Base, TimestampMixin, SoftDeleteMixin):
     # historical reviews; if the code stops existing, the UI renders
     # the raw code or a "removed category" badge.
     company_perspective_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    category_explanation: Mapped[dict[str, object] | None] = mapped_column(JSONB(), nullable=True)
 
     # 2026-08-10 — temas noktası türü ("dijital" | "operasyonel").
     # LLM'in yorum başına verdiği karar; kategoriden TÜRETİLMEZ

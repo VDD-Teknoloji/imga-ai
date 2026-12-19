@@ -74,6 +74,7 @@ CALL_TYPE_TWITTER_KEYWORDS = "twitter_keywords"
 CALL_TYPE_TWITTER_RELEVANCE = "twitter_relevance"
 # 2026-10-15 (migration 0053) — veri asistanı soru-cevap çağrısı.
 CALL_TYPE_ASSISTANT = "assistant"
+CALL_TYPE_CATEGORY_EXPLANATION = "category_explanation"
 
 ERROR_TIMEOUT = "timeout"
 ERROR_RATE_LIMIT = "rate_limit"
@@ -351,6 +352,7 @@ def _classify_exception(exc: BaseException) -> str:
 __all__ = [
     "CALL_TYPE_ACTION_EXTRACTION",
     "CALL_TYPE_BRIEFING",
+    "CALL_TYPE_CATEGORY_EXPLANATION",
     "CALL_TYPE_CLASSIFICATION",
     "CALL_TYPE_OKR",
     "CALL_TYPE_ONBOARDING_SUGGEST",

@@ -18,9 +18,9 @@ import logging
 import re
 import time
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from imga_core.categories.taxonomy import DEFAULT_GLOBAL_CATEGORIES
@@ -33,8 +33,8 @@ from imga_core.llm import (
     LLMError,
 )
 from imga_core.text_utils import normalize_turkish
-from imga_db.models import CategoryTaxonomy, Review, Tenant
-from sqlalchemy import func, select
+from imga_db.models import Category, CategoryTaxonomy, Review, Tenant
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.llm.prompts.data_assistant_v1 import (
@@ -42,7 +42,9 @@ from imga_api.llm.prompts.data_assistant_v1 import (
     DATA_ASSISTANT_SYSTEM_PROMPT,
     render_data_assistant_user_prompt,
 )
+from imga_api.services.analytics_service import AnalyticsFilters, AnalyticsService
 from imga_api.services.category_codes import valid_primary_codes
+from imga_api.services.category_expert import explain_category
 from imga_api.services.company_intelligence import context_directive
 from imga_api.services.llm_credentials import (
     load_active_llm_keys,
@@ -284,6 +286,38 @@ def _bounds(day_from: date, day_to: date) -> tuple[datetime, datetime]:
     return start, end
 
 
+ExpertIntent = Literal["category_sentiment", "category_churn", "category_reference"]
+
+
+def _expert_intent(question: str) -> ExpertIntent | None:
+    text = _fold(question)
+    if not re.search(r"\b(?:kategori|categor|siniflandir)", text):
+        return None
+    if ("#" in text or "bu yorum" in text or "this review" in text) and re.search(
+        r"\b(?:neden|niye|nicin|gerekce|kanit|acikla|why|explain|evidence)", text
+    ):
+        return "category_reference"
+    if re.search(r"\b(?:ayril|terk|vazgec|birak|churn|leave|leaving|kayip|kayb|iptal)", text):
+        return "category_churn"
+    if re.search(
+        r"\b(?:duygu|sentiment|olumlu|olumsuz|pozitif|negatif|notr|positive|neutral|negative)", text
+    ):
+        return "category_sentiment"
+    return None
+
+
+def _expert_scope(question: str) -> QuestionScope:
+    text = _fold(question)
+    window = re.search(r"\b(?:last|past) (\d{1,3}) (day|week|month)s?\b", text)
+    if window:
+        unit = {"day": "gun", "week": "hafta", "month": "ay"}[window[2]]
+        text = f"son {window[1]} {unit}"
+    # These tables cover every category and sentiment, even if the question
+    # contains words the normal parser would interpret as a focus filter.
+    scope = parse_question(text, today=datetime.now(UTC).date(), valid_codes=set())
+    return replace(scope, question=question, focus_sentiment=None, focus_stage=None)
+
+
 class DataAssistantService:
     def __init__(
         self,
@@ -292,11 +326,15 @@ class DataAssistantService:
         user_id: UUID | None,
         *,
         provider: StructuredProvider | None = None,
+        is_super_admin: bool = False,
+        request_id: str | None = None,
     ) -> None:
         self._session = session
         self._tenant_id = tenant_id
         self._user_id = user_id
         self._provider = provider
+        self._is_super_admin = is_super_admin
+        self._request_id = request_id
 
     # ------------------------------------------------------------ evidence
 
@@ -593,6 +631,147 @@ class DataAssistantService:
             },
         }
 
+    async def _ask_expert(
+        self, intent: ExpertIntent, scope: QuestionScope, user_id: UUID
+    ) -> AssistantAnswer:
+        result = AssistantAnswer(
+            answer="",
+            highlights=[],
+            follow_ups=[],
+            data_gaps=[],
+            scope=scope.as_dict(),
+            evidence={"kind": intent},
+            llm_used=False,
+        )
+        if intent == "category_reference":
+            refs = re.findall(r"#([\w-]+)", scope.question)
+            prefix = refs[0] if len(refs) == 1 else ""
+            if re.fullmatch(
+                r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}(?:-[0-9a-fA-F]{4}){2}-[0-9a-fA-F]{12}", prefix
+            ):
+                prefix = UUID(prefix).hex
+            if not re.fullmatch(r"[0-9a-fA-F]{8,32}", prefix):
+                result.answer = (
+                    "Yorum kimliğini # işaretinden sonra en az 8 onaltılık karakterle yazın."
+                )
+                return result
+            # A UUID range can use the primary key index, unlike a cast to text.
+            matches = (
+                await self._session.scalars(
+                    select(Review.id)
+                    .where(
+                        Review.tenant_id == self._tenant_id,
+                        Review.deleted_at.is_(None),
+                        Review.quality_flag.is_(None),
+                        Review.id.between(UUID(prefix.ljust(32, "0")), UUID(prefix.ljust(32, "f"))),
+                    )
+                    .limit(2)
+                )
+            ).all()
+            if not matches:
+                result.answer = "Bu kimlikle eşleşen yorum bulunamadı."
+                return result
+            if len(matches) > 1:
+                result.answer = (
+                    "Bu kimlikle birden fazla yorum eşleşti. Daha uzun bir kimlik yazın."
+                )
+                return result
+            explanation = await explain_category(
+                self._session, self._tenant_id, user_id, matches[0], request_id=self._request_id
+            )
+            result.answer = explanation.explanation
+            result.model = explanation.model
+            result.llm_used = not explanation.cached
+            result.evidence = {
+                "kind": "category_explanation",
+                "review_id": str(matches[0]),
+                "explanation": explanation.model_dump(mode="json", exclude_none=True),
+            }
+            return result
+
+        if intent == "category_sentiment":
+            rows = await self._category_sentiment(scope)
+            top = ", ".join(f"{r['label']} ({r['negative']})" for r in rows[:3])
+            result.answer = (
+                f"{scope.period_label} içinde en çok olumsuz yorum alan kategoriler {top}."
+                if rows
+                else f"{scope.period_label} içinde değerlendirilebilir yorum yok."
+            )
+        else:
+            rows = await self._category_churn(scope)
+            total = sum(r["unattributed"] for r in rows)
+            result.evidence["unattributed_total"] = total
+            result.answer = (
+                f"{scope.period_label} içinde ayrılma niyeti belirten {total} yorumda müşteri numarası yok. "
+                "Her müşteri aynı kategoride yalnız bir kez sayıldı."
+                if rows
+                else f"{scope.period_label} içinde değerlendirilebilir yorum yok. "
+                "Müşteri numarası olmayan ayrılma yorumu sayısı 0."
+            )
+        result.evidence["rows"] = rows
+        return result
+
+    async def _category_sentiment(self, scope: QuestionScope) -> list[dict[str, Any]]:
+        start, end = _bounds(scope.date_from, scope.date_to)
+        aggregate = await AnalyticsService(self._session).sentiment_by_category(
+            tenant_id=self._tenant_id,
+            filters=AnalyticsFilters(date_from=start, date_to=end - timedelta.resolution),
+            # Include even historical categories outside the current taxonomy.
+            top_n_categories=2**31 - 1,
+        )
+        rows: list[dict[str, Any]] = []
+        for code, label, counts in zip(
+            aggregate.categories, aggregate.category_labels_tr, aggregate.matrix, strict=True
+        ):
+            negative, neutral, positive = counts
+            rows.append(
+                {
+                    "code": code,
+                    "label": mask_pii(label),
+                    "positive": positive,
+                    "neutral": neutral,
+                    "negative": negative,
+                    "negative_share": _share(negative, sum(counts)),
+                }
+            )
+        rows.sort(key=lambda row: (-row["negative"], row["code"]))
+        return rows
+
+    async def _category_churn(self, scope: QuestionScope) -> list[dict[str, Any]]:
+        customer = func.nullif(func.btrim(Review.customer_external_id), "")
+        churn = Review.journey_stage == "ayrilma"
+        customers = func.count(customer.distinct()).filter(churn)
+        unattributed = func.count().filter(churn, customer.is_(None))
+        rows = (
+            await self._session.execute(
+                select(Review.primary_category, customers, unattributed)
+                .where(*self._base(scope.date_from, scope.date_to))
+                .group_by(Review.primary_category)
+                .order_by(customers.desc(), Review.primary_category)
+            )
+        ).all()
+        if not rows:
+            return []
+        labels = {
+            code: mask_pii(label)
+            for code, label in await self._session.execute(
+                select(Category.code, Category.label_tr).where(
+                    Category.code.in_([r.primary_category for r in rows]),
+                    Category.deleted_at.is_(None),
+                    or_(Category.tenant_id.is_(None), Category.tenant_id == self._tenant_id),
+                )
+            )
+        }
+        return [
+            {
+                "code": code,
+                "label": labels.get(code, mask_pii(code)),
+                "customers": count,
+                "unattributed": missing,
+            }
+            for code, count, missing in rows
+        ]
+
     # ---------------------------------------------------------- fallback
 
     @staticmethod
@@ -705,6 +884,10 @@ class DataAssistantService:
             raise ValueError("Soru boş olamaz.")
         if len(question) > MAX_QUESTION_LENGTH:
             raise ValueError(f"Soru en çok {MAX_QUESTION_LENGTH} karakter olabilir.")
+        if self._is_super_admin and self._user_id is not None:
+            intent = _expert_intent(question)
+            if intent:
+                return await self._ask_expert(intent, _expert_scope(question), self._user_id)
         valid_codes = await valid_primary_codes(self._session, self._tenant_id)
         scope = parse_question(question, today=datetime.now(UTC).date(), valid_codes=valid_codes)
         evidence = await self.collect_evidence(scope)
