@@ -16,10 +16,11 @@ kullanıcı-JWT'si kabul etmez.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, Request, status
+from fastapi import Depends, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from imga_db import set_current_tenant
 from imga_db.models import ApiTokenRecord
@@ -60,6 +61,7 @@ def _server_environment(settings: Settings) -> Literal["live", "stg"]:
 
 async def get_partner_principal(
     request: Request,
+    response: Response,
     creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     settings: Annotated[Settings, Depends(get_settings)],
     admin_session: Annotated[AsyncSession, Depends(get_admin_session)],
@@ -87,7 +89,15 @@ async def get_partner_principal(
 
     row = await service.verify(admin_session, plaintext)
     if row is None:
-        raise _auth_failed("invalid or revoked token")
+        # Süresi dolmuş (iptal edilmemiş) token'ı ayırt et: partner yenilemesi
+        # gerektiğini görsün. Bilinmeyen/iptal edilmiş token için ipucu yok.
+        expired = await service.is_expired(admin_session, plaintext)
+        raise _auth_failed(
+            "invalid or revoked token", hint="token_expired" if expired else None
+        )
+    # JSON yanıtlarda anahtarın bitiş anı — partner süre dolmadan yenileyebilsin.
+    expires = row.expires_at.astimezone(UTC).replace(microsecond=0)
+    response.headers["X-Imga-Token-Expires-At"] = expires.isoformat().replace("+00:00", "Z")
 
     # Principal alanlarını row HÂLÂ yüklüyken çıkar.
     if isinstance(row, ApiTokenRecord):

@@ -18,6 +18,8 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -91,3 +93,147 @@ def test_admin_requires_ops_scope(e2e_client: TestClient) -> None:
     )
     assert r.status_code == 401, r.text
     assert r.json()["error"]["code"] == "auth_failed"
+
+
+# --- anahtar ömrü: ttl_days, bitiş başlığı, token_expired ipucu -------------
+
+_ROTATE = "/v1/admin/tokens/rotate"
+_ANALYZE = "/v1/analyze/free-analyze"
+
+
+def _create_tenant(client: TestClient, auth: dict[str, str], created_slugs: list[str]) -> str:
+    created = client.post(
+        "/v1/admin/tenants",
+        headers=auth,
+        json={"name": f"ZZZ Ttl {uuid.uuid4().hex[:8]}", "contact_email": "ttl@example.com"},
+    )
+    assert created.status_code == 201, created.text
+    slug: str = created.json()["tenant_id"]
+    created_slugs.append(slug)
+    return slug
+
+
+def _analyze_body(slug: str) -> dict[str, Any]:
+    return {
+        "tenant_id": slug,
+        "use_case": "free-analyze",
+        "period": "custom",
+        "period_start": "2026-01-01",
+        "period_end": "2026-01-02",
+        "context": {},
+        "user_prompt": "Özetle.",
+        "client_request_id": str(uuid.uuid4()),
+    }
+
+
+@pytest_asyncio.fixture
+async def expired_tenant_bearer(
+    e2e_client: TestClient,
+    ops_bearer: str,
+    created_slugs: list[str],
+    admin_session: AsyncSession,
+) -> str:
+    """Süresi geçmiş ama iptal edilmemiş bir tenant token'ı."""
+    auth = {"Authorization": f"Bearer {ops_bearer}"}
+    slug = _create_tenant(e2e_client, auth, created_slugs)
+    rotated = e2e_client.post(_ROTATE, headers=auth, json={"tenant_id": slug})
+    assert rotated.status_code == 200, rotated.text
+    async with admin_session.begin():
+        await admin_session.execute(
+            text(
+                "UPDATE api_tokens SET expires_at = now() - interval '1 minute' "
+                "WHERE id = CAST(:token_id AS uuid)"
+            ),
+            {"token_id": rotated.json()["new_token_id"]},
+        )
+    bearer: str = rotated.json()["new_token"]
+    return bearer
+
+
+def test_rotate_accepts_ttl_days_and_reports_expiry(
+    e2e_client: TestClient, ops_bearer: str, created_slugs: list[str]
+) -> None:
+    auth = {"Authorization": f"Bearer {ops_bearer}"}
+    slug = _create_tenant(e2e_client, auth, created_slugs)
+    now = datetime.now(UTC)
+
+    long_lived = e2e_client.post(_ROTATE, headers=auth, json={"tenant_id": slug, "ttl_days": 200})
+    assert long_lived.status_code == 200, long_lived.text
+    lifetime = datetime.fromisoformat(long_lived.json()["new_token_expires_at"]) - now
+    assert timedelta(days=199, hours=23) < lifetime < timedelta(days=200, minutes=5)
+
+    default = e2e_client.post(_ROTATE, headers=auth, json={"tenant_id": slug})
+    assert default.status_code == 200, default.text
+    lifetime = datetime.fromisoformat(default.json()["new_token_expires_at"]) - now
+    assert timedelta(days=89, hours=23) < lifetime < timedelta(days=90, minutes=5)
+
+    for out_of_range in (0, 366):
+        rejected = e2e_client.post(
+            _ROTATE, headers=auth, json={"tenant_id": slug, "ttl_days": out_of_range}
+        )
+        assert rejected.status_code == 400, rejected.text
+        assert rejected.json()["error"]["code"] == "invalid_input"
+
+
+def test_tenant_response_carries_the_token_expiry(
+    e2e_client: TestClient,
+    ops_bearer: str,
+    created_slugs: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from imga_api.v1 import analyze
+    from imga_api.v1.envelope import TokenUsage
+
+    async def fake_run_use_case(
+        *, use_case: str, user_prompt: str
+    ) -> tuple[dict[str, Any], TokenUsage, str]:
+        return (
+            {"answer_markdown": "Tamam.", "follow_up_prompts": []},
+            TokenUsage(prompt=3, completion=2),
+            "fixture-model",
+        )
+
+    monkeypatch.setattr(analyze, "run_use_case", fake_run_use_case)
+    auth = {"Authorization": f"Bearer {ops_bearer}"}
+    slug = _create_tenant(e2e_client, auth, created_slugs)
+    rotated = e2e_client.post(_ROTATE, headers=auth, json={"tenant_id": slug}).json()
+
+    answered = e2e_client.post(
+        _ANALYZE,
+        headers={"Authorization": f"Bearer {rotated['new_token']}"},
+        json=_analyze_body(slug),
+    )
+    assert answered.status_code == 200, answered.text
+    shown = datetime.fromisoformat(answered.headers["X-Imga-Token-Expires-At"])
+    issued = datetime.fromisoformat(rotated["new_token_expires_at"])
+    assert abs(shown - issued) < timedelta(seconds=1)
+
+
+def test_expired_tenant_token_is_named_in_the_401(
+    e2e_client: TestClient, expired_tenant_bearer: str
+) -> None:
+    expired = e2e_client.post(
+        _ANALYZE,
+        headers={"Authorization": f"Bearer {expired_tenant_bearer}"},
+        json=_analyze_body("ignored"),
+    )
+    assert expired.status_code == 401, expired.text
+    assert expired.json()["error"] == {
+        "code": "auth_failed",
+        "message": "invalid or revoked token",
+        "details": {"hint": "token_expired"},
+    }
+    assert "X-Imga-Token-Expires-At" not in expired.headers
+
+    # Aynı önekli ama hiç üretilmemiş bir token: süre ipucu verilmez.
+    tail = "AAAA" if not expired_tenant_bearer.endswith("AAAA") else "BBBB"
+    unknown = e2e_client.post(
+        _ANALYZE,
+        headers={"Authorization": f"Bearer {expired_tenant_bearer[:-4]}{tail}"},
+        json=_analyze_body("ignored"),
+    )
+    assert unknown.status_code == 401, unknown.text
+    assert unknown.json()["error"] == {
+        "code": "auth_failed",
+        "message": "invalid or revoked token",
+    }

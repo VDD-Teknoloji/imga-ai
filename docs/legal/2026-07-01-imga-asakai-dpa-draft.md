@@ -51,6 +51,9 @@ sözleşmeyle kurulur; bu belge o ayrımı belgeler.
   v1.3 residency: tüm zone `outbound`). Bu aktarım için KVKK m.9 uygun aktarım
   şartlarının (açık rıza veya uygun güvence/taahhütname) AsakAI tarafında
   sağlanması Veri Sorumlusunun yükümlülüğündedir.
+- **OpenRouter** — model yönlendirme katmanı (2026-12-19'dan beri). İstekler
+  OpenRouter üzerinden Google'ın Gemini modeline iletilir; aktarım **yurt
+  dışıdır**. Bu ekleme aşağıdaki bildirim yükümlülüğü kapsamındadır.
 - İmga yeni bir alt-işleyen ekleyecekse Veri Sorumlusuna önceden bildirir.
 
 ## 6. Veri sahibi hakları (teknik olarak sağlanan)

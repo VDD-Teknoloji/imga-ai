@@ -152,22 +152,48 @@ class ApiTokenService:
     ) -> TokenRow | None:
         """Aktif token satırını döndür ya da None (yok/revoked/expired/önek
         tanınmaz). ``session`` BYPASSRLS (imga_admin) olmalı."""
-        prefix = extract_prefix(plaintext)
-        if prefix is None:
-            return None
-        token_hash = hash_token(plaintext, self._pepper)
-        model: type[TokenRow] = (
-            AdminTokenRecord if is_ops_prefix(prefix) else ApiTokenRecord
-        )
-        row = (
-            await session.execute(
-                select(model).where(model.token_hash == token_hash)
-            )
-        ).scalar_one_or_none()
+        row = await self._lookup(session, plaintext)
         if row is None or row.revoked_at is not None:
             return None
         if row.expires_at <= datetime.now(UTC):
             return None
+        return row
+
+    async def is_expired(self, session: AsyncSession, plaintext: str) -> bool:
+        """True yalnız bu token'ın satırı varsa, iptal edilmemişse ve süresi
+        dolmuşsa. 401'de ``token_expired`` ipucu için; bilinmeyen ya da iptal
+        edilmiş token hakkında bilgi vermez."""
+        row = await self._lookup(session, plaintext)
+        return (
+            row is not None
+            and row.revoked_at is None
+            and row.expires_at <= datetime.now(UTC)
+        )
+
+    async def _lookup(
+        self, session: AsyncSession, plaintext: str
+    ) -> TokenRow | None:
+        prefix = extract_prefix(plaintext)
+        if prefix is None:
+            return None
+        token_hash = hash_token(plaintext, self._pepper)
+        row: TokenRow | None
+        if is_ops_prefix(prefix):
+            row = (
+                await session.execute(
+                    select(AdminTokenRecord).where(
+                        AdminTokenRecord.token_hash == token_hash
+                    )
+                )
+            ).scalar_one_or_none()
+        else:
+            row = (
+                await session.execute(
+                    select(ApiTokenRecord).where(
+                        ApiTokenRecord.token_hash == token_hash
+                    )
+                )
+            ).scalar_one_or_none()
         return row
 
     # ---- rotate (§4A.3) ----------------------------------------------
@@ -178,6 +204,7 @@ class ApiTokenService:
         tenant_id: UUID,
         label: str,
         overlap_hours: int = 24,
+        ttl_days: int = DEFAULT_TTL_DAYS,
         created_by: UUID | None = None,
     ) -> RotateResult:
         """Yeni tenant token üret; mevcut aktif token(ler)e ``overlap_hours``
@@ -188,6 +215,7 @@ class ApiTokenService:
             session,
             scope="tenant",
             label=label,
+            ttl_days=ttl_days,
             tenant_id=tenant_id,
             created_by=created_by,
         )
