@@ -173,6 +173,8 @@ async def main() -> None:
                 "pred_c",
                 "gold_e",
                 "pred_e",
+                "pred_w",
+                "pred_q",
             ]
         )
         for r, p in zip(rows, preds):
@@ -205,6 +207,8 @@ async def main() -> None:
                     p.category,
                     ge,
                     pe,
+                    {True: "1", False: "0"}.get(p.employee_voice, ""),
+                    {True: "1", False: "0"}.get(p.genuine_question, ""),
                 ]
             )
 

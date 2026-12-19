@@ -171,7 +171,9 @@ class AnalysisPipeline:
                         text=text,
                         analysis_profile="mena",
                         analysis_language=unified.language,
-                        employee_voice=unified.employee_voice,
+                        employee_voice=_employee_complaint(
+                            unified.employee_voice, unified.sentiment_label
+                        ),
                         genuine_question=unified.genuine_question,
                         sentiment_label=cast(SentimentLabel, unified.sentiment_label),
                         sentiment_score=unified.sentiment_score,
@@ -421,7 +423,7 @@ class AnalysisPipeline:
             genuine_question = categorization.llm_result.genuine_question
         return AnalysisResult(
             text=text,
-            employee_voice=employee_voice,
+            employee_voice=_employee_complaint(employee_voice, label),
             genuine_question=genuine_question,
             sentiment_label=label,  # type: ignore[arg-type]
             sentiment_score=score,
@@ -433,6 +435,13 @@ class AnalysisPipeline:
             sla_detected=sla_detail,
             categorization=categorization,
         )
+
+
+def _employee_complaint(voice: bool | None, label: str) -> bool | None:
+    """Only a negative message counts as employee feedback. Measured on the gold
+    set: neutral business correspondence written in a staff-like voice was
+    flagged, which would silently take customer messages out of the analysis."""
+    return voice if not voice else label == LABEL_NEGATIVE
 
 
 def _label_from_score(score: float) -> str:

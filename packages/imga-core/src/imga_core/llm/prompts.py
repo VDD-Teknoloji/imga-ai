@@ -12,9 +12,9 @@ from imga_core.categories.taxonomy import ensure_fallback_category
 
 CLASSIFICATION_RULES: Final[str] = """Öncelikli kurallar:
 - "belirsiz" yalnızca konusu anlaşılamayacak kadar kısa veya anlaşılmaz mesajlar içindir. Konu hiçbir etkin kategoriye uymuyorsa, asıl konu başka markaysa veya mesaj genel bir yorumsa "diger" seç.
-- Diğer durumlarda en iyi eşleşen kodu seç. İlgisiz kategoriye zorlama. "musteri_hizmetleri" yalnızca destek veya hizmet personeliyle iletişim içindir.
-- w=true yalnızca Kurumun mevcut veya eski çalışanı (kurye, çağrı merkezi, mağaza dahil) kendi işini (ücret, mesai, yönetim, muamele) anlatıyorsa. Personelden yakınan müşteri dahil diğerleri için w=false.
-- q=true yalnızca bilgi isteyen ve yanıt bekleyen gerçek sorularda ("Kargom nerede?", "İade nasıl yapılır?"). Sitem, alay ve retorik sorular dahil diğerlerinde q=false ("Böyle rezalet olur mu?", "Bir ürün dört kez bozuk gönderilir mi!")."""
+- Diğer durumlarda en iyi eşleşen kodu seç; ilgisiz kategoriye zorlama. "musteri_hizmetleri" destek ya da hizmet birimiyle iletişim içindir (yanıt bekleme, geri arama talebi, temsilci davranışı); başka konular için kullanma.
+- w=true yalnızca yazan kişi Kurumun kendi çalışanıysa (mevcut veya eski; kurye, çağrı merkezi, mağaza dahil) ve kendi çalışma koşullarını (ücret, mesai, yönetim, muamele) anlatıyorsa. Müşterinin, tedarikçinin, taşıyıcının veya başka firma temsilcisinin iş yazışması ve personelden yakınan müşteri için w=false.
+- q=true yalnızca bilgi isteyen ve yanıt bekleyen gerçek sorularda ("Kargom nerede?", "İade nasıl yapılır?"). Sitem, alay ve retorik sorular dahil diğerlerinde q=false ("Böyle rezalet olur mu?", "Bir ürün dört kez bozuk gönderilir mi!"). q, s ve sc kararını etkilemez: gecikme ya da sorun bildiren soru yine NEGATIF'tir."""
 
 CLASSIFICATION_SYSTEM_PROMPT: Final[
     str

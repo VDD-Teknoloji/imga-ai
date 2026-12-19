@@ -44,3 +44,13 @@ def test_classic_keyword_path_respects_disabled_categories() -> None:
     keyword = KeywordCategoryClassifier(available_categories=["iade", "diger", "belirsiz"])
     assert keyword.classify("Kargom gelmedi").primary != "kargo"
     assert keyword.classify("Kargom gelmedi, iade istiyorum").primary == "iade"
+
+
+def test_only_a_negative_message_counts_as_employee_feedback() -> None:
+    from imga_core.pipeline import _employee_complaint
+
+    assert _employee_complaint(True, "NEGATIF") is True
+    assert _employee_complaint(True, "NÖTR") is False
+    assert _employee_complaint(True, "POZITIF") is False
+    assert _employee_complaint(False, "NEGATIF") is False
+    assert _employee_complaint(None, "NEGATIF") is None
