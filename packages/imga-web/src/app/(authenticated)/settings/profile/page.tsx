@@ -18,6 +18,10 @@ import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { RequireRole } from "@/components/auth/require-role";
+import {
+  BusinessDescriptionField,
+  DESCRIPTION_MAX,
+} from "@/components/onboarding/business-description-field";
 import { TerminologyEditor } from "@/components/onboarding/terminology-editor";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,7 +33,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 import {
   normalizeTerminologyForEdit,
   sanitizeTerminology,
@@ -37,24 +40,20 @@ import {
   type TenantProfileWithTerminology,
   type TerminologyEntry,
 } from "@/hooks/use-onboarding";
-import {
-  useTenantProfile,
-  useUpdateTenantProfile,
-} from "@/hooks/use-tenant-profile";
+import { useProfileDraft } from "@/hooks/use-profile-draft";
+import { useTenantProfile, useUpdateTenantProfile } from "@/hooks/use-tenant-profile";
 import { ApiError } from "@/lib/api-client";
+import { useAuthStore } from "@/lib/auth-store";
 import { useTranslation } from "@/lib/i18n/use-translation";
-import {
-  COMPANY_SIZE_OPTIONS,
-  INDUSTRY_OPTIONS,
-} from "@/lib/types";
+import { COMPANY_SIZE_OPTIONS, INDUSTRY_OPTIONS } from "@/lib/types";
 
 const INDUSTRY_OTHER_MAX = 128;
-const DESCRIPTION_MAX = 500;
 
 export default function TenantProfilePage() {
+  const tenantId = useAuthStore((state) => state.activeContext?.tenant_id);
   return (
     <RequireRole level="admin">
-      <TenantProfilePageInner />
+      <TenantProfilePageInner key={tenantId} />
     </RequireRole>
   );
 }
@@ -62,6 +61,7 @@ export default function TenantProfilePage() {
 function TenantProfilePageInner() {
   const profile = useTenantProfile();
   const update = useUpdateTenantProfile();
+  const draft = useProfileDraft();
   const { t } = useTranslation();
 
   // Local form mirror so the user can edit freely without each
@@ -100,16 +100,13 @@ function TenantProfilePageInner() {
   const otherTooLong = otherText.length > INDUSTRY_OTHER_MAX;
   const descriptionTooLong = description.length > DESCRIPTION_MAX;
   const canSubmit = useMemo(
-    () =>
-      !update.isPending &&
-      !otherMissing &&
-      !otherTooLong &&
-      !descriptionTooLong,
+    () => !update.isPending && !otherMissing && !otherTooLong && !descriptionTooLong,
     [update.isPending, otherMissing, otherTooLong, descriptionTooLong],
   );
 
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (draft.pending) draft.dismiss();
     const body: TenantProfileUpdateRequestWithTerminology = {
       industry: industry || null,
       industry_other_text: industry === "other" ? otherText.trim() : null,
@@ -117,25 +114,23 @@ function TenantProfilePageInner() {
       business_description: description.trim() || null,
       terminology: sanitizeTerminology(terminology),
     };
-    update.mutate(
-      body,
-      {
-        onSuccess: () => {
-          toast.success(t("settings.profile.saved"));
-        },
-        onError: (err) => {
-          if (err instanceof ApiError && err.status === 422) {
-            toast.error(t("settings.profile.invalidField", { detail: err.detail }));
-            return;
-          }
-          if (err instanceof ApiError && err.status === 400) {
-            toast.error(err.detail);
-            return;
-          }
-          toast.error(t("settings.profile.saveFailed"));
-        },
+    update.mutate(body, {
+      onSuccess: () => {
+        draft.reset();
+        toast.success(t("settings.profile.saved"));
       },
-    );
+      onError: (err) => {
+        if (err instanceof ApiError && err.status === 422) {
+          toast.error(t("settings.profile.invalidField", { detail: err.detail }));
+          return;
+        }
+        if (err instanceof ApiError && err.status === 400) {
+          toast.error(err.detail);
+          return;
+        }
+        toast.error(t("settings.profile.saveFailed"));
+      },
+    });
   }
 
   return (
@@ -144,9 +139,7 @@ function TenantProfilePageInner() {
         <h1 className="text-2xl font-semibold tracking-tight md:text-3xl">
           {t("settings.profile.title")}
         </h1>
-        <p className="text-muted-foreground text-sm">
-          {t("settings.profile.subtitle")}
-        </p>
+        <p className="text-muted-foreground text-sm">{t("settings.profile.subtitle")}</p>
       </header>
 
       {profile.isLoading ? (
@@ -154,17 +147,12 @@ function TenantProfilePageInner() {
           <Loader2 className="size-4 animate-spin" /> {t("common.loading")}
         </div>
       ) : profile.isError ? (
-        <p className="text-destructive p-6 text-sm">
-          {t("settings.profile.loadError")}
-        </p>
+        <p className="text-destructive p-6 text-sm">{t("settings.profile.loadError")}</p>
       ) : (
         <form onSubmit={onSubmit} className="space-y-5">
           <div className="space-y-2">
             <Label htmlFor="industry">{t("settings.profile.industry")}</Label>
-            <Select
-              value={industry || undefined}
-              onValueChange={(v) => setIndustry(v ?? "")}
-            >
+            <Select value={industry || undefined} onValueChange={(v) => setIndustry(v ?? "")}>
               <SelectTrigger id="industry">
                 <SelectValue placeholder={t("settings.profile.industryPlaceholder")} />
               </SelectTrigger>
@@ -180,9 +168,7 @@ function TenantProfilePageInner() {
 
           {otherRequired && (
             <div className="space-y-2">
-              <Label htmlFor="industry_other_text">
-                {t("settings.profile.industryOther")}
-              </Label>
+              <Label htmlFor="industry_other_text">{t("settings.profile.industryOther")}</Label>
               <Input
                 id="industry_other_text"
                 value={otherText}
@@ -205,10 +191,7 @@ function TenantProfilePageInner() {
 
           <div className="space-y-2">
             <Label htmlFor="company_size">{t("settings.profile.companySize")}</Label>
-            <Select
-              value={size || undefined}
-              onValueChange={(v) => setSize(v ?? "")}
-            >
+            <Select value={size || undefined} onValueChange={(v) => setSize(v ?? "")}>
               <SelectTrigger id="company_size">
                 <SelectValue placeholder={t("settings.profile.companySizePlaceholder")} />
               </SelectTrigger>
@@ -222,34 +205,18 @@ function TenantProfilePageInner() {
             </Select>
           </div>
 
-          <div className="space-y-2">
-            <Label htmlFor="business_description">
-              {t("settings.profile.businessDescription")}
-            </Label>
-            <Textarea
-              id="business_description"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              maxLength={DESCRIPTION_MAX}
-              rows={4}
-              placeholder={t("settings.profile.businessDescriptionPlaceholder")}
-              aria-invalid={descriptionTooLong || undefined}
-            />
-            <p
-              className={
-                "text-muted-foreground text-xs tabular-nums" +
-                (descriptionTooLong ? " text-destructive" : "")
-              }
-            >
-              {description.length} / {DESCRIPTION_MAX}
-            </p>
-          </div>
+          <BusinessDescriptionField
+            id="business_description"
+            value={description}
+            onChange={setDescription}
+            draft={draft}
+            saving={update.isPending}
+            rows={4}
+          />
 
           <div className="space-y-2 border-t pt-5">
             <TerminologyEditor value={terminology} onChange={setTerminology} />
-            <p className="text-muted-foreground text-xs">
-              {t("settings.terminology.aiNote")}
-            </p>
+            <p className="text-muted-foreground text-xs">{t("settings.terminology.aiNote")}</p>
           </div>
 
           <div className="flex items-center gap-3">

@@ -4,6 +4,10 @@ import { CheckCircle2, Copy, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
+import {
+  BusinessDescriptionField,
+  DESCRIPTION_MAX,
+} from "@/components/onboarding/business-description-field";
 import { TerminologyEditor } from "@/components/onboarding/terminology-editor";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,13 +28,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
 import { useCreateAdminTenant } from "@/hooks/use-admin-tenants";
 import {
   sanitizeTerminology,
   type AdminTenantCreateRequestWithProfile,
   type TerminologyEntry,
 } from "@/hooks/use-onboarding";
+import { useProfileDraft } from "@/hooks/use-profile-draft";
 import { ApiError } from "@/lib/api-client";
 import { LOCALES, LOCALE_LABELS, type Locale } from "@/lib/i18n/config";
 import { useTranslation } from "@/lib/i18n/use-translation";
@@ -53,7 +57,6 @@ const PLAN_OPTIONS: ReadonlyArray<TenantPlanTier> = ["trial", "starter", "busine
 const AUTOMATION_OPTIONS: ReadonlyArray<AutomationMode> = ["manual", "semi_auto", "full_auto"];
 
 const INDUSTRY_OTHER_MAX = 128;
-const DESCRIPTION_MAX = 500;
 
 type WizardStep = 1 | 2;
 
@@ -96,6 +99,15 @@ export function TenantCreateDialog({ open, onOpenChange }: TenantCreateDialogPro
 
   const { t } = useTranslation();
   const create = useCreateAdminTenant();
+  const draft = useProfileDraft({
+    name,
+    industry: industry === "other" ? industryOtherText : industry,
+  });
+
+  function handleOpenChange(next: boolean) {
+    if (!next) draft.reset();
+    onOpenChange(next);
+  }
 
   // Render-time conditional setState (Sprint 7.6.5 React 19 pattern):
   // reset everything when the dialog closes, including the success
@@ -144,6 +156,7 @@ export function TenantCreateDialog({ open, onOpenChange }: TenantCreateDialogPro
   async function createTenant(includeProfile: boolean) {
     if (!step1Valid || create.isPending) return;
     if (includeProfile && !step2Valid) return;
+    if (draft.pending) draft.dismiss();
     const body: AdminTenantCreateRequestWithProfile = {
       name: name.trim(),
       slug: effectiveSlug,
@@ -166,6 +179,7 @@ export function TenantCreateDialog({ open, onOpenChange }: TenantCreateDialogPro
     }
     try {
       const result = await create.mutateAsync(body);
+      draft.reset();
       setCreatedTenantName(result.tenant.name);
       if (result.initial_invitation_token) {
         setSuccessToken(result.initial_invitation_token);
@@ -199,7 +213,7 @@ export function TenantCreateDialog({ open, onOpenChange }: TenantCreateDialogPro
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
         {successToken && createdTenantName ? (
           <SuccessView
@@ -256,7 +270,8 @@ export function TenantCreateDialog({ open, onOpenChange }: TenantCreateDialogPro
                 setCompanySize={setCompanySize}
                 description={description}
                 setDescription={setDescription}
-                descriptionTooLong={descriptionTooLong}
+                draft={draft}
+                saving={create.isPending}
                 terminology={terminology}
                 setTerminology={setTerminology}
               />
@@ -268,7 +283,7 @@ export function TenantCreateDialog({ open, onOpenChange }: TenantCreateDialogPro
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => onOpenChange(false)}
+                    onClick={() => handleOpenChange(false)}
                     disabled={create.isPending}
                   >
                     {t("admin.action.cancel")}
@@ -282,7 +297,10 @@ export function TenantCreateDialog({ open, onOpenChange }: TenantCreateDialogPro
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => setStep(1)}
+                    onClick={() => {
+                      draft.dismiss();
+                      setStep(1);
+                    }}
                     disabled={create.isPending}
                   >
                     {t("admin.tenantCreate.step.back")}
@@ -482,9 +500,7 @@ function StepOneFields({
         <div className="flex items-center justify-between gap-3">
           <div className="space-y-0.5">
             <Label htmlFor="seed-admin">{t("admin.tenantCreate.seedAdminLabel")}</Label>
-            <p className="text-muted-foreground text-xs">
-              {t("admin.tenantCreate.seedAdminHelp")}
-            </p>
+            <p className="text-muted-foreground text-xs">{t("admin.tenantCreate.seedAdminHelp")}</p>
           </div>
           <Switch id="seed-admin" checked={seedAdmin} onCheckedChange={setSeedAdmin} />
         </div>
@@ -533,7 +549,8 @@ interface StepTwoFieldsProps {
   setCompanySize: (v: string) => void;
   description: string;
   setDescription: (v: string) => void;
-  descriptionTooLong: boolean;
+  draft: ReturnType<typeof useProfileDraft>;
+  saving: boolean;
   terminology: TerminologyEntry[];
   setTerminology: (v: TerminologyEntry[]) => void;
 }
@@ -550,7 +567,8 @@ function StepTwoFields({
   setCompanySize,
   description,
   setDescription,
-  descriptionTooLong,
+  draft,
+  saving,
   terminology,
   setTerminology,
 }: StepTwoFieldsProps) {
@@ -614,26 +632,14 @@ function StepTwoFields({
         </Select>
       </div>
 
-      <div className="space-y-2">
-        <Label htmlFor="create-description">{t("settings.profile.businessDescription")}</Label>
-        <Textarea
-          id="create-description"
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          maxLength={DESCRIPTION_MAX}
-          rows={3}
-          placeholder={t("settings.profile.businessDescriptionPlaceholder")}
-          aria-invalid={descriptionTooLong || undefined}
-        />
-        <p
-          className={
-            "text-muted-foreground text-xs tabular-nums" +
-            (descriptionTooLong ? " text-destructive" : "")
-          }
-        >
-          {description.length} / {DESCRIPTION_MAX}
-        </p>
-      </div>
+      <BusinessDescriptionField
+        id="create-description"
+        value={description}
+        onChange={setDescription}
+        draft={draft}
+        saving={saving}
+        rows={3}
+      />
 
       <TerminologyEditor value={terminology} onChange={setTerminology} />
     </>
