@@ -1,11 +1,18 @@
-"""Provider selection shared by partner requests and the health probe."""
+"""Provider selection shared by partner requests and the health probe.
+
+Server settings: IMGA_PARTNER_LLM_PROVIDER picks the route (auto = Gemini first with the
+platform OpenRouter key as backup, gemini, platform = OpenRouter only).
+IMGA_PARTNER_LLM_MODEL names an OpenRouter model for partner calls only; unset keeps the
+platform model. IMGA_PARTNER_LLM_REASONING is on or off for those calls; unset keeps the
+model's own default.
+"""
 
 from __future__ import annotations
 
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from threading import Lock
 from time import monotonic
@@ -131,6 +138,15 @@ def partner_provider_mode() -> ProviderMode:
     raise ValueError("invalid partner provider configuration")
 
 
+def partner_reasoning() -> bool | None:
+    value = os.environ.get("IMGA_PARTNER_LLM_REASONING", "").strip().lower()
+    if not value:
+        return None
+    if value in {"on", "off"}:
+        return value == "on"
+    raise ValueError("invalid partner reasoning configuration")
+
+
 def gemini_circuit_open() -> bool:
     with _circuit.lock:
         return _circuit.status is not None
@@ -160,7 +176,8 @@ def platform_selection() -> LlmKeySelection | None:
     selection = platform_fallback_selection()
     if selection is None or selection.provider != "openrouter":
         return None
-    return selection
+    model = os.environ.get("IMGA_PARTNER_LLM_MODEL", "").strip()
+    return replace(selection, model=model) if model else selection
 
 
 class PartnerGeminiProvider(GeminiProvider):
@@ -200,6 +217,7 @@ class PartnerRoute:
     platform: LlmKeySelection | None
     attempt: _GeminiAttempt | None
     automatic: bool
+    reasoning: bool | None = None
 
     def gemini_succeeded(self) -> None:
         if self.attempt is not None:
@@ -222,6 +240,7 @@ class PartnerRoute:
 def partner_route() -> Iterator[PartnerRoute]:
     try:
         mode = partner_provider_mode()
+        reasoning = partner_reasoning()
     except ValueError as exc:
         raise PartnerApiError(502, "provider_error", "invalid provider configuration") from exc
     key = "" if mode == "platform" else os.environ.get("GEMINI_API_KEY", "").strip()
@@ -234,7 +253,7 @@ def partner_route() -> Iterator[PartnerRoute]:
                 raise _credential_error(blocked_status)
             key = ""
     try:
-        yield PartnerRoute(key, platform, attempt, automatic=mode == "auto")
+        yield PartnerRoute(key, platform, attempt, automatic=mode == "auto", reasoning=reasoning)
     finally:
         if mode == "auto" and attempt is not None:
             _circuit.release(attempt)
