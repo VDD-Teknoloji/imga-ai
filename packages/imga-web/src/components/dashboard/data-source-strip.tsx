@@ -98,7 +98,7 @@ export function DataSourceStrip({ dateFrom, dateTo }: Props) {
       aria-label={aria}
       className="rise-in text-muted-foreground flex flex-wrap items-center gap-x-5 gap-y-2 text-sm"
     >
-      <span className="flex shrink-0 items-center gap-x-2">
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2">
         <span className="text-foreground font-medium">
           {t("dashboard.dataStrip.total", { n: total.toLocaleString(locale) })}
         </span>
