@@ -20,6 +20,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiRequest, ApiError } from "@/lib/api-client";
+import { useAuthStore } from "@/lib/auth-store";
 import type {
   AdminTenantCreateRequest,
   TenantProfile,
@@ -248,8 +249,12 @@ export const CATEGORY_SETUP_QUERY_KEY = ["category-setup"] as const;
  *  gelen ilk veri kimse yükleme ekranında değilken düşebildiği için
  *  bekleme sürerken sorgu kendini yeniler. */
 export function useCategorySetup() {
+  // A super admin without a selected Kurum has no setup to ask about; the
+  // request would answer 400 on every page of the authenticated layout.
+  const hasKurum = useAuthStore((s) => Boolean(s.activeContext?.tenant_id));
   return useQuery<CategorySetupResponse>({
     queryKey: CATEGORY_SETUP_QUERY_KEY,
+    enabled: hasKurum,
     queryFn: () => apiRequest<CategorySetupResponse>("/tenants/me/onboarding/category-setup"),
     retry: false,
     staleTime: 30_000,
