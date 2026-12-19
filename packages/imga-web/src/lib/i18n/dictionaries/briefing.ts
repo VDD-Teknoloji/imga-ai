@@ -39,12 +39,24 @@ export const briefing: Bundle = {
 
     // --- manşet kartı ---
     "briefing.hero.aria": "Brifing manşeti",
-    "briefing.hero.periodTile.label": "Dönem",
-    "briefing.hero.periodTile.range": "{from} – {to}",
+    "briefing.hero.range": "{from} – {to}",
+    "briefing.hero.scope":
+      "Bu özet, {range} arasında sisteme alınmış {count} yorumun analizine dayanıyor.",
+    "briefing.hero.scopeUnknown":
+      "Bu özet, {range} arasında sisteme alınmış yorumların analizine dayanıyor.",
+    "briefing.hero.empty": "{range} arasında analiz edilecek veri yok.",
 
     // --- KPI kutucukları ---
-    "briefing.kpi.newLabel": "yeni başlangıç",
-    "briefing.kpi.previous": "önceki: {value}",
+    "briefing.kpi.total": "Analiz edilen yorum",
+    "briefing.kpi.nps": "Net tavsiye skoru (NPS)",
+    "briefing.kpi.sentiment": "Ortalama duygu",
+    "briefing.kpi.negative": "Olumsuz yorum oranı",
+    "briefing.kpi.previous": "önceki dönem {value}",
+    "briefing.kpi.missing": "veri yok",
+    "briefing.kpi.scale": "−1 çok olumsuz, +1 çok olumlu",
+    "briefing.kpi.reading": "{value} · {reading}",
+    "briefing.kpi.ratio": "{share} ({total} yorumun {count}'{suffix})",
+    "briefing.kpi.points": "önceki döneme göre {value} puan",
 
     // --- kritik içgörüler ---
     "briefing.findings.title": "Kritik İçgörüler",
@@ -96,12 +108,24 @@ export const briefing: Bundle = {
 
     // --- headline card ---
     "briefing.hero.aria": "Summary headline",
-    "briefing.hero.periodTile.label": "Period",
-    "briefing.hero.periodTile.range": "{from} – {to}",
+    "briefing.hero.range": "{from} – {to}",
+    "briefing.hero.scope":
+      "This summary is based on an analysis of {count} reviews received during {range}.",
+    "briefing.hero.scopeUnknown":
+      "This summary is based on an analysis of reviews received during {range}.",
+    "briefing.hero.empty": "No data to analyze for {range}.",
 
     // --- KPI tiles ---
-    "briefing.kpi.newLabel": "new baseline",
-    "briefing.kpi.previous": "previous: {value}",
+    "briefing.kpi.total": "Reviews analyzed",
+    "briefing.kpi.nps": "Net Promoter Score (NPS)",
+    "briefing.kpi.sentiment": "Average sentiment",
+    "briefing.kpi.negative": "Negative review share",
+    "briefing.kpi.previous": "previous period: {value}",
+    "briefing.kpi.missing": "no data",
+    "briefing.kpi.scale": "−1 very negative, +1 very positive",
+    "briefing.kpi.reading": "{value} · {reading}",
+    "briefing.kpi.ratio": "{share} ({count} of {total} reviews)",
+    "briefing.kpi.points": "{value} percentage points vs. previous period",
 
     // --- critical insights ---
     "briefing.findings.title": "Critical Insights",

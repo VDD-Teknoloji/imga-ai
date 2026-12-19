@@ -116,6 +116,7 @@ class _PeriodStats:
     top_categories: list[dict[str, Any]]
     nps_coverage_percent: float = 0.0
     nps_bearing_count: int = 0
+    negative_count: int | None = None
 
 
 _PERIOD_DAYS = {"week": 7, "month": 30, "quarter": 90}
@@ -480,6 +481,7 @@ class ExecutiveBriefingService:
             nps_bearing_count=nps_summary.total_count,
             avg_sentiment=(float(agg.sent_avg) if agg.sent_avg is not None else None),
             negative_share=share,
+            negative_count=neg,
             top_categories=top_categories,
         )
 
@@ -767,8 +769,13 @@ def _compute_kpi_changes(
                 "change_pct": change_pct,
                 "change_label": change_label,
                 "direction": direction,
+                "current_has_data": cur_f is not None and current.total_reviews > 0,
+                "previous_has_data": prev_f is not None and previous.total_reviews > 0,
             }
         )
+        # A two-decimal share cannot recover the numerator in large periods.
+        if key == "negative_share" and current.negative_count is not None:
+            out[-1]["negative_count"] = current.negative_count
     return out
 
 

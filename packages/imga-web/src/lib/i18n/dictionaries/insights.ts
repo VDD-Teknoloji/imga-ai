@@ -11,7 +11,8 @@ import type { Bundle } from "./types";
  */
 export const insights: Bundle = {
   tr: {
-    "insights.commerce.scope": "Sayılar müşteri kayıtlarından gelir. Satış işlemleri ve gerçekleşen iadeler bu verilere dahil değildir.",
+    "insights.commerce.scope":
+      "Sayılar müşteri kayıtlarından gelir. Satış işlemleri ve gerçekleşen iadeler bu verilere dahil değildir.",
     "insights.commerce.selectTenant": "İçgörüleri görmek için bir Kurum seçin.",
     "insights.commerce.lens": "İçgörü merceği",
     "insights.commerce.returns": "İadeyi azalt",
@@ -38,12 +39,17 @@ export const insights: Bundle = {
     "insights.commerce.generating": "Rapor hazırlanıyor. Bu işlem birkaç dakika sürebilir.",
     "insights.commerce.loadFailed": "İçgörüler yüklenemedi.",
     "insights.commerce.generateFailed": "Rapor üretilemedi. Lütfen tekrar deneyin.",
-    "insights.commerce.errors.insufficient_data": "Rapor üretmek için seçili mercek ve dönemde en az 10 müşteri kaydı gerekir.",
-    "insights.commerce.errors.llm_key_missing": "Rapor sağlayıcısının API anahtarı eksik. Kurum yöneticinize başvurun.",
-    "insights.commerce.errors.insight_invalid": "Üretilen bulgular doğrulanamadı. Raporu yeniden üretmeyi deneyin.",
-    "insights.commerce.errors.llm_unavailable": "Rapor sağlayıcısına şu anda ulaşılamıyor. Daha sonra tekrar deneyin.",
+    "insights.commerce.errors.insufficient_data":
+      "Rapor üretmek için seçili mercek ve dönemde en az 10 müşteri kaydı gerekir.",
+    "insights.commerce.errors.llm_key_missing":
+      "Rapor sağlayıcısının API anahtarı eksik. Kurum yöneticinize başvurun.",
+    "insights.commerce.errors.insight_invalid":
+      "Üretilen bulgular doğrulanamadı. Raporu yeniden üretmeyi deneyin.",
+    "insights.commerce.errors.llm_unavailable":
+      "Rapor sağlayıcısına şu anda ulaşılamıyor. Daha sonra tekrar deneyin.",
     "insights.commerce.report.generated": "{date} tarihinde üretildi",
-    "insights.commerce.report.coverage": "{start} – {end} döneminde {count} kayıt; rapor bunların {sample} tanesini inceledi",
+    "insights.commerce.report.coverage":
+      "{start} – {end} döneminde {count} kayıt; rapor bunların {sample} tanesini inceledi",
     "insights.commerce.report.model": "Model · {model}",
     "insights.commerce.report.evidence": "Kanıt kayıtları",
     "insights.commerce.report.noEvidence": "Bu bulgu için erişilebilir kanıt kaydı kalmadı.",
@@ -298,6 +304,7 @@ export const insights: Bundle = {
     "reviews.pill.decisions": "Karar: {value}",
     "reviews.pill.quality": "Veri kalitesi: {value}",
     "reviews.pill.validOnly": "Yalnız geçerli veri",
+    "reviews.pill.withoutCustomerId": "Müşteri numarası yok",
     "reviews.pill.dateRange": "Tarih: {from} – {to}",
     "reviews.pill.removeAria": "{label} filtresini kaldır",
     // 2026-08-20 — 6 boyut filtresinin ortak pill şablonu.
@@ -570,7 +577,8 @@ export const insights: Bundle = {
     "charts.heatmapAria": "Isı haritası",
   },
   en: {
-    "insights.commerce.scope": "Counts come from customer records. They exclude sales transactions and completed returns.",
+    "insights.commerce.scope":
+      "Counts come from customer records. They exclude sales transactions and completed returns.",
     "insights.commerce.selectTenant": "Select an organization to view insights.",
     "insights.commerce.lens": "Insight lens",
     "insights.commerce.returns": "Reduce returns",
@@ -597,15 +605,21 @@ export const insights: Bundle = {
     "insights.commerce.generating": "Generating the report. This can take a few minutes.",
     "insights.commerce.loadFailed": "Could not load insights.",
     "insights.commerce.generateFailed": "Could not generate the report. Please try again.",
-    "insights.commerce.errors.insufficient_data": "A report requires at least 10 customer records for the selected lens and period.",
-    "insights.commerce.errors.llm_key_missing": "The report provider’s API key is missing. Contact your organization administrator.",
-    "insights.commerce.errors.insight_invalid": "The generated findings could not be verified. Try generating the report again.",
-    "insights.commerce.errors.llm_unavailable": "The report provider is unavailable. Try again later.",
+    "insights.commerce.errors.insufficient_data":
+      "A report requires at least 10 customer records for the selected lens and period.",
+    "insights.commerce.errors.llm_key_missing":
+      "The report provider’s API key is missing. Contact your organization administrator.",
+    "insights.commerce.errors.insight_invalid":
+      "The generated findings could not be verified. Try generating the report again.",
+    "insights.commerce.errors.llm_unavailable":
+      "The report provider is unavailable. Try again later.",
     "insights.commerce.report.generated": "Generated on {date}",
-    "insights.commerce.report.coverage": "{count} records from {start} to {end}; the report examined {sample} of them",
+    "insights.commerce.report.coverage":
+      "{count} records from {start} to {end}; the report examined {sample} of them",
     "insights.commerce.report.model": "Model · {model}",
     "insights.commerce.report.evidence": "Supporting records",
-    "insights.commerce.report.noEvidence": "No supporting records are still available for this finding.",
+    "insights.commerce.report.noEvidence":
+      "No supporting records are still available for this finding.",
     "insights.commerce.report.openRecord": "Open record",
     "insights.commerce.priority.high": "High priority",
     "insights.commerce.priority.medium": "Medium priority",
@@ -861,6 +875,7 @@ export const insights: Bundle = {
     "reviews.pill.decisions": "Decision: {value}",
     "reviews.pill.quality": "Data quality: {value}",
     "reviews.pill.validOnly": "Valid data only",
+    "reviews.pill.withoutCustomerId": "No customer ID",
     "reviews.pill.dateRange": "Date: {from} – {to}",
     "reviews.pill.removeAria": "Remove {label} filter",
     // 2026-08-20 — shared pill template for the 6 dimension filters.

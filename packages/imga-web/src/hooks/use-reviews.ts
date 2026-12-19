@@ -236,6 +236,7 @@ export function buildReviewFilterParams(filters: ReviewListFiltersExt): URLSearc
   if (filters.journey_stages?.length) {
     params.set("journey_stages", filters.journey_stages.join(","));
   }
+  if (filters.without_customer_id) params.set("without_customer_id", "true");
   return params;
 }
 

@@ -148,6 +148,20 @@ export interface CustomerMap {
   truncated: boolean;
   as_of: string;
 }
+export interface CustomerCandidates {
+  items: {
+    external_id: string;
+    review_count: number;
+    negative_count: number;
+    churn_intent_count: number;
+    last_review_date: string;
+  }[];
+  total: number;
+  page: number;
+  page_size: number;
+  unlinked_churn_count: number;
+}
+
 export interface CustomerList {
   items: CustomerRecord[];
   total: number;

@@ -1,19 +1,5 @@
 "use client";
 
-// 2026-09-03 redesign — hero-style manşet kartı + KPI kutucuk sırası.
-//
-// Ürün sahibi talimatı: "her şey çok fazla metin" — eski BriefingViewer
-// KPI'ları büyük bir liste kartı içinde, ikonsuz düz metin olarak
-// gösteriyordu (bkz. eski KpiCard). Bu bileşen ana sayfanın
-// ExecutiveHero/RootCauseCards diliyle aynı örüntüyü izler: tek çarpıcı
-// cümle + ikonlu kutucuklar, ayrıntı yok — her kutucuk tek sayı + tek
-// etiket taşır.
-//
-// Metrik ikon eşlemesi satır içi tablo indekslemesi kullanır
-// (`METRIC_ICONS[key]`), fonksiyondan JSX etiketi DÖNDÜRMEZ —
-// lib/category-icons.ts dosya üstü notundaki react-hooks/
-// static-components kısıtı burada da geçerli.
-
 import {
   CalendarRange,
   ChartColumn,
@@ -30,7 +16,8 @@ import {
   type BriefingKpiChange,
   type ExecutiveBriefing,
 } from "@/lib/types";
-import { formatDateTr } from "@/lib/relative-time";
+import { turkishPossessiveSuffix } from "@/lib/satisfaction";
+import { sentimentScoreBucket } from "@/lib/sentiment-score";
 
 type MetricKey = "total" | "nps" | "sentiment" | "negative" | "other";
 
@@ -41,7 +28,7 @@ function metricKey(label: string): MetricKey {
   if (label.includes("Toplam")) return "total";
   if (label.includes("NPS")) return "nps";
   if (label.includes("Duygu")) return "sentiment";
-  if (label.includes("Negatif")) return "negative";
+  if (label.includes("Negatif") || label.includes("Olumsuz")) return "negative";
   return "other";
 }
 
@@ -53,141 +40,131 @@ const METRIC_ICONS: Readonly<Record<MetricKey, LucideIcon>> = {
   other: ChartColumn,
 };
 
-type Tone = "positive" | "negative" | "neutral";
-
-const TONE_CLASSES: Readonly<Record<Tone, { bg: string; fg: string; badge: string }>> = {
-  positive: {
-    bg: "bg-emerald-500/15",
-    fg: "text-emerald-700 dark:text-emerald-400",
-    badge: "text-emerald-700 dark:text-emerald-400",
-  },
-  negative: {
-    bg: "bg-red-500/15",
-    fg: "text-red-700 dark:text-red-400",
-    badge: "text-red-700 dark:text-red-400",
-  },
-  neutral: {
-    bg: "bg-muted",
-    fg: "text-muted-foreground",
-    badge: "text-muted-foreground",
-  },
-};
-
-/** Ton, ham farktan (current - previous) türetilir; sunucunun
- *  `direction`/`change_pct` alanı YÜZDE üzerinden hesaplanıyor ve
- *  negatif tabanlı metriklerde yanıltıyor: ortalama duygu -0.10'dan
- *  -0.28'e düşünce yüzde +198 çıkıyor ve "yukarı" görünüyor, oysa
- *  kötüleşme. "Negatif Yorum Oranı"nda düşük iyi, diğerlerinde yüksek
- *  iyi. */
-function kpiDelta(kpi: BriefingKpiChange): number {
-  return kpi.current - kpi.previous;
+function negativeCount(kpi: BriefingKpiChange, total: number): number | null {
+  if (kpi.negative_count !== undefined) return kpi.negative_count;
+  // Eski özetlerde yalnız iki ondalığa yuvarlanmış oran var.
+  // Yuvarlama aralığında birden fazla tam sayı varsa adet belirsizdir.
+  const percent = Math.round(kpi.current * 100);
+  const min = Math.max(0, Math.ceil(((2 * percent - 1) * total) / 200));
+  const max = Math.min(total, Math.floor(((2 * percent + 1) * total) / 200));
+  return min === max ? min : null;
 }
 
-function toneForKpi(kpi: BriefingKpiChange): Tone {
-  const delta = kpiDelta(kpi);
-  if (Math.abs(delta) < 1e-9) return "neutral";
-  const lowerIsBetter = metricKey(kpi.metric) === "negative";
-  const good = lowerIsBetter ? delta < 0 : delta > 0;
-  return good ? "positive" : "negative";
+function countSuffix(count: number) {
+  // Yardımcı 0–100 aralığında çalışır. Büyük sayılarda son okunan sözcüğü kullan.
+  if (count % 100 || count === 0) return turkishPossessiveSuffix(count % 100);
+  if (count % 1000) return turkishPossessiveSuffix(100);
+  if (count % 1000000) return turkishPossessiveSuffix(1); // bin
+  return turkishPossessiveSuffix(count % 1000000000 ? 10 : 40); // milyon / milyar
 }
 
-function arrowFor(kpi: BriefingKpiChange): string {
-  const delta = kpiDelta(kpi);
-  return Math.abs(delta) < 1e-9 ? "→" : delta > 0 ? "↑" : "↓";
-}
-
-/** Duygu skoru [-1, 1] aralığında; sıfır civarı/negatif tabanda yüzde
- *  anlamsız — fark PUAN olarak gösterilir. Diğer metriklerde yüzde. */
-function formatChange(kpi: BriefingKpiChange): string {
-  const delta = kpiDelta(kpi);
-  if (metricKey(kpi.metric) === "sentiment") {
-    return `${delta >= 0 ? "+" : ""}${delta.toFixed(2)}`;
-  }
-  const pct = kpi.change_pct ?? 0;
-  return `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
-}
-
-/** Yorum sayısı bir tam sayıdır — eski sürüm tüm metrikleri aynı
- *  `.toFixed(2)` ile basıyordu ("1345.00 yorum"), okunabilirlik
- *  düzeltmesi: sayım metriği tam sayı, geri kalanı iki ondalık. */
-function formatCurrent(kpi: BriefingKpiChange, locale: string): string {
-  if (metricKey(kpi.metric) === "total") {
-    return Math.round(kpi.current).toLocaleString(locale);
-  }
-  return kpi.current.toFixed(2);
-}
-
-function KpiTile({ kpi, index }: { kpi: BriefingKpiChange; index: number }) {
+function KpiTile({ kpi, total }: { kpi: BriefingKpiChange; total?: BriefingKpiChange }) {
   const { t, locale } = useTranslation();
-  const Icon = METRIC_ICONS[metricKey(kpi.metric)];
-  const tone = toneForKpi(kpi);
-  const cls = TONE_CLASSES[tone];
-  const hasChange = kpi.change_pct !== null && kpi.change_pct !== undefined;
-  return (
-    <div
-      className="rise-in bg-muted/40 flex flex-col gap-1.5 rounded-2xl p-3.5"
-      style={{ animationDelay: `${index * 60}ms` }}
-    >
-      <span
-        className={`inline-flex size-7 shrink-0 items-center justify-center rounded-full ${cls.bg} ${cls.fg}`}
-      >
-        <Icon className="size-3.5" aria-hidden />
-      </span>
-      <p className="text-lg font-semibold tracking-tight tabular-nums">
-        {formatCurrent(kpi, locale)}
-      </p>
-      <p className="text-muted-foreground truncate text-xs font-medium">{kpi.metric}</p>
-      <p className={`text-xs font-medium tabular-nums ${cls.badge}`}>
-        {hasChange ? (
-          <>
-            {arrowFor(kpi)} {formatChange(kpi)}
-          </>
-        ) : (
-          <span className="italic">{kpi.change_label ?? t("briefing.kpi.newLabel")}</span>
-        )}
-      </p>
-    </div>
-  );
-}
+  const key = metricKey(kpi.metric);
+  const Icon = METRIC_ICONS[key];
+  const language = locale === "tr" ? "tr-TR" : "en-US";
+  const nf = new Intl.NumberFormat(language);
+  const score = new Intl.NumberFormat(language, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const missing = t("briefing.kpi.missing");
+  const hasCurrent =
+    kpi.current_has_data !== false && total?.current !== 0 && Number.isFinite(kpi.current);
+  const hasPrevious =
+    kpi.previous_has_data !== false && total?.previous !== 0 && Number.isFinite(kpi.previous);
 
-function PeriodTile({ briefing }: { briefing: ExecutiveBriefing }) {
-  const { t } = useTranslation();
-  const periodLabel =
-    t(`briefing.period.${briefing.period}`) || BRIEFING_PERIOD_LABELS[briefing.period];
+  function value(n: number) {
+    if (key === "total") return nf.format(n);
+    if (key === "negative") return n.toLocaleString(language, { style: "percent" });
+    return score.format(n).replace("-", "−");
+  }
+
+  let current = hasCurrent ? value(kpi.current) : missing;
+  let comparison = t("briefing.kpi.previous", {
+    value: hasPrevious ? value(kpi.previous) : missing,
+  });
+  if (hasCurrent && key === "sentiment") {
+    const reading = t(`dashboard.executiveHero.scoreBucket.${sentimentScoreBucket(kpi.current)}`);
+    current = t("briefing.kpi.reading", { value: current, reading });
+  }
+  if (hasCurrent && key === "negative") {
+    if (total && total.current > 0) {
+      const count = negativeCount(kpi, total.current);
+      if (count !== null)
+        current = t("briefing.kpi.ratio", {
+          share: current,
+          total: nf.format(total.current),
+          count: nf.format(count),
+          suffix: countSuffix(count),
+        });
+    }
+    if (hasPrevious) {
+      const points = Math.round(100 * kpi.current) - Math.round(100 * kpi.previous);
+      comparison = t("briefing.kpi.points", {
+        value: points.toLocaleString(language, { signDisplay: "exceptZero" }).replace("-", "−"),
+      });
+    }
+  }
+
   return (
-    <div className="rise-in bg-muted/40 flex flex-col gap-1.5 rounded-2xl p-3.5">
-      <span className="bg-muted text-muted-foreground inline-flex size-7 shrink-0 items-center justify-center rounded-full">
-        <CalendarRange className="size-3.5" aria-hidden />
-      </span>
-      <p className="text-sm font-semibold tracking-tight">
-        {t("briefing.hero.periodTile.range", {
-          from: formatDateTr(briefing.date_from),
-          to: formatDateTr(briefing.date_to),
-        })}
-      </p>
-      <p className="text-muted-foreground truncate text-xs font-medium">
-        {t("briefing.hero.periodTile.label")}: {periodLabel}
-      </p>
+    <div className="rise-in bg-muted/40 flex min-w-0 flex-col gap-1.5 rounded-2xl p-3.5">
+      <h3 className="flex items-center gap-2 text-sm font-medium">
+        <Icon className="text-muted-foreground size-4 shrink-0" aria-hidden />
+        {key === "other" ? kpi.metric : t(`briefing.kpi.${key}`)}
+      </h3>
+      <p className="text-lg font-semibold tracking-tight tabular-nums">{current}</p>
+      {key === "sentiment" && (
+        <p className="text-muted-foreground text-xs">{t("briefing.kpi.scale")}</p>
+      )}
+      <p className="text-muted-foreground mt-auto text-xs tabular-nums">{comparison}</p>
     </div>
   );
 }
 
 export function BriefingHero({ briefing }: { briefing: ExecutiveBriefing }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const total = briefing.kpi_changes.find((kpi) => metricKey(kpi.metric) === "total");
+  const dates = new Intl.DateTimeFormat(locale === "tr" ? "tr-TR" : "en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  const range = t("briefing.hero.range", {
+    from: dates.format(new Date(briefing.date_from)),
+    to: dates.format(new Date(briefing.date_to)),
+  });
+  const scope =
+    total?.current === 0
+      ? t("briefing.hero.empty", { range })
+      : total && Number.isFinite(total.current)
+        ? t("briefing.hero.scope", {
+            range,
+            count: total.current.toLocaleString(locale === "tr" ? "tr-TR" : "en-US"),
+          })
+        : t("briefing.hero.scopeUnknown", { range });
+
   return (
     <section
-      className="rise-in shadow-soft bg-card ring-foreground/5 rounded-3xl p-6 ring-1 md:p-8"
+      className="rise-in shadow-soft bg-card ring-foreground/5 rounded-3xl p-6 wrap-anywhere ring-1 md:p-8"
       aria-label={t("briefing.hero.aria")}
     >
-      <h2 className="mt-2 line-clamp-2 text-2xl leading-tight font-semibold tracking-tight text-balance md:text-3xl">
+      <p className="text-muted-foreground flex items-center gap-2 text-sm">
+        <CalendarRange className="size-4 shrink-0" aria-hidden />
+        {t("briefing.period.label")}:{" "}
+        {t(`briefing.period.${briefing.period}`) || BRIEFING_PERIOD_LABELS[briefing.period]}
+      </p>
+      <h2 className="mt-2 text-2xl leading-tight font-semibold tracking-tight md:text-3xl">
         {briefing.headline}
       </h2>
-
-      <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {briefing.kpi_changes.slice(0, 4).map((kpi, idx) => (
-          <KpiTile key={kpi.metric} kpi={kpi} index={idx} />
+      <p className="text-muted-foreground mt-3 text-sm leading-relaxed">{scope}</p>
+      <div
+        className={`mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 ${briefing.kpi_changes.length === 3 ? "md:grid-cols-3" : ""}`}
+      >
+        {briefing.kpi_changes.slice(0, 4).map((kpi) => (
+          <KpiTile key={kpi.metric} kpi={kpi} total={total} />
         ))}
-        <PeriodTile briefing={briefing} />
       </div>
     </section>
   );

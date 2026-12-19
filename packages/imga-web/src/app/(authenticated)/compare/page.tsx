@@ -12,30 +12,34 @@
 // "Uygula"ya basana kadar taahhüt edilmemiş bir taslak (url-state-
 // patterns.md'nin "Form draft input'ları" istisnası ile aynı kategori).
 
-import {
-  ArrowDown,
-  ArrowRight,
-  ArrowUp,
-  ChevronLeft,
-  ChevronRight,
-} from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
-import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
+import { Cell, Pie, PieChart, ResponsiveContainer } from "recharts";
 
-import { Badge } from "@/components/ui/badge";
+import {
+  Table,
+  TableHeader,
+  TableRow,
+  TableHead,
+  TableBody,
+  TableCell,
+} from "@/components/ui/table";
+import {
+  categoryShare,
+  compareMetric,
+  periodName,
+  rankChanges,
+  type Metric,
+} from "@/lib/period-comparison";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DateField } from "@/components/ui/date-field";
 import { useCategories } from "@/hooks/use-categories";
 import {
-  type ComparisonDirection,
   type DateRange,
-  type PeriodComparisonDelta,
   type PeriodComparisonResponse,
-  type PeriodStats,
   isComparisonRangeValid,
-  monthLabelKey,
   monthRange,
   monthRangeFor,
   usePeriodComparison,
@@ -55,7 +59,6 @@ const SENTIMENT_COLOURS: Record<string, string> = {
 };
 
 const EXPERIENCE_BUCKET_KEYS = ["dijital", "operasyonel", "atanmamis"] as const;
-type ExperienceBucketKey = (typeof EXPERIENCE_BUCKET_KEYS)[number];
 
 function defaultA(): DateRange {
   return monthRange(-1);
@@ -77,7 +80,7 @@ export default function ComparePage() {
 function PageSkeleton() {
   const { t } = useTranslation();
   return (
-    <main className="mx-auto w-full max-w-6xl space-y-6 px-4 py-6 md:px-8 md:py-10">
+    <main className="mx-auto w-full max-w-6xl min-w-0 space-y-6 px-4 py-6 wrap-anywhere md:px-8 md:py-10">
       <header className="space-y-1.5">
         <h1 className="text-2xl font-semibold tracking-tight md:text-3xl">
           {t("compare.page.title")}
@@ -89,7 +92,7 @@ function PageSkeleton() {
 }
 
 function CompareContent() {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -97,15 +100,11 @@ function CompareContent() {
   const [aFrom, setAFromState] = useState<string>(
     () => searchParams.get("a_from") ?? defaultA().from,
   );
-  const [aTo, setAToState] = useState<string>(
-    () => searchParams.get("a_to") ?? defaultA().to,
-  );
+  const [aTo, setAToState] = useState<string>(() => searchParams.get("a_to") ?? defaultA().to);
   const [bFrom, setBFromState] = useState<string>(
     () => searchParams.get("b_from") ?? defaultB().from,
   );
-  const [bTo, setBToState] = useState<string>(
-    () => searchParams.get("b_to") ?? defaultB().to,
-  );
+  const [bTo, setBToState] = useState<string>(() => searchParams.get("b_to") ?? defaultB().to);
 
   // Path B mirror — URL → state senkronizasyonu (back/forward, deep
   // link, F5 hidration). Aynı varsayımlar her iki tarafta da (lazy
@@ -135,19 +134,6 @@ function CompareContent() {
     router.push(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   }
 
-  function setPeriodA(range: DateRange) {
-    setAFromState(range.from);
-    setAToState(range.to);
-    pushParams({ a_from: range.from, a_to: range.to });
-  }
-  function setPeriodB(range: DateRange) {
-    setBFromState(range.from);
-    setBToState(range.to);
-    pushParams({ b_from: range.from, b_to: range.to });
-  }
-  // Çift preset kısayolu (ör. "Geçen ay vs Bu ay") dört parametreyi TEK
-  // history entry'sinde yazar — ayrı ayrı push, back butonunu kırık ara
-  // durumlardan geçirirdi.
   function setBothPeriods(a: DateRange, b: DateRange) {
     setAFromState(a.from);
     setAToState(a.to);
@@ -155,68 +141,59 @@ function CompareContent() {
     setBToState(b.to);
     pushParams({ a_from: a.from, a_to: a.to, b_from: b.from, b_to: b.to });
   }
-  function setCustomA(from: string, to: string) {
-    setAFromState(from);
-    setAToState(to);
-    pushParams({ a_from: from || null, a_to: to || null });
-  }
-  function setCustomB(from: string, to: string) {
-    setBFromState(from);
-    setBToState(to);
-    pushParams({ b_from: from || null, b_to: to || null });
-  }
-
-  const params = useMemo(
-    () => ({ aFrom, aTo, bFrom, bTo }),
-    [aFrom, aTo, bFrom, bTo],
-  );
+  const params = useMemo(() => ({ aFrom, aTo, bFrom, bTo }), [aFrom, aTo, bFrom, bTo]);
   const rangeValid = isComparisonRangeValid(params);
   const comparison = usePeriodComparison(params);
 
   const categories = useCategories();
   const categoryLabelMap = useMemo(() => {
     const m = new Map<string, string>();
-    for (const c of categories.data ?? []) m.set(c.code, c.label_tr);
+    for (const c of categories.data ?? [])
+      m.set(c.code, locale === "en" ? (c.label_en ?? c.label_tr) : c.label_tr);
     return m;
-  }, [categories.data]);
+  }, [categories.data, locale]);
+
+  const data = comparison.data;
+  const firstName = periodName(
+    data?.period_a.date_from ?? aFrom,
+    data?.period_a.date_to ?? aTo,
+    locale,
+  );
+  const secondName = periodName(
+    data?.period_b.date_from ?? bFrom,
+    data?.period_b.date_to ?? bTo,
+    locale,
+  );
 
   return (
-    <main className="mx-auto w-full max-w-6xl space-y-6 px-4 py-6 md:px-8 md:py-10">
+    <main className="mx-auto w-full max-w-6xl min-w-0 space-y-6 px-4 py-6 wrap-anywhere md:px-8 md:py-10">
       <header className="space-y-1.5">
         <h1 className="text-2xl font-semibold tracking-tight md:text-3xl">
           {t("compare.page.title")}
         </h1>
-        <p className="text-muted-foreground text-sm">
-          {t("compare.page.subtitle")}
-        </p>
+        <p className="text-muted-foreground text-sm">{t("compare.page.subtitle")}</p>
       </header>
 
       <PairPresets onSelect={setBothPeriods} />
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <PeriodPickerGroup
-          groupLabel={t("compare.group.a")}
-          ariaLabel={t("compare.group.aAria")}
+          groupLabel={firstName || t("compare.custom.label")}
           from={aFrom}
           to={aTo}
-          onPreset={setPeriodA}
-          onCustomChange={setCustomA}
+          onPreset={(range) => setBothPeriods(range, { from: bFrom, to: bTo })}
         />
         <PeriodPickerGroup
-          groupLabel={t("compare.group.b")}
-          ariaLabel={t("compare.group.bAria")}
+          groupLabel={secondName || t("compare.custom.label")}
           from={bFrom}
           to={bTo}
-          onPreset={setPeriodB}
-          onCustomChange={setCustomB}
+          onPreset={(range) => setBothPeriods({ from: aFrom, to: aTo }, range)}
         />
       </div>
 
       {!rangeValid && (
         <div className="bg-muted/40 border-border rounded-2xl border px-4 py-2.5 text-xs">
-          <span className="text-muted-foreground">
-            {t("compare.state.incompleteRange")}
-          </span>
+          <span className="text-muted-foreground">{t("compare.state.incompleteRange")}</span>
         </div>
       )}
 
@@ -240,9 +217,10 @@ function CompareContent() {
         </Card>
       )}
 
-      {comparison.data && (
+      {rangeValid && data && (
         <CompareResults
-          data={comparison.data}
+          data={data}
+          names={[firstName, secondName]}
           categoryLabelMap={categoryLabelMap}
         />
       )}
@@ -252,11 +230,7 @@ function CompareContent() {
 
 // --- dönem seçim UI --------------------------------------------------
 
-function PairPresets({
-  onSelect,
-}: {
-  onSelect: (a: DateRange, b: DateRange) => void;
-}) {
+function PairPresets({ onSelect }: { onSelect: (a: DateRange, b: DateRange) => void }) {
   const { t } = useTranslation();
   return (
     <div
@@ -264,21 +238,11 @@ function PairPresets({
       role="group"
       aria-label={t("compare.pair.label")}
     >
-      <span className="text-muted-foreground text-sm font-medium">
-        {t("compare.pair.label")}
-      </span>
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => onSelect(monthRange(-1), monthRange(0))}
-      >
+      <span className="text-muted-foreground text-sm font-medium">{t("compare.pair.label")}</span>
+      <Button variant="outline" size="sm" onClick={() => onSelect(monthRange(-1), monthRange(0))}>
         {t("compare.pair.lastMonthVsThisMonth")}
       </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => onSelect(weekRange(-1), weekRange(0))}
-      >
+      <Button variant="outline" size="sm" onClick={() => onSelect(weekRange(-1), weekRange(0))}>
         {t("compare.pair.lastWeekVsThisWeek")}
       </Button>
     </div>
@@ -287,20 +251,16 @@ function PairPresets({
 
 function PeriodPickerGroup({
   groupLabel,
-  ariaLabel,
   from,
   to,
   onPreset,
-  onCustomChange,
 }: {
   groupLabel: string;
-  ariaLabel: string;
   from: string;
   to: string;
   onPreset: (range: DateRange) => void;
-  onCustomChange: (from: string, to: string) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const now = new Date();
   // Ay gezgini kendi taslak cursor'ını taşır (bkz. dosya başı notu) —
   // URL'e yazılmaz, yalnız "Uygula" tıklanınca onPreset ile taahhüt edilir.
@@ -325,17 +285,17 @@ function PeriodPickerGroup({
     setNavYear(y);
   }
 
+  const navRange = monthRangeFor(navYear, navMonth);
   return (
-    <Card>
-      <CardContent className="space-y-3 p-4">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold">{groupLabel}</h3>
-          <span className="text-muted-foreground text-xs tabular-nums">
-            {t("compare.group.rangeLabel", { from, to })}
-          </span>
-        </div>
+    <Card
+      role="group"
+      aria-label={t("compare.group.aria", { period: groupLabel })}
+      className="min-w-0"
+    >
+      <CardContent className="space-y-4">
+        <h2 className="text-lg font-semibold">{groupLabel}</h2>
 
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label={ariaLabel}>
+        <div className="flex flex-wrap gap-1.5">
           <Button variant="outline" size="sm" onClick={() => onPreset(monthRange(0))}>
             {t("compare.preset.thisMonth")}
           </Button>
@@ -350,56 +310,49 @@ function PeriodPickerGroup({
           </Button>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label={t("compare.monthNav.prevAria")}
+            aria-label={t("compare.monthNav.prevAria", { period: groupLabel })}
             onClick={() => stepMonth(-1)}
           >
             <ChevronLeft className="size-4" aria-hidden />
           </Button>
           <span className="min-w-[7rem] text-center text-sm font-medium tabular-nums">
-            {t(monthLabelKey(navMonth))} {navYear}
+            {periodName(navRange.from, navRange.to, locale)}
           </span>
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label={t("compare.monthNav.nextAria")}
+            aria-label={t("compare.monthNav.nextAria", { period: groupLabel })}
             onClick={() => stepMonth(1)}
           >
             <ChevronRight className="size-4" aria-hidden />
           </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => onPreset(monthRangeFor(navYear, navMonth))}
-          >
+          <Button type="button" variant="secondary" size="sm" onClick={() => onPreset(navRange)}>
             {t("compare.monthNav.apply")}
           </Button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-muted-foreground text-xs font-medium">
+          <span className="text-muted-foreground w-full text-xs font-medium">
             {t("compare.custom.label")}
           </span>
           <DateField
             value={from}
             max={to || undefined}
-            aria-label={t("compare.custom.fromAria")}
-            onChange={(e) => onCustomChange(e.target.value, to)}
+            aria-label={t("compare.custom.fromAria", { period: groupLabel })}
+            onChange={(e) => onPreset({ from: e.target.value, to })}
           />
-          <span className="text-muted-foreground text-xs" aria-hidden>
-            –
-          </span>
+
           <DateField
             value={to}
             min={from || undefined}
-            aria-label={t("compare.custom.toAria")}
-            onChange={(e) => onCustomChange(from, e.target.value)}
+            aria-label={t("compare.custom.toAria", { period: groupLabel })}
+            onChange={(e) => onPreset({ from, to: e.target.value })}
           />
         </div>
       </CardContent>
@@ -407,465 +360,294 @@ function PeriodPickerGroup({
   );
 }
 
-// --- sonuç bölümü ------------------------------------------------------
-
-function pctOf(count: number, total: number): number {
-  return total === 0 ? 0 : (100 * count) / total;
-}
-
-function round1(n: number): number {
-  return Math.round(n * 10) / 10;
-}
-
-function localDirection(diff: number): ComparisonDirection {
-  if (diff === 0) return "flat";
-  return diff > 0 ? "up" : "down";
-}
-
-function signedInt(n: number, nf: Intl.NumberFormat): string {
-  return `${n >= 0 ? "+" : ""}${nf.format(n)}`;
-}
-
-function signedNum(n: number, decimals: number): string {
-  return `${n >= 0 ? "+" : ""}${n.toFixed(decimals)}`;
-}
-
-/** Gerçek yön her zaman ok yönünü belirler; ``reversed`` sadece TONU
- *  (renk) çevirir — "Olumsuz Payı" gibi artışın kötü olduğu kartlarda. */
-function directionTone(
-  direction: ComparisonDirection,
-  reversed: boolean,
-): ComparisonDirection {
-  if (direction === "flat" || !reversed) return direction;
-  return direction === "up" ? "down" : "up";
-}
-
-const TONE_CLASSES: Record<ComparisonDirection, string> = {
-  up: "bg-emerald-50 border-emerald-300 text-emerald-800 dark:bg-emerald-950/30 dark:border-emerald-900/50 dark:text-emerald-300",
-  down: "bg-red-50 border-red-300 text-red-800 dark:bg-red-950/30 dark:border-red-900/50 dark:text-red-300",
-  flat: "bg-zinc-50 border-zinc-300 text-zinc-700 dark:bg-zinc-900/40 dark:border-zinc-800 dark:text-zinc-300",
-};
-
-function DirectionArrow({ direction }: { direction: ComparisonDirection }) {
-  if (direction === "up") return <ArrowUp className="size-3.5" aria-hidden />;
-  if (direction === "down") return <ArrowDown className="size-3.5" aria-hidden />;
-  return <ArrowRight className="size-3.5" aria-hidden />;
-}
-
-interface KpiDef {
-  key: string;
-  label: string;
-  aText: string;
-  bText: string;
-  diffText: string;
-  direction: ComparisonDirection;
-  reversed: boolean;
-}
+const METRICS: Metric[] = ["total", "average", "negative", "nps"];
 
 function CompareResults({
   data,
+  names,
   categoryLabelMap,
 }: {
   data: PeriodComparisonResponse;
+  names: [string, string];
   categoryLabelMap: Map<string, string>;
 }) {
   const { t, locale } = useTranslation();
-  const nf = useMemo(
-    () => new Intl.NumberFormat(locale === "en" ? "en-US" : "tr-TR"),
-    [locale],
-  );
-  const { period_a: periodA, period_b: periodB, delta } = data;
-
-  const negA = pctOf(periodA.sentiment_counts.NEGATIF ?? 0, periodA.total_reviews);
-  const negB = pctOf(periodB.sentiment_counts.NEGATIF ?? 0, periodB.total_reviews);
-  const negDiff = delta.sentiment_pct_point_diff.NEGATIF ?? round1(negB - negA);
-  const negDirection = localDirection(negDiff);
-
-  const kpis: KpiDef[] = [
-    {
-      key: "total",
-      label: t("compare.kpi.totalReviews"),
-      aText: nf.format(periodA.total_reviews),
-      bText: nf.format(periodB.total_reviews),
-      diffText: signedInt(delta.total_reviews_diff, nf),
-      direction: delta.total_reviews_direction,
-      reversed: false,
-    },
-    {
-      key: "nps",
-      label: t("compare.kpi.nps"),
-      aText:
-        periodA.nps.score === null
-          ? t("compare.kpi.noValue")
-          : String(Math.round(periodA.nps.score)),
-      bText:
-        periodB.nps.score === null
-          ? t("compare.kpi.noValue")
-          : String(Math.round(periodB.nps.score)),
-      diffText:
-        delta.nps_score_diff === null
-          ? t("compare.kpi.noValue")
-          : signedNum(delta.nps_score_diff, 1),
-      direction: delta.nps_direction,
-      reversed: false,
-    },
-    {
-      key: "avg",
-      label: t("compare.kpi.avgScore"),
-      aText:
-        periodA.avg_sentiment_score === null
-          ? t("compare.kpi.noValue")
-          : periodA.avg_sentiment_score.toFixed(2),
-      bText:
-        periodB.avg_sentiment_score === null
-          ? t("compare.kpi.noValue")
-          : periodB.avg_sentiment_score.toFixed(2),
-      diffText:
-        delta.avg_sentiment_score_diff === null
-          ? t("compare.kpi.noValue")
-          : signedNum(delta.avg_sentiment_score_diff, 2),
-      direction: delta.avg_sentiment_direction,
-      reversed: false,
-    },
-    {
-      key: "negShare",
-      label: t("compare.kpi.negativeShare"),
-      aText: `%${negA.toFixed(1)}`,
-      bText: `%${negB.toFixed(1)}`,
-      diffText: `${signedNum(negDiff, 1)} ${t("compare.kpi.pointsSuffix")}`,
-      // Artış (up) burada kötü haber — "Olumsuz Payı" büyüdü demek.
-      direction: negDirection,
-      reversed: true,
-    },
-  ];
-
-  const categoryRows = useMemo(
-    () => buildCategoryRows(periodA, periodB, delta, categoryLabelMap),
-    [periodA, periodB, delta, categoryLabelMap],
-  );
-
+  const { period_a: first, period_b: second } = data;
+  const periods = [first, second];
+  const numberLocale = locale === "tr" ? "tr-TR" : "en-US";
+  const nf = new Intl.NumberFormat(numberLocale);
+  const share = new Intl.NumberFormat(numberLocale, { style: "percent", maximumFractionDigits: 1 });
+  const signed = new Intl.NumberFormat(numberLocale, {
+    signDisplay: "exceptZero",
+    maximumFractionDigits: 1,
+  });
+  const noData = t("compare.state.noPeriodData");
+  const comparable = first.total_reviews > 0 && second.total_reviews > 0;
+  const sortCounts = second.total_reviews ? second.category_counts : first.category_counts;
+  const rows = Array.from(
+    new Set([...Object.keys(first.category_counts), ...Object.keys(second.category_counts)]),
+    (code) => ({
+      code,
+      label: categoryLabelMap.get(code) ?? code,
+      diff: comparable ? categoryShare(second, code) - categoryShare(first, code) : 0,
+    }),
+  ).sort((a, b) => (sortCounts[b.code] ?? 0) - (sortCounts[a.code] ?? 0));
+  const changes = rankChanges(rows);
+  const periodHeaders = names.map((name, i) => (
+    <TableHead key={i} scope="col" className="text-right whitespace-normal">
+      {name}
+    </TableHead>
+  ));
+  const pointText = (value: number) =>
+    t("compare.points", { value: signed.format(value).replace("-", "−") });
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {kpis.map((k) => (
-          <KpiDeltaCard
-            key={k.key}
-            label={k.label}
-            aText={k.aText}
-            bText={k.bText}
-            diffText={k.diffText}
-            direction={k.direction}
-            reversed={k.reversed}
-          />
-        ))}
-      </div>
+      <section
+        className="grid grid-cols-1 gap-4 md:grid-cols-2"
+        aria-label={t("compare.section.metrics")}
+      >
+        {METRICS.map((metric) => {
+          const result = compareMetric(first, second, metric, locale);
+          const { direction, amount, percent } = result;
+          return (
+            <Card key={metric} className="min-w-0 gap-3">
+              <CardHeader>
+                <CardTitle>
+                  <h2 className="text-base">{t(`compare.kpi.${metric}`)}</h2>
+                </CardTitle>
+                <p className="text-muted-foreground text-sm">
+                  {t(`compare.description.${metric}`)}
+                </p>
+              </CardHeader>
+              <CardContent className="space-y-2 tabular-nums">
+                <p className="leading-relaxed">
+                  {t("compare.values", {
+                    first: names[0],
+                    before: result.first ?? noData,
+                    second: names[1],
+                    after: result.second ?? noData,
+                  })}
+                </p>
+                {direction && (
+                  <p className="text-xl font-semibold tracking-tight">
+                    {direction === "flat"
+                      ? t("compare.flat")
+                      : t(`compare.change.${metric === "nps" ? "average" : metric}.${direction}`, {
+                          amount: amount!,
+                          percent: percent ?? "",
+                        })}
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          );
+        })}
+      </section>
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <SentimentComparisonCard periodA={periodA} periodB={periodB} />
-        <CategoryComparisonCard rows={categoryRows} />
-      </div>
-
-      <ExperienceComparisonCard periodA={periodA} periodB={periodB} />
-
-      <ChangeStrip rows={categoryRows} />
-    </div>
-  );
-}
-
-function KpiDeltaCard({ label, aText, bText, diffText, direction, reversed }: KpiDef) {
-  const { t } = useTranslation();
-  const tone = directionTone(direction, reversed);
-  return (
-    <div className={`rounded-2xl border p-4 ${TONE_CLASSES[tone]}`}>
-      <p className="text-xs font-medium">{label}</p>
-      <p className="mt-1 flex items-center gap-1 text-2xl font-semibold tabular-nums">
-        <span className="sr-only">{t(`compare.direction.${direction}`)}</span>
-        <DirectionArrow direction={direction} />
-        {diffText}
-      </p>
-      <p className="mt-1 text-xs tabular-nums opacity-80">
-        {t("compare.kpi.aValue", { value: aText })} → {t("compare.kpi.bValue", { value: bText })}
-      </p>
-    </div>
-  );
-}
-
-// --- duygu dağılımı ------------------------------------------------------
-
-function SentimentComparisonCard({
-  periodA,
-  periodB,
-}: {
-  periodA: PeriodStats;
-  periodB: PeriodStats;
-}) {
-  const { t } = useTranslation();
-  const dataA = SENTIMENT_ORDER.map((label) => ({
-    label,
-    count: periodA.sentiment_counts[label] ?? 0,
-  }));
-  const dataB = SENTIMENT_ORDER.map((label) => ({
-    label,
-    count: periodB.sentiment_counts[label] ?? 0,
-  }));
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{t("compare.section.sentiment")}</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <div className="grid grid-cols-2 gap-2">
-          <SentimentDonut title={t("compare.group.a")} data={dataA} />
-          <SentimentDonut title={t("compare.group.b")} data={dataB} />
-        </div>
-        <ul className="mt-3 flex flex-wrap justify-center gap-3 text-xs">
-          {SENTIMENT_ORDER.map((label) => (
-            <li key={label} className="flex items-center gap-1.5">
-              <span
-                className="inline-block size-2.5 rounded-full"
-                style={{ backgroundColor: SENTIMENT_COLOURS[label] }}
-                aria-hidden
-              />
-              {t(`compare.sentiment.${label}`)}
-            </li>
-          ))}
-        </ul>
-      </CardContent>
-    </Card>
-  );
-}
-
-function SentimentDonut({
-  title,
-  data,
-}: {
-  title: string;
-  data: Array<{ label: string; count: number }>;
-}) {
-  const { t } = useTranslation();
-  const total = data.reduce((sum, d) => sum + d.count, 0);
-  return (
-    <div className="flex flex-col items-center">
-      <p className="text-muted-foreground text-xs font-medium">{title}</p>
-      {total === 0 ? (
-        <div className="flex h-[140px] items-center justify-center">
-          <p className="text-muted-foreground text-xs">{t("compare.state.noPeriodData")}</p>
-        </div>
-      ) : (
-        <ResponsiveContainer width="100%" height={140}>
-          <PieChart>
-            <Pie data={data} dataKey="count" nameKey="label" innerRadius={32} outerRadius={58}>
-              {data.map((row) => (
-                <Cell key={row.label} fill={SENTIMENT_COLOURS[row.label] ?? "#888"} />
-              ))}
-            </Pie>
-            <Tooltip />
-          </PieChart>
-        </ResponsiveContainer>
-      )}
-    </div>
-  );
-}
-
-// --- kategori dağılımı -----------------------------------------------
-
-interface CategoryRow {
-  code: string;
-  label: string;
-  aCount: number;
-  bCount: number;
-  aPct: number;
-  bPct: number;
-  /** Yüzde puan farkı (B − A) — kategorinin TOPLAM yorum içindeki
-   *  payı üzerinden; NEGATİF pay bazlı DEĞİL (backend
-   *  `_pct_point_diff_map` — category_counts tüm sentiment'leri kapsar). */
-  diff: number;
-}
-
-function buildCategoryRows(
-  periodA: PeriodStats,
-  periodB: PeriodStats,
-  delta: PeriodComparisonDelta,
-  labelMap: Map<string, string>,
-): CategoryRow[] {
-  const codes = new Set([
-    ...Object.keys(periodA.category_counts),
-    ...Object.keys(periodB.category_counts),
-  ]);
-  const rows: CategoryRow[] = [...codes].map((code) => {
-    const aCount = periodA.category_counts[code] ?? 0;
-    const bCount = periodB.category_counts[code] ?? 0;
-    return {
-      code,
-      label: labelMap.get(code) ?? code,
-      aCount,
-      bCount,
-      aPct: pctOf(aCount, periodA.total_reviews),
-      bPct: pctOf(bCount, periodB.total_reviews),
-      diff: delta.category_pct_point_diff[code] ?? 0,
-    };
-  });
-  // B döneminde en çok görülenler önce — "şu an neye bakıyoruz" sorusuna
-  // en güncel dönem cevap verir.
-  rows.sort((r1, r2) => r2.bCount - r1.bCount);
-  return rows;
-}
-
-function CategoryComparisonCard({ rows }: { rows: CategoryRow[] }) {
-  const { t } = useTranslation();
-  const top8 = rows.slice(0, 8);
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{t("compare.section.category")}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {top8.length === 0 ? (
-          <p className="text-muted-foreground text-sm">{t("compare.category.empty")}</p>
-        ) : (
-          <ul className="space-y-2">
-            {top8.map((row) => (
-              <li key={row.code} className="flex items-center justify-between gap-3 text-sm">
-                <span className="truncate">{row.label}</span>
-                <span className="flex shrink-0 flex-col items-end gap-0.5 text-xs">
-                  <span className="text-muted-foreground tabular-nums">
-                    {row.aCount} ({row.aPct.toFixed(1)}%) → {row.bCount} ({row.bPct.toFixed(1)}%)
-                  </span>
-                  <Badge variant="outline" className="tabular-nums">
-                    {signedNum(row.diff, 1)} {t("compare.kpi.pointsSuffix")}
-                  </Badge>
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="text-muted-foreground text-xs leading-relaxed">
-          {t("compare.section.categoryNote")}
-        </p>
-      </CardContent>
-    </Card>
-  );
-}
-
-// --- deneyim dağılımı --------------------------------------------------
-
-const EXPERIENCE_LABEL_KEYS: Record<ExperienceBucketKey, string> = {
-  dijital: "compare.experience.digital",
-  operasyonel: "compare.experience.operational",
-  atanmamis: "compare.experience.unassigned",
-};
-
-function ExperienceComparisonCard({
-  periodA,
-  periodB,
-}: {
-  periodA: PeriodStats;
-  periodB: PeriodStats;
-}) {
-  const { t, locale } = useTranslation();
-  const nf = useMemo(
-    () => new Intl.NumberFormat(locale === "en" ? "en-US" : "tr-TR"),
-    [locale],
-  );
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{t("compare.section.experience")}</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          {EXPERIENCE_BUCKET_KEYS.map((key) => {
-            const a = periodA.experience[key];
-            const b = periodB.experience[key];
-            const diff = b.total - a.total;
+      <Card className="min-w-0">
+        <CardHeader>
+          <CardTitle>
+            <h2 className="text-base">{t("compare.section.sentiment")}</h2>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 gap-5 md:grid-cols-2">
+          {periods.map((period, i) => {
+            const slices = SENTIMENT_ORDER.map((label) => ({
+              label,
+              count: period.sentiment_counts[label] ?? 0,
+            }));
             return (
-              <div key={key} className="rounded-xl border p-3">
-                <p className="text-muted-foreground text-xs font-medium">
-                  {t(EXPERIENCE_LABEL_KEYS[key])}
-                </p>
-                <p className="mt-1 text-lg font-semibold tabular-nums">
-                  {nf.format(a.total)} → {nf.format(b.total)}
-                </p>
-                <p className="text-muted-foreground text-xs tabular-nums">
-                  {diff >= 0 ? "+" : ""}
-                  {nf.format(diff)}
-                </p>
-                <div className="text-muted-foreground mt-2 flex justify-between text-[11px] tabular-nums">
-                  <span>{t("compare.experience.negativeOf", { count: nf.format(a.negatif) })}</span>
-                  <span>{t("compare.experience.negativeOf", { count: nf.format(b.negatif) })}</span>
-                </div>
-              </div>
+              <section key={i} className="min-w-0">
+                <h3 className="font-medium">{names[i]}</h3>
+                {!period.total_reviews ? (
+                  <p className="text-muted-foreground mt-2">{noData}</p>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="w-32" aria-hidden>
+                      <ResponsiveContainer width="100%" height={132}>
+                        <PieChart>
+                          <Pie
+                            data={slices}
+                            dataKey="count"
+                            nameKey="label"
+                            innerRadius={37}
+                            outerRadius={58}
+                          >
+                            {slices.map((row) => (
+                              <Cell key={row.label} fill={SENTIMENT_COLOURS[row.label]} />
+                            ))}
+                          </Pie>
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <ul className="min-w-0 flex-1 basis-36 space-y-2">
+                      {slices.map(({ label, count }) => (
+                        <li
+                          key={label}
+                          className="flex flex-wrap items-center justify-between gap-1"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <span
+                              className="size-2.5 rounded-full"
+                              aria-hidden
+                              style={{ backgroundColor: SENTIMENT_COLOURS[label] }}
+                            />
+                            {t(`compare.sentiment.${label}`)}
+                          </span>
+                          <span className="tabular-nums">
+                            {t("compare.reviews", { count: nf.format(count) })}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </section>
             );
           })}
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
+        </CardContent>
+      </Card>
 
-// --- "hangi adımda iyileşildi/kötüleşildi" şeridi -----------------------
+      <Card className="min-w-0">
+        <CardHeader>
+          <CardTitle>
+            <h2 className="text-base">{t("compare.section.category")}</h2>
+          </CardTitle>
+          <p className="text-muted-foreground">
+            {t("compare.section.categoryNote", {
+              name: second.total_reviews ? names[1] : names[0],
+            })}
+          </p>
+        </CardHeader>
+        <CardContent className="min-w-0">
+          {!rows.length ? (
+            <p className="text-muted-foreground">{t("compare.category.empty")}</p>
+          ) : (
+            <Table className="min-w-[36rem] tabular-nums">
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col">{t("compare.category")}</TableHead>
+                  {periodHeaders}
+                  <TableHead scope="col" className="text-right">
+                    {t("compare.shareChange")}
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.slice(0, 8).map((row) => (
+                  <TableRow key={row.code}>
+                    <th scope="row" className="max-w-60 p-2 text-left font-medium">
+                      {row.label}
+                    </th>
+                    {periods.map((period, i) => {
+                      const count = period.category_counts[row.code] ?? 0;
+                      return (
+                        <TableCell key={i} className="text-right">
+                          {period.total_reviews
+                            ? t("compare.categoryValue", {
+                                count: nf.format(count),
+                                share: share.format(categoryShare(period, row.code) / 100),
+                              })
+                            : noData}
+                        </TableCell>
+                      );
+                    })}
+                    <TableCell className="text-right">
+                      {comparable ? pointText(row.diff) : "—"}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
 
-function ChangeStrip({ rows }: { rows: CategoryRow[] }) {
-  const { t } = useTranslation();
-  // "belirsiz" sınıflandırılamayan yorumları temsil eder (Sprint 9.8
-  // Madde 10/11 hatırlatması) — sıralamadan çıkarılır, gürültü sayılır.
-  const ranked = rows.filter((r) => r.code.toLowerCase() !== "belirsiz" && r.diff !== 0);
-  const worsened = [...ranked].sort((a, b) => b.diff - a.diff).slice(0, 3);
-  const improved = [...ranked].sort((a, b) => a.diff - b.diff).slice(0, 3);
+      <Card className="min-w-0">
+        <CardHeader>
+          <CardTitle>
+            <h2 className="text-base">{t("compare.section.experience")}</h2>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="min-w-0">
+          <Table className="min-w-[36rem] tabular-nums">
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">{t("compare.experience")}</TableHead>
+                {periodHeaders}
+                <TableHead scope="col" className="text-right">
+                  {t("compare.countChange")}
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {EXPERIENCE_BUCKET_KEYS.map((key) => (
+                <TableRow key={key}>
+                  <th scope="row" className="p-2 text-left font-medium">
+                    {t(`compare.experience.${key}`)}
+                  </th>
+                  {periods.map((period, i) => {
+                    const bucket = period.experience[key];
+                    return (
+                      <TableCell key={i} className="text-right">
+                        {period.total_reviews
+                          ? t("compare.experienceValue", {
+                              count: nf.format(bucket.total),
+                              negative: nf.format(bucket.negatif),
+                            })
+                          : noData}
+                      </TableCell>
+                    );
+                  })}
+                  <TableCell className="text-right">
+                    {comparable
+                      ? t("compare.reviews", {
+                          count: signed
+                            .format(second.experience[key].total - first.experience[key].total)
+                            .replace("-", "−"),
+                        })
+                      : "—"}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
 
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{t("compare.strip.title")}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <p className="text-muted-foreground text-xs leading-relaxed">
-          {t("compare.strip.subtitle")}
-        </p>
-        {ranked.length === 0 ? (
-          <p className="text-muted-foreground text-sm">{t("compare.strip.empty")}</p>
-        ) : (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <ChangeList title={t("compare.strip.improved")} rows={improved} tone="down" />
-            <ChangeList title={t("compare.strip.worsened")} rows={worsened} tone="up" />
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function ChangeList({
-  title,
-  rows,
-  tone,
-}: {
-  title: string;
-  rows: CategoryRow[];
-  tone: "up" | "down";
-}) {
-  const { t } = useTranslation();
-  const toneClass =
-    tone === "up"
-      ? "text-red-700 dark:text-red-400"
-      : "text-emerald-700 dark:text-emerald-400";
-  return (
-    <div>
-      <h4 className="text-muted-foreground text-xs font-semibold">{title}</h4>
-      {rows.length === 0 ? (
-        <p className="text-muted-foreground mt-1 text-xs">—</p>
-      ) : (
-        <ul className="mt-1 space-y-1">
-          {rows.map((r) => (
-            <li key={r.code} className="flex items-center justify-between gap-2 text-sm">
-              <span className="truncate">{r.label}</span>
-              <span className={`shrink-0 text-xs font-medium tabular-nums ${toneClass}`}>
-                {signedNum(r.diff, 1)} {t("compare.kpi.pointsSuffix")}
-              </span>
-            </li>
+      <Card>
+        <CardHeader>
+          <CardTitle>
+            <h2 className="text-base">{t("compare.strip.title")}</h2>
+          </CardTitle>
+          <p className="text-muted-foreground">
+            {t("compare.strip.subtitle", { first: names[0], second: names[1] })}
+          </p>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 gap-6 md:grid-cols-2">
+          {(["rising", "falling"] as const).map((direction) => (
+            <section key={direction}>
+              <h3 className="font-semibold">{t(`compare.strip.${direction}`)}</h3>
+              {changes[direction].length === 0 ? (
+                <p className="text-muted-foreground mt-2">
+                  {comparable ? t(`compare.strip.${direction}Empty`) : t("compare.strip.noData")}
+                </p>
+              ) : (
+                <ul className="mt-1 divide-y">
+                  {changes[direction].map((row) => (
+                    <li key={row.code} className="flex items-center justify-between gap-3 py-2">
+                      <span>{row.label}</span>
+                      <span className="shrink-0 font-medium tabular-nums">
+                        {pointText(row.diff)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
           ))}
-        </ul>
-      )}
+        </CardContent>
+      </Card>
     </div>
   );
 }
