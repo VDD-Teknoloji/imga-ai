@@ -167,6 +167,7 @@ services:
           tests/test_llm_credentials_routes.py \
           tests/test_platform_llm_fallback.py \
           tests/test_tenant_profile_routes.py \
+          tests/test_profile_draft.py \
           tests/test_pdf_render.py \
           tests/test_tenant_taxonomies_crud.py \
           tests/test_taxonomy_primary_category_mapping.py \

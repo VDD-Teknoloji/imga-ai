@@ -48,6 +48,7 @@ from uuid import UUID
 from imga_db.models import LlmCallAudit
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from imga_api.services.audit_service import AuditService
 from imga_api.services.llm_pricing import cost_usd as _price_call
 
 _logger = logging.getLogger(__name__)
@@ -90,7 +91,7 @@ class LLMCallContext:
     """All-in-one input bag for the auditor. Built once per call
     and immutable so a peer task can't mutate it mid-flight."""
 
-    tenant_id: UUID
+    tenant_id: UUID | None  # None only for super-admin calls before Kurum creation.
     call_type: str
     model_name: str
     model_provider: str = "gemini"
@@ -244,6 +245,35 @@ class LLMCallAuditor:
             elapsed = None
         try:
             async with self._session.begin_nested():
+                cost = _price_call(
+                    self._ctx.model_provider,
+                    self._ctx.model_name,
+                    self._input_tokens,
+                    self._output_tokens,
+                )
+                if self._ctx.tenant_id is None:
+                    # llm_call_audit requires a real tenant FK. Never attribute
+                    # a new Kurum's lookup to the admin's current tenant.
+                    await AuditService(self._session).log(
+                        action=f"llm.{self._ctx.prompt_template_key or self._ctx.call_type}",
+                        resource_type="llm_call",
+                        actor_user_id=self._ctx.actor_user_id,
+                        details={
+                            "call_type": self._ctx.call_type,
+                            "prompt_template_key": self._ctx.prompt_template_key,
+                            "prompt_hash": self._prompt_hash,
+                            "model_provider": self._ctx.model_provider,
+                            "model_name": self._ctx.model_name,
+                            "input_tokens": self._input_tokens,
+                            "output_tokens": self._output_tokens,
+                            "cost_usd": str(cost) if cost is not None else None,
+                            "duration_ms": elapsed,
+                            "success": self._success,
+                            "error_type": self._error_type,
+                            "request_id": self._ctx.request_id,
+                        },
+                    )
+                    return
                 row = LlmCallAudit(
                     tenant_id=self._ctx.tenant_id,
                     call_type=self._ctx.call_type,
@@ -262,12 +292,7 @@ class LLMCallAuditor:
                     model_max_tokens=self._ctx.model_max_tokens,
                     input_tokens=self._input_tokens,
                     output_tokens=self._output_tokens,
-                    cost_usd=_price_call(
-                        self._ctx.model_provider,
-                        self._ctx.model_name,
-                        self._input_tokens,
-                        self._output_tokens,
-                    ),
+                    cost_usd=cost,
                     duration_ms=elapsed,
                     success=self._success,
                     error_type=self._error_type,

@@ -5,7 +5,7 @@ the same transaction also issues an invitation, so the response
 returns the plaintext invitation token exactly once. The admin then
 forwards that token to the new admin out-of-band (email link).
 
-All five endpoints run on the ``imga_admin`` DB role (BYPASSRLS) —
+All endpoints run on the ``imga_admin`` DB role (BYPASSRLS) —
 there is no active tenant for super-admin context. Every mutation
 hits ``audit_logs`` via the underlying services.
 """
@@ -16,13 +16,14 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from imga_db.models import AutomationMode, TenantPlanTier, UserTenantRole
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.auth_deps import CurrentUser, require_super_admin
 from imga_api.db_deps import get_admin_session
+from imga_api.routes.profile_draft import ProfileDraftRequest, draft_profile
 from imga_api.services import (
     AuditService,
     InvitationService,
@@ -31,6 +32,8 @@ from imga_api.services import (
     TenantSlugTakenError,
     UserService,
 )
+from imga_api.services.profile_draft import ProfileDraft
+from imga_api.services.strategic_constants import industry_label
 from imga_api.services.tenant_service import TenantListRow
 
 router = APIRouter(prefix="/admin/tenants", tags=["Admin: Tenants"])
@@ -86,6 +89,11 @@ class TenantCreateRequest(BaseModel):
     # effort yapılır (boş/eksik term'ler sessizce atlanır); burada
     # yalnız üst sınır (liste boyutu) kontrol edilir.
     terminology: list[dict[str, str]] | None = Field(default=None, max_length=200)
+
+
+class AdminProfileDraftRequest(ProfileDraftRequest):
+    name: str = Field(min_length=1, max_length=255)
+    industry: str | None = Field(default=None, max_length=128)
 
 
 class TenantUpdateRequest(BaseModel):
@@ -226,6 +234,24 @@ async def list_tenants(
     tenants = TenantService(admin_session, audit)
     rows = await tenants.list(include_deleted=include_deleted)
     return TenantListResponse(tenants=[_to_summary(r.tenant, stats=r) for r in rows])
+
+
+@router.post("/profile-draft", response_model=ProfileDraft)
+async def draft_new_tenant_profile(
+    body: AdminProfileDraftRequest,
+    request: Request,
+    current: Annotated[CurrentUser, Depends(require_super_admin)],
+    admin_session: Annotated[AsyncSession, Depends(get_admin_session)],
+) -> ProfileDraft:
+    return await draft_profile(
+        request,
+        current,
+        admin_session,
+        tenant_id=None,
+        name=body.name,
+        industry=industry_label(body.industry) if body.industry else None,
+        website=body.website,
+    )
 
 
 @router.get(

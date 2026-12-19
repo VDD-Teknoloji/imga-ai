@@ -46,13 +46,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.auth_deps import CurrentUser, bind_tenant, require_role
 from imga_api.db_deps import get_app_session
-from imga_api.services import (
+from imga_api.routes.profile_draft import ProfileDraftRequest, draft_profile
+from imga_api.services.decision_audit_service import (
     DECISION_TENANT_SETTING_CHANGED,
     DecisionAuditService,
 )
+from imga_api.services.profile_draft import ProfileDraft
 from imga_api.services.strategic_constants import (
     COMPANY_SIZE_LABELS,
     INDUSTRY_LABELS,
+    industry_label,
 )
 
 router = APIRouter(prefix="/tenants/me/profile", tags=["Tenant Config"])
@@ -60,15 +63,19 @@ router = APIRouter(prefix="/tenants/me/profile", tags=["Tenant Config"])
 # Sprint 8.3.6 spec: tenant_admin + analyst can edit; viewer reads-only
 # (the GET path uses _AnyMember so all three see the current state, but
 # PATCH is gated to writers).
-_AnyMember = Depends(require_role(
-    UserTenantRole.TENANT_ADMIN,
-    UserTenantRole.ANALYST,
-    UserTenantRole.VIEWER,
-))
-_WriteMember = Depends(require_role(
-    UserTenantRole.TENANT_ADMIN,
-    UserTenantRole.ANALYST,
-))
+_AnyMember = Depends(
+    require_role(
+        UserTenantRole.TENANT_ADMIN,
+        UserTenantRole.ANALYST,
+        UserTenantRole.VIEWER,
+    )
+)
+_WriteMember = Depends(
+    require_role(
+        UserTenantRole.TENANT_ADMIN,
+        UserTenantRole.ANALYST,
+    )
+)
 
 
 def _require_active_tenant(current: CurrentUser) -> UUID:
@@ -137,18 +144,14 @@ class TenantProfileUpdateRequest(BaseModel):
     industry_other_text: str | None = Field(default=None, max_length=128)
     company_size: str | None = Field(default=None)
     business_description: str | None = Field(default=None, max_length=500)
-    terminology: list[TerminologyEntry] | None = Field(
-        default=None, max_length=50
-    )
+    terminology: list[TerminologyEntry] | None = Field(default=None, max_length=50)
 
     @field_validator("industry")
     @classmethod
     def _industry_in_enum(cls, v: str | None) -> str | None:
         if v is not None and v not in INDUSTRY_LABELS:
             valid = ", ".join(sorted(INDUSTRY_LABELS))
-            raise ValueError(
-                f"industry must be one of: {valid} (got {v!r})"
-            )
+            raise ValueError(f"industry must be one of: {valid} (got {v!r})")
         return v
 
     @field_validator("company_size")
@@ -156,9 +159,7 @@ class TenantProfileUpdateRequest(BaseModel):
     def _size_in_enum(cls, v: str | None) -> str | None:
         if v is not None and v not in COMPANY_SIZE_LABELS:
             valid = ", ".join(sorted(COMPANY_SIZE_LABELS))
-            raise ValueError(
-                f"company_size must be one of: {valid} (got {v!r})"
-            )
+            raise ValueError(f"company_size must be one of: {valid} (got {v!r})")
         return v
 
     @model_validator(mode="after")
@@ -169,9 +170,7 @@ class TenantProfileUpdateRequest(BaseModel):
         if self.industry == "other" and not (
             self.industry_other_text and self.industry_other_text.strip()
         ):
-            raise ValueError(
-                "industry_other_text is required when industry == 'other'"
-            )
+            raise ValueError("industry_other_text is required when industry == 'other'")
         return self
 
 
@@ -205,6 +204,34 @@ async def get_tenant_profile(
         )
 
 
+@router.post("/draft", response_model=ProfileDraft)
+async def draft_tenant_profile(
+    request: Request,
+    current: Annotated[CurrentUser, Depends(require_role(UserTenantRole.TENANT_ADMIN))],
+    app_session: Annotated[AsyncSession, Depends(get_app_session)],
+    body: ProfileDraftRequest | None = None,
+) -> ProfileDraft:
+    tenant_id = _require_active_tenant(current)
+    async with app_session.begin():
+        await bind_tenant(app_session, current)
+        tenant = await app_session.get(Tenant, tenant_id)
+        if tenant is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="tenant not found")
+        name = tenant.name
+        industry = (
+            industry_label(tenant.industry, tenant.industry_other_text) if tenant.industry else None
+        )
+    return await draft_profile(
+        request,
+        current,
+        app_session,
+        tenant_id=tenant_id,
+        name=name,
+        industry=industry,
+        website=body.website if body else None,
+    )
+
+
 @router.patch(
     "",
     response_model=TenantProfileResponse,
@@ -233,9 +260,8 @@ async def update_tenant_profile(
         # industry_other_text in separate PATCH calls, the post-state
         # would be invalid. The model_validator above only sees the
         # request payload; re-check post-merge here.
-        if (
-            tenant.industry == "other"
-            and not (tenant.industry_other_text and tenant.industry_other_text.strip())
+        if tenant.industry == "other" and not (
+            tenant.industry_other_text and tenant.industry_other_text.strip()
         ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

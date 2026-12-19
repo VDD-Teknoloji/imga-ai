@@ -4,6 +4,7 @@ import "./digital-audits-detail.cases";
 // Tek Next geliştirme sunucusu: tarayıcı senaryoları aynı işçide koşar.
 import "./category-setup-flow.cases";
 import "./home-page.cases";
+import "./profile-draft.cases";
 
 test.use({ channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL, locale: "tr-TR" });
 

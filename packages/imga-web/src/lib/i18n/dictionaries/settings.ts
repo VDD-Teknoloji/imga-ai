@@ -19,8 +19,7 @@ export const settings: Bundle = {
 
     // --- index ---
     "settings.index.title": "Ayarlar",
-    "settings.index.subtitle":
-      "Kurum yapılandırması — otomasyon politikası, kategori taksonomisi.",
+    "settings.index.subtitle": "Kurum yapılandırması — otomasyon politikası, kategori taksonomisi.",
     "settings.index.loadError": "Ayarlar yüklenemedi.",
     "settings.index.profile.title": "Şirket Profili",
     "settings.index.profile.desc":
@@ -35,8 +34,7 @@ export const settings: Bundle = {
     "settings.index.taxonomies.desc":
       "Şirket-perspektifi taksonomisi — etiket, anahtar kelime, sıralama.",
     "settings.index.sla.title": "SLA Kuralları",
-    "settings.index.sla.desc":
-      "Yanıt/çözüm sürelerini koşullara göre yönet (uyarı şu an aktif).",
+    "settings.index.sla.desc": "Yanıt/çözüm sürelerini koşullara göre yönet (uyarı şu an aktif).",
     "settings.index.kpi.title": "KPI Hedefleri",
     "settings.index.kpi.desc":
       "NPS / hacim / manuel inceleme oranı için dönemsel hedef koy; dashboard kartları başarımı bu sayıyla ölçer.",
@@ -47,8 +45,7 @@ export const settings: Bundle = {
     "settings.index.dimensions.desc":
       "Segment / ürün hattı / kanal / müşteri tier'ı — CSV upload eşleştirmesi + dashboard kırılımı.",
     "settings.index.users.title": "Kullanıcılar",
-    "settings.index.users.desc":
-      "Kurum üyeleri + davet gönderme / iptal etme.",
+    "settings.index.users.desc": "Kurum üyeleri + davet gönderme / iptal etme.",
     "settings.index.briefings.title": "Zamanlanmış Brifingler",
     "settings.index.briefings.desc":
       'Haftalık / aylık otomatik yönetici brifingi; alıcı listesi + manuel "Şimdi gönder" testi.',
@@ -68,6 +65,24 @@ export const settings: Bundle = {
     "settings.profile.businessDescription": "İş tanımı",
     "settings.profile.businessDescriptionPlaceholder":
       "Hangi ürün/hizmeti veriyorsunuz, kimi hedefliyorsunuz?",
+    "settings.profile.draft.website": "Web sitesi",
+    "settings.profile.draft.websiteHelp":
+      "Web sitesi yalnızca taslak için kullanılır ve kaydedilmez.",
+    "settings.profile.draft.action": "Taslak oluştur",
+    "settings.profile.draft.pending": "Taslak oluşturuluyor…",
+    "settings.profile.draft.replace": "Mevcut metnin yerine yazılsın mı?",
+    "settings.profile.draft.sources": "Kaynaklar:",
+    "settings.profile.draft.notFound":
+      "Bu ad için güvenilir bilgi bulunamadı. Web sitesini ekleyip yeniden deneyin ya da metni elle yazın.",
+    "settings.profile.draft.notConfigured":
+      "Platformda OpenRouter anahtarı tanımlanmamış. Lütfen sistem yöneticisine başvurun.",
+    "settings.profile.draft.credit":
+      "OpenRouter kredisi tükendi. Lütfen sistem yöneticisine başvurun.",
+    "settings.profile.draft.rateLimit":
+      "İstek sınırına ulaşıldı. Lütfen biraz sonra yeniden deneyin.",
+    "settings.profile.draft.provider":
+      "Taslak hizmetinden yanıt alınamadı. Lütfen yeniden deneyin.",
+    "settings.profile.draft.timeout": "Taslak oluşturma süresi doldu. Lütfen yeniden deneyin.",
     "settings.profile.saved": "Profil kaydedildi.",
     "settings.profile.invalidField": "Geçersiz alan: {detail}",
     "settings.profile.saveFailed": "Kayıt başarısız.",
@@ -140,8 +155,7 @@ export const settings: Bundle = {
     "settings.kpi.subtitle":
       "Kuruma metrik bazlı dönem hedefi koyun. Dashboard kartlarında ve executive briefing'lerde achievement yüzdesi olarak görünür.",
     "settings.kpi.loadError": "Hedef listesi alınamadı.",
-    "settings.kpi.empty":
-      "Henüz hedef yok. Yukarıdaki form ile ilk KPI hedefinizi ekleyin.",
+    "settings.kpi.empty": "Henüz hedef yok. Yukarıdaki form ile ilk KPI hedefinizi ekleyin.",
     "settings.kpi.targetLabel": "Hedef:",
     "settings.kpi.deleteConfirm": "Hedefi silmek istediğinizden emin misiniz?",
     "settings.kpi.deleted": "Hedef silindi.",
@@ -187,16 +201,14 @@ export const settings: Bundle = {
     "settings.briefings.generateFailed": "Brifing üretilemedi: {error}",
     "settings.briefings.unknownError": "bilinmeyen hata",
     "settings.briefings.sendNow": "Şimdi gönder",
-    "settings.briefings.deleteConfirm":
-      "Planı silmek istediğinizden emin misiniz?",
+    "settings.briefings.deleteConfirm": "Planı silmek istediğinizden emin misiniz?",
     "settings.briefings.deleted": "Plan silindi.",
     "settings.briefings.newSchedule": "Yeni plan",
     "settings.briefings.added": "Plan eklendi.",
     "settings.briefings.periodLabel": "Periyot",
     "settings.briefings.dayLabel": "Gün",
     "settings.briefings.hourLabel": "Saat (TR saati)",
-    "settings.briefings.emailRecipients":
-      "Email recipient'lar (virgül veya yeni satır)",
+    "settings.briefings.emailRecipients": "Email recipient'lar (virgül veya yeni satır)",
     "settings.briefings.smtpHelp":
       "SMTP yapılandırılmadıysa email gönderimi atlanır; brifing hâlâ executive_briefings tablosuna düşer.",
     "settings.briefings.addSchedule": "Plan ekle",
@@ -234,14 +246,12 @@ export const settings: Bundle = {
     "settings.sla.unitHour": "sa",
     "settings.sla.unitDay": "g",
     "settings.sla.nameRequired": "İsim boş olamaz.",
-    "settings.sla.thresholdRequired":
-      "Yanıt veya çözüm süresinden en az birini girin.",
+    "settings.sla.thresholdRequired": "Yanıt veya çözüm süresinden en az birini girin.",
     "settings.sla.responsePositive": "Yanıt süresi pozitif bir sayı olmalı.",
     "settings.sla.resolutionPositive": "Çözüm süresi pozitif bir sayı olmalı.",
     "settings.sla.npsRange": "NPS eşiği 0 ile 10 arası olmalı.",
     "settings.sla.createTitle": "Yeni SLA Kuralı",
-    "settings.sla.createDesc":
-      "Yanıt veya çözüm sürelerinden en az biri zorunludur.",
+    "settings.sla.createDesc": "Yanıt veya çözüm sürelerinden en az biri zorunludur.",
     "settings.sla.ruleAdded": "Kural eklendi.",
     "settings.sla.addFailed": "Kural eklenemedi.",
     "settings.sla.editDesc": "SLA kuralını düzenle.",
@@ -276,8 +286,7 @@ export const settings: Bundle = {
     "settings.sla.switchToAuto": "Otomatik'e geri dön",
     "settings.sla.dispatchChangeFailed": "Gönderim modu değişikliği başarısız.",
     "settings.sla.manualConfirmTitle": "Manuel moda geç?",
-    "settings.sla.manualConfirmDesc1":
-      "Bu mod aktifken SLA ihlal anında webhook'lar",
+    "settings.sla.manualConfirmDesc1": "Bu mod aktifken SLA ihlal anında webhook'lar",
     "settings.sla.manualConfirmDescStrong": " doğrudan gönderilmez",
     "settings.sla.manualConfirmDesc2":
       ". Bekleyen Bildirimler sayfasında listelenir; gönderim için her birini operatör onaylamalıdır.",
@@ -285,8 +294,7 @@ export const settings: Bundle = {
 
     // --- ticket-routing (kategori bazlı yönlendirme + e-posta outbox) ---
     "settings.index.ticketRouting.title": "Ticket Yönlendirme",
-    "settings.index.ticketRouting.desc":
-      "Kategori bazlı otomatik atama + e-posta bildirimi.",
+    "settings.index.ticketRouting.desc": "Kategori bazlı otomatik atama + e-posta bildirimi.",
     "settings.ticketRouting.title": "Ticket Yönlendirme",
     "settings.ticketRouting.subtitle":
       "Otomatik açılan ticket'lar kategoriye göre bir sorumluya atanır ve e-posta bildirimi gönderilir.",
@@ -306,8 +314,7 @@ export const settings: Bundle = {
     "settings.ticketRouting.ruleDeleted": "Kural devre dışı bırakıldı.",
     "settings.ticketRouting.newRule": "Yeni kural",
     "settings.ticketRouting.categoryPlaceholder": "Kategori seçin",
-    "settings.ticketRouting.noAvailableCategories":
-      "Tüm kategoriler için kural tanımlı.",
+    "settings.ticketRouting.noAvailableCategories": "Tüm kategoriler için kural tanımlı.",
     "settings.ticketRouting.emailPlaceholder": "destek@sirket.com",
     "settings.ticketRouting.assigneeOptional": "Atanan kullanıcı (opsiyonel)",
     "settings.ticketRouting.slaOptional": "SLA (saat, opsiyonel)",
@@ -316,8 +323,7 @@ export const settings: Bundle = {
     "settings.ticketRouting.slaPositive": "SLA saati pozitif bir sayı olmalı.",
     "settings.ticketRouting.ruleAdded": "Kural eklendi.",
     "settings.ticketRouting.addFailed": "Kural eklenemedi.",
-    "settings.ticketRouting.duplicateCategory":
-      "Bu kategori için kural zaten var.",
+    "settings.ticketRouting.duplicateCategory": "Bu kategori için kural zaten var.",
     "settings.ticketRouting.outboxTitle": "Son e-posta bildirimleri",
     "settings.ticketRouting.outboxError": "Bildirim listesi alınamadı.",
     "settings.ticketRouting.outboxEmpty": "Henüz e-posta bildirimi yok.",
@@ -353,11 +359,9 @@ export const settings: Bundle = {
     "settings.taxonomies.restored": "Kategori geri yüklendi.",
     "settings.taxonomies.restoreFailed": "Geri yükleme başarısız.",
     "settings.taxonomies.createTitle": "Yeni Kategori",
-    "settings.taxonomies.createDesc":
-      "Kod snake_case (a-z, 0-9, alt çizgi); etiket Türkçe.",
+    "settings.taxonomies.createDesc": "Kod snake_case (a-z, 0-9, alt çizgi); etiket Türkçe.",
     "settings.taxonomies.code": "Kod",
-    "settings.taxonomies.codeInvalid":
-      "Kod snake_case olmalı (lowercase + rakam + alt çizgi).",
+    "settings.taxonomies.codeInvalid": "Kod snake_case olmalı (lowercase + rakam + alt çizgi).",
     "settings.taxonomies.codeInUse": "Bu kod zaten kullanılıyor.",
     "settings.taxonomies.label": "Etiket",
     "settings.taxonomies.labelPlaceholder": "Örn. Beklenmeyen Konu",
@@ -383,8 +387,7 @@ export const settings: Bundle = {
     "settings.taxonomies.aiSuggest.title": "Yapay Zekâ ile Kategori Önerisi",
     "settings.taxonomies.aiSuggest.desc":
       "Sektörünüze, şirket profilinize ve son yorumlarınıza bakarak kuruma özel kategori önerisi üretir. Öneri hemen uygulanmaz — seçtiğiniz alt küme sizin onayınızla yazılır.",
-    "settings.taxonomies.aiSuggest.intro":
-      "Öneri oluşturmak için aşağıdaki butona tıklayın.",
+    "settings.taxonomies.aiSuggest.intro": "Öneri oluşturmak için aşağıdaki butona tıklayın.",
     "settings.taxonomies.aiSuggest.suggestButton": "Öner",
     "settings.taxonomies.aiSuggest.loading": "Öneri hazırlanıyor…",
     "settings.taxonomies.aiSuggest.noCredentials":
@@ -393,13 +396,11 @@ export const settings: Bundle = {
       "LLM sağlayıcı hatası, lütfen tekrar deneyin.",
     "settings.taxonomies.aiSuggest.suggestFailed": "Öneri oluşturulamadı.",
     "settings.taxonomies.aiSuggest.addKey": "Anahtar ekle",
-    "settings.taxonomies.aiSuggest.empty":
-      "Bu profil için önerilecek yeni kategori bulunamadı.",
+    "settings.taxonomies.aiSuggest.empty": "Bu profil için önerilecek yeni kategori bulunamadı.",
     "settings.taxonomies.aiSuggest.topCategoriesTitle": "Yeni ana kategoriler",
     "settings.taxonomies.aiSuggest.subcategoriesTitle": "Alt kategoriler",
     "settings.taxonomies.aiSuggest.subOf": "üst: {parent}",
-    "settings.taxonomies.aiSuggest.disableTitle":
-      "Kapatılması önerilen global kategoriler",
+    "settings.taxonomies.aiSuggest.disableTitle": "Kapatılması önerilen global kategoriler",
     "settings.taxonomies.aiSuggest.apply": "Seçilenleri Uygula ({n})",
     "settings.taxonomies.aiSuggest.applied": "{n} öğe uygulandı.",
     "settings.taxonomies.aiSuggest.applyFailed": "Uygulama başarısız.",
@@ -444,8 +445,7 @@ export const settings: Bundle = {
 
     // --- users (kullanıcılar) ---
     "settings.users.title": "Kullanıcılar",
-    "settings.users.subtitle":
-      "Kuruma kayıtlı kullanıcılar ve bekleyen davetler.",
+    "settings.users.subtitle": "Kuruma kayıtlı kullanıcılar ve bekleyen davetler.",
     "settings.users.currentMembers": "Mevcut üyeler",
     "settings.users.membersError": "Üye listesi alınamadı.",
     "settings.users.noMembers": "Henüz üye yok.",
@@ -459,8 +459,7 @@ export const settings: Bundle = {
     "settings.users.role": "Rol",
     "settings.users.send": "Gönder",
     "settings.users.invite": "Davet et",
-    "settings.users.inviteLinkLabel":
-      "{email} için davet bağlantısı (tek seferlik):",
+    "settings.users.inviteLinkLabel": "{email} için davet bağlantısı (tek seferlik):",
     "settings.users.copy": "Kopyala",
     "settings.users.copied": "Kopyalandı.",
     "settings.users.inviteLinkHelp":
@@ -469,8 +468,7 @@ export const settings: Bundle = {
     "settings.users.invitesError": "Davet listesi alınamadı.",
     "settings.users.noPending": "Bekleyen davet yok.",
     "settings.users.expiresLabel": "Son geçerlilik:",
-    "settings.users.revokeConfirm":
-      "Daveti iptal etmek istediğinizden emin misiniz?",
+    "settings.users.revokeConfirm": "Daveti iptal etmek istediğinizden emin misiniz?",
     "settings.users.revoked": "Davet iptal edildi.",
     "settings.users.role.admin": "Yönetici",
     "settings.users.role.analyst": "Analist",
@@ -485,8 +483,7 @@ export const settings: Bundle = {
     "settings.dimensions.csvMapping": "CSV kolon eşleşmesi (opsiyonel)",
     "settings.dimensions.csvPlaceholder": "örn: musteri_segmenti",
     "settings.dimensions.allowedValues": "İzin verilen değerler (virgülle)",
-    "settings.dimensions.allowedHelp":
-      "Boş bırakılırsa serbest metin kabul edilir.",
+    "settings.dimensions.allowedHelp": "Boş bırakılırsa serbest metin kabul edilir.",
     "settings.dimensions.saved": "Boyut kaydedildi.",
     "settings.dimensions.deleteConfirm": "Boyut konfigürasyonunu sil?",
     "settings.dimensions.deleted": "Silindi.",
@@ -531,8 +528,7 @@ export const settings: Bundle = {
 
     // --- index ---
     "settings.index.title": "Settings",
-    "settings.index.subtitle":
-      "Organization configuration — automation policy, category taxonomy.",
+    "settings.index.subtitle": "Organization configuration — automation policy, category taxonomy.",
     "settings.index.loadError": "Failed to load settings.",
     "settings.index.profile.title": "Company Profile",
     "settings.index.profile.desc":
@@ -544,8 +540,7 @@ export const settings: Bundle = {
     "settings.index.prompts.desc":
       "Edit the SWOT, OKR, Executive Summary, and review-classification prompts — no deploy required.",
     "settings.index.taxonomies.title": "Complaint Categories",
-    "settings.index.taxonomies.desc":
-      "Company-perspective taxonomy — labels, keywords, ordering.",
+    "settings.index.taxonomies.desc": "Company-perspective taxonomy — labels, keywords, ordering.",
     "settings.index.sla.title": "SLA Rules",
     "settings.index.sla.desc":
       "Manage response/resolution times by condition (warning is active for now).",
@@ -559,8 +554,7 @@ export const settings: Bundle = {
     "settings.index.dimensions.desc":
       "Segment / product line / channel / customer tier — CSV upload mapping + dashboard breakdown.",
     "settings.index.users.title": "Users",
-    "settings.index.users.desc":
-      "Organization members + sending / canceling invitations.",
+    "settings.index.users.desc": "Organization members + sending / canceling invitations.",
     "settings.index.briefings.title": "Scheduled Briefings",
     "settings.index.briefings.desc":
       'Weekly / monthly automatic executive briefing; recipient list + manual "Send now" test.',
@@ -580,6 +574,23 @@ export const settings: Bundle = {
     "settings.profile.businessDescription": "Business description",
     "settings.profile.businessDescriptionPlaceholder":
       "What product/service do you offer, and who do you target?",
+    "settings.profile.draft.website": "Website",
+    "settings.profile.draft.websiteHelp":
+      "The website is used only for this draft and is never saved.",
+    "settings.profile.draft.action": "Draft it",
+    "settings.profile.draft.pending": "Drafting…",
+    "settings.profile.draft.replace": "Replace the existing text?",
+    "settings.profile.draft.sources": "Sources:",
+    "settings.profile.draft.notFound":
+      "We couldn’t find reliable information for this name. Add the website and try again or write the description yourself.",
+    "settings.profile.draft.notConfigured":
+      "The platform has no OpenRouter key configured. Contact your system administrator.",
+    "settings.profile.draft.credit":
+      "OpenRouter credits have run out. Contact your system administrator.",
+    "settings.profile.draft.rateLimit":
+      "The request limit has been reached. Please try again in a moment.",
+    "settings.profile.draft.provider": "The drafting service didn’t respond. Please try again.",
+    "settings.profile.draft.timeout": "The draft request timed out. Please try again.",
     "settings.profile.saved": "Profile saved.",
     "settings.profile.invalidField": "Invalid field: {detail}",
     "settings.profile.saveFailed": "Save failed.",
@@ -651,16 +662,14 @@ export const settings: Bundle = {
     "settings.kpi.subtitle":
       "Set metric-based period goals for the organization. They appear as an achievement percentage on dashboard cards and in executive briefings.",
     "settings.kpi.loadError": "Failed to load goal list.",
-    "settings.kpi.empty":
-      "No goals yet. Add your first KPI goal using the form above.",
+    "settings.kpi.empty": "No goals yet. Add your first KPI goal using the form above.",
     "settings.kpi.targetLabel": "Target:",
     "settings.kpi.deleteConfirm": "Are you sure you want to delete this goal?",
     "settings.kpi.deleted": "Goal deleted.",
     "settings.kpi.selectMetric": "Select a metric.",
     "settings.kpi.targetMustBeNumber": "Target must be a number.",
     "settings.kpi.added": "Goal added.",
-    "settings.kpi.duplicate":
-      "A goal for the same metric + period already exists.",
+    "settings.kpi.duplicate": "A goal for the same metric + period already exists.",
     "settings.kpi.newGoal": "New goal",
     "settings.kpi.metric": "Metric",
     "settings.kpi.metricPlaceholder": "Select a metric…",
@@ -699,16 +708,14 @@ export const settings: Bundle = {
     "settings.briefings.generateFailed": "Briefing generation failed: {error}",
     "settings.briefings.unknownError": "unknown error",
     "settings.briefings.sendNow": "Send now",
-    "settings.briefings.deleteConfirm":
-      "Are you sure you want to delete this schedule?",
+    "settings.briefings.deleteConfirm": "Are you sure you want to delete this schedule?",
     "settings.briefings.deleted": "Schedule deleted.",
     "settings.briefings.newSchedule": "New schedule",
     "settings.briefings.added": "Schedule added.",
     "settings.briefings.periodLabel": "Period",
     "settings.briefings.dayLabel": "Day",
     "settings.briefings.hourLabel": "Hour (TR time)",
-    "settings.briefings.emailRecipients":
-      "Email recipients (comma or new line)",
+    "settings.briefings.emailRecipients": "Email recipients (comma or new line)",
     "settings.briefings.smtpHelp":
       "If SMTP is not configured, email sending is skipped; the briefing still lands in the executive_briefings table.",
     "settings.briefings.addSchedule": "Add schedule",
@@ -746,16 +753,12 @@ export const settings: Bundle = {
     "settings.sla.unitHour": "h",
     "settings.sla.unitDay": "d",
     "settings.sla.nameRequired": "Name cannot be empty.",
-    "settings.sla.thresholdRequired":
-      "Enter at least one of response or resolution time.",
-    "settings.sla.responsePositive":
-      "Response time must be a positive number.",
-    "settings.sla.resolutionPositive":
-      "Resolution time must be a positive number.",
+    "settings.sla.thresholdRequired": "Enter at least one of response or resolution time.",
+    "settings.sla.responsePositive": "Response time must be a positive number.",
+    "settings.sla.resolutionPositive": "Resolution time must be a positive number.",
     "settings.sla.npsRange": "NPS threshold must be between 0 and 10.",
     "settings.sla.createTitle": "New SLA Rule",
-    "settings.sla.createDesc":
-      "At least one of response or resolution time is required.",
+    "settings.sla.createDesc": "At least one of response or resolution time is required.",
     "settings.sla.ruleAdded": "Rule added.",
     "settings.sla.addFailed": "Failed to add rule.",
     "settings.sla.editDesc": "Edit SLA rule.",
@@ -790,8 +793,7 @@ export const settings: Bundle = {
     "settings.sla.switchToAuto": "Switch back to automatic",
     "settings.sla.dispatchChangeFailed": "Failed to change dispatch mode.",
     "settings.sla.manualConfirmTitle": "Switch to manual mode?",
-    "settings.sla.manualConfirmDesc1":
-      "When this mode is active, webhooks are",
+    "settings.sla.manualConfirmDesc1": "When this mode is active, webhooks are",
     "settings.sla.manualConfirmDescStrong": " not sent directly",
     "settings.sla.manualConfirmDesc2":
       " when an SLA is breached. They are listed on the Pending Notifications page; the operator must approve each one for dispatch.",
@@ -799,8 +801,7 @@ export const settings: Bundle = {
 
     // --- ticket-routing ---
     "settings.index.ticketRouting.title": "Ticket Routing",
-    "settings.index.ticketRouting.desc":
-      "Category-based auto-assignment + email notification.",
+    "settings.index.ticketRouting.desc": "Category-based auto-assignment + email notification.",
     "settings.ticketRouting.title": "Ticket Routing",
     "settings.ticketRouting.subtitle":
       "Automatically opened tickets are assigned to a responsible person by category and an email notification is sent.",
@@ -820,8 +821,7 @@ export const settings: Bundle = {
     "settings.ticketRouting.ruleDeleted": "Rule disabled.",
     "settings.ticketRouting.newRule": "New rule",
     "settings.ticketRouting.categoryPlaceholder": "Select a category",
-    "settings.ticketRouting.noAvailableCategories":
-      "All categories already have a rule.",
+    "settings.ticketRouting.noAvailableCategories": "All categories already have a rule.",
     "settings.ticketRouting.emailPlaceholder": "support@company.com",
     "settings.ticketRouting.assigneeOptional": "Assigned user (optional)",
     "settings.ticketRouting.slaOptional": "SLA (hours, optional)",
@@ -830,8 +830,7 @@ export const settings: Bundle = {
     "settings.ticketRouting.slaPositive": "SLA hours must be a positive number.",
     "settings.ticketRouting.ruleAdded": "Rule added.",
     "settings.ticketRouting.addFailed": "Failed to add rule.",
-    "settings.ticketRouting.duplicateCategory":
-      "A rule already exists for this category.",
+    "settings.ticketRouting.duplicateCategory": "A rule already exists for this category.",
     "settings.ticketRouting.outboxTitle": "Recent email notifications",
     "settings.ticketRouting.outboxError": "Failed to load notification list.",
     "settings.ticketRouting.outboxEmpty": "No email notifications yet.",
@@ -844,8 +843,7 @@ export const settings: Bundle = {
     "settings.ticketRouting.statusPending": "Pending",
     "settings.ticketRouting.statusSent": "Sent",
     "settings.ticketRouting.statusFailed": "Failed",
-    "settings.ticketRouting.smtpPendingNote":
-      "Emails wait in the queue until SMTP is configured.",
+    "settings.ticketRouting.smtpPendingNote": "Emails wait in the queue until SMTP is configured.",
 
     // --- taxonomies (complaint categories) ---
     "settings.taxonomies.title": "Complaint Categories",
@@ -870,8 +868,7 @@ export const settings: Bundle = {
     "settings.taxonomies.createDesc":
       "Code is snake_case (a-z, 0-9, underscore); label in Turkish.",
     "settings.taxonomies.code": "Code",
-    "settings.taxonomies.codeInvalid":
-      "Code must be snake_case (lowercase + digits + underscore).",
+    "settings.taxonomies.codeInvalid": "Code must be snake_case (lowercase + digits + underscore).",
     "settings.taxonomies.codeInUse": "This code is already in use.",
     "settings.taxonomies.label": "Label",
     "settings.taxonomies.labelPlaceholder": "e.g. Unexpected Topic",
@@ -885,13 +882,11 @@ export const settings: Bundle = {
     "settings.taxonomies.systemCategory": "(System category)",
     "settings.taxonomies.updated": "Category updated.",
     "settings.taxonomies.keywords": "Keywords",
-    "settings.taxonomies.keywordTooLong":
-      "A keyword cannot exceed 64 characters.",
+    "settings.taxonomies.keywordTooLong": "A keyword cannot exceed 64 characters.",
     "settings.taxonomies.keywordMax": "At most 50 keywords.",
     "settings.taxonomies.keywordDeleteAria": "Delete {kw}",
     "settings.taxonomies.keywordPlaceholder": "word, comma-separated…",
-    "settings.taxonomies.keywordHelp":
-      "Add with Enter or comma; automatically lowercased. {n}/50",
+    "settings.taxonomies.keywordHelp": "Add with Enter or comma; automatically lowercased. {n}/50",
 
     // --- taxonomies: "Suggest with AI" (WS1 onboarding) ---
     "settings.taxonomies.aiSuggest.trigger": "Suggest with AI",
@@ -903,8 +898,7 @@ export const settings: Bundle = {
     "settings.taxonomies.aiSuggest.loading": "Preparing suggestion…",
     "settings.taxonomies.aiSuggest.noCredentials":
       "No active LLM API key configured. Add one from Settings > Integrations.",
-    "settings.taxonomies.aiSuggest.providerUnavailable":
-      "LLM provider error, please try again.",
+    "settings.taxonomies.aiSuggest.providerUnavailable": "LLM provider error, please try again.",
     "settings.taxonomies.aiSuggest.suggestFailed": "Could not generate a suggestion.",
     "settings.taxonomies.aiSuggest.addKey": "Add key",
     "settings.taxonomies.aiSuggest.empty": "No new categories found for this profile.",
@@ -956,24 +950,21 @@ export const settings: Bundle = {
 
     // --- users ---
     "settings.users.title": "Users",
-    "settings.users.subtitle":
-      "Users registered to the organization and pending invitations.",
+    "settings.users.subtitle": "Users registered to the organization and pending invitations.",
     "settings.users.currentMembers": "Current members",
     "settings.users.membersError": "Failed to load member list.",
     "settings.users.noMembers": "No members yet.",
     "settings.users.emailRequired": "Email is required.",
     "settings.users.noActiveOrg": "No active organization found.",
     "settings.users.inviteCreated": "Invitation created.",
-    "settings.users.inviteExists":
-      "An open invitation already exists for this email.",
+    "settings.users.inviteExists": "An open invitation already exists for this email.",
     "settings.users.newInvite": "Send new invitation",
     "settings.users.email": "Email",
     "settings.users.emailPlaceholder": "user@company.com",
     "settings.users.role": "Role",
     "settings.users.send": "Send",
     "settings.users.invite": "Invite",
-    "settings.users.inviteLinkLabel":
-      "Invitation link for {email} (one-time):",
+    "settings.users.inviteLinkLabel": "Invitation link for {email} (one-time):",
     "settings.users.copy": "Copy",
     "settings.users.copied": "Copied.",
     "settings.users.inviteLinkHelp":
@@ -982,8 +973,7 @@ export const settings: Bundle = {
     "settings.users.invitesError": "Failed to load invitation list.",
     "settings.users.noPending": "No pending invitations.",
     "settings.users.expiresLabel": "Expires:",
-    "settings.users.revokeConfirm":
-      "Are you sure you want to cancel this invitation?",
+    "settings.users.revokeConfirm": "Are you sure you want to cancel this invitation?",
     "settings.users.revoked": "Invitation canceled.",
     "settings.users.role.admin": "Administrator",
     "settings.users.role.analyst": "Analyst",
