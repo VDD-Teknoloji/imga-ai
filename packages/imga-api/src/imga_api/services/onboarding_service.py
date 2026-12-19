@@ -65,15 +65,18 @@ from imga_core.llm import (
     InvalidKeyError,
     LLMError,
 )
-from imga_db.models import Category, CategoryTaxonomy, Review, Tenant
+from imga_db.models import Category, CategoryTaxonomy, Review, TaxonomyEditAudit, Tenant
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.services.audit_service import AuditService
+from imga_api.services.category_codes import valid_primary_codes
 from imga_api.services.category_setup import (
+    CategorySetupSelection,
     category_setup_pending,
     list_queued_batches,
     sample_pending_texts,
+    setup_taxonomies,
 )
 from imga_api.services.llm_credentials import (
     NoCredentialsError,
@@ -85,15 +88,18 @@ from imga_api.services.llm_provider_factory import (
     build_structured_provider,
     resolve_model_name,
 )
+from imga_api.services.review_scope import customer_reviews
 from imga_api.services.strategic_constants import (
     company_size_label,
     industry_label,
 )
 from imga_api.services.tenant_config_service import (
+    FIXED_GLOBAL_CODES,
     CategoryCodeArchivedError,
     CategoryCodeConflictError,
     TenantConfigService,
     create_taxonomy_entry,
+    taxonomy_state,
 )
 
 _logger = logging.getLogger(__name__)
@@ -238,13 +244,12 @@ ve (varsa) örnek müşteri mesajlarına bakarak O KURUMA ve O MESAJLARA \
 önermek.
 
 BAĞLAM:
-Platformda 9 GLOBAL üst-seviye kategori var (kargo, faturalama, \
+Platformda 10 GLOBAL üst-seviye kategori var (kargo, faturalama, \
 urun_kalitesi, musteri_hizmetleri, iade, teknik_destek, siparis_sureci, \
-pazarlama, belirsiz). Bu küme e-ticaret biçimlidir ve her kuruma \
+pazarlama, diger, belirsiz). Bu küme e-ticaret biçimlidir ve her kuruma \
 UYMAZ: kurumların bir kısmı e-ticaret yapmaz (hizmet, sağlık, eğitim, \
-finans, kamu, vakıf/dernek, yazılım vb.). Hedef "dokuz perakende \
-kovası + birkaç ek" değil, bu kurumun mesajlarını gerçekten ayıran \
-bir kümedir.
+finans, kamu, vakıf/dernek, yazılım vb.). Bu Kurumun mesajlarını \
+gerçekten ayıran bir küme öner.
 
 GÖREV:
 1. Her GLOBAL kodu bu kurum ve örneklem için tek tek değerlendir. \
@@ -270,8 +275,8 @@ KURALLAR:
 1. code alanları SADECE küçük harf, rakam ve alt çizgi (snake_case, \
    ASCII) — Türkçe karakter, boşluk, büyük harf KULLANMA.
 2. GLOBAL kod kümesiyle çakışan code ÖNERME — bunlar zaten var.
-3. "belirsiz" kodunu ASLA disable_global_codes'a ekleme — platformun \
-   zorunlu fallback kovasıdır.
+3. "diger" ve "belirsiz" sabittir, disable_global_codes'a ekleme. \
+   "belirsiz" için alt kategori önerme.
 4. Örnek mesaj verildiyse yeni kategoriler örneklemde GERÇEKTEN \
    görülen konulara dayanmalı; verilmediyse yalnız sektör/iş tanımına \
    dayan. Mesaj uydurma.
@@ -294,11 +299,11 @@ def _normalize_code(raw: Any) -> str | None:
     return code
 
 
-def _normalize_label(raw: Any) -> str | None:
+def _normalize_label(raw: Any, max_length: int = _LABEL_MAX) -> str | None:
     if not isinstance(raw, str):
         return None
     label = raw.strip()
-    if not label or len(label) > _LABEL_MAX:
+    if not label or len(label) > max_length:
         return None
     return label
 
@@ -328,10 +333,7 @@ def _render_user_prompt(
         lines.append(f"- İş tanımı: {tenant.business_description}")
     terminology = tenant.terminology or []
     term_lines = [
-        (
-            f"  - {entry.get('term')}"
-            + (f" — {entry.get('note')}" if entry.get("note") else "")
-        )
+        (f"  - {entry.get('term')}" + (f" — {entry.get('note')}" if entry.get("note") else ""))
         for entry in terminology
         if isinstance(entry, dict) and entry.get("term")
     ]
@@ -357,14 +359,11 @@ def _render_user_prompt(
             snippet = text.strip().replace("\n", " ")[:_SAMPLE_SNIPPET_MAX_CHARS]
             lines.append(f"{i}. {snippet}")
     else:
-        lines.append(
-            "ÖRNEK MÜŞTERİ YORUMU YOK — yalnız sektör/iş tanımına dayan."
-        )
+        lines.append("ÖRNEK MÜŞTERİ YORUMU YOK — yalnız sektör/iş tanımına dayan.")
 
     lines.append("")
     lines.append(
-        "Yukarıdaki bağlama göre kategori önerisi üret. response_schema'ya "
-        "tam uyumlu JSON yanıtla."
+        "Yukarıdaki bağlama göre kategori önerisi üret. response_schema'ya tam uyumlu JSON yanıtla."
     )
     return "\n".join(lines)
 
@@ -414,23 +413,26 @@ class OnboardingService:
                     sample_source = "pending_batches"
         if sample_limit and not sample_reviews:
             rows = (
-                await self._session.execute(
-                    select(Review.text)
-                    .where(Review.tenant_id == self._tenant_id)
-                    .where(Review.deleted_at.is_(None))
-                    .order_by(Review.analyzed_at.desc())
-                    .limit(sample_limit)
+                (
+                    await self._session.execute(
+                        select(Review.text)
+                        .where(Review.tenant_id == self._tenant_id)
+                        .where(Review.deleted_at.is_(None))
+                        .where(customer_reviews(include_flagged=True))
+                        .order_by(Review.analyzed_at.desc())
+                        .limit(sample_limit)
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             sample_reviews = list(rows)
             if sample_reviews:
                 sample_source = "reviews"
 
         key_selection = await load_active_llm_keys(self._session, self._tenant_id)
         if key_selection is None:
-            raise NoCredentialsError(
-                "Tenant has no active LLM API keys configured"
-            )
+            raise NoCredentialsError("Tenant has no active LLM API keys configured")
         keys = key_selection.keys
         rotator = GeminiKeyRotator(keys)
         provider_name = key_selection.provider
@@ -446,9 +448,7 @@ class OnboardingService:
         from imga_api.services.prompt_override import select_prompt
 
         _ctx: dict[str, Any] = {
-            "industry_label": industry_label(
-                tenant.industry, tenant.industry_other_text
-            ),
+            "industry_label": industry_label(tenant.industry, tenant.industry_other_text),
             "company_size_label": company_size_label(tenant.company_size),
             "business_description": tenant.business_description,
             "terminology": tenant.terminology or [],
@@ -526,9 +526,7 @@ class OnboardingService:
         try:
             async with auditor:
                 try:
-                    (response, token_usage), _key_used = (
-                        await rotator.call_with_rotation(_call)
-                    )
+                    (response, token_usage), _key_used = await rotator.call_with_rotation(_call)
                 except AllKeysExhaustedError as exc:
                     auditor.record_failure(
                         error_type="all_keys_exhausted",
@@ -548,12 +546,8 @@ class OnboardingService:
                     )
                     raise
                 auditor.record_success(
-                    input_tokens=(
-                        token_usage.get("input") if token_usage else None
-                    ),
-                    output_tokens=(
-                        token_usage.get("output") if token_usage else None
-                    ),
+                    input_tokens=(token_usage.get("input") if token_usage else None),
+                    output_tokens=(token_usage.get("output") if token_usage else None),
                 )
         except AllKeysExhaustedError:
             # Rotator boyunca InvalidKey ile düşen key'ler burada
@@ -576,9 +570,7 @@ class OnboardingService:
             sample_count=len(sample_reviews),
         )
 
-    async def _normalize_response(
-        self, response: dict[str, Any]
-    ) -> CategorySuggestion:
+    async def _normalize_response(self, response: dict[str, Any]) -> CategorySuggestion:
         """OpenRouter yolu şemayı strict:false ile yalnız tavsiye
         olarak gönderir — eksik/şekli bozuk madde atlanabiliyor
         (bkz. memory: LLM-payload şekil sertleştirmesi). Burada da
@@ -598,11 +590,11 @@ class OnboardingService:
         existing_custom_codes = set(
             (
                 await self._session.execute(
-                    select(Category.code).where(
-                        Category.tenant_id == self._tenant_id
-                    )
+                    select(Category.code).where(Category.tenant_id == self._tenant_id)
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         existing_taxonomy_codes = set(
             (
@@ -611,7 +603,9 @@ class OnboardingService:
                         CategoryTaxonomy.tenant_id == self._tenant_id
                     )
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
 
         top: list[SuggestedCategory] = []
@@ -640,7 +634,7 @@ class OnboardingService:
             if len(top) >= _TOP_CATEGORIES_MAX:
                 break
 
-        allowed_primary = reserved | seen_top_codes
+        allowed_primary = (reserved | seen_top_codes) - {"belirsiz"}
         subs: list[SuggestedTaxonomy] = []
         seen_sub_codes: set[str] = set()
         for item in _as_list(response.get("subcategories")):
@@ -656,18 +650,14 @@ class OnboardingService:
             if code in existing_taxonomy_codes or code in seen_sub_codes:
                 continue
             seen_sub_codes.add(code)
-            subs.append(
-                SuggestedTaxonomy(
-                    code=code, label_tr=label, primary_category_code=primary
-                )
-            )
+            subs.append(SuggestedTaxonomy(code=code, label_tr=label, primary_category_code=primary))
             if len(subs) >= _SUBCATEGORIES_MAX:
                 break
 
         disable: list[str] = []
         for raw_code in _as_list(response.get("disable_global_codes")):
             code = _normalize_code(raw_code)
-            if code is None or code not in reserved or code == "belirsiz":
+            if code is None or code not in reserved or code in FIXED_GLOBAL_CODES:
                 continue
             if code in disable:
                 continue
@@ -697,6 +687,66 @@ class OnboardingService:
             global_usage=usage,
         )
 
+    async def apply_setup_selection(
+        self,
+        selection: CategorySetupSelection,
+        *,
+        config: TenantConfigService,
+        actor_user_id: UUID,
+    ) -> None:
+        tenant_id = self._tenant_id
+        snapshot = await config.get_config(tenant_id, fresh=True)
+        existing = {row["code"]: row for row in snapshot["categories"] if not row["is_archived"]}
+        taxonomies = {t.code: t for t in await setup_taxonomies(self._session, tenant_id)}
+        enabled = set(selection.enabled_category_codes)
+        active = set(selection.active_subcategory_codes)
+        if not enabled <= existing.keys() or not active <= taxonomies.keys():
+            raise OnboardingServiceError("Seçilen kategori bu Kurumda bulunamadı.")
+
+        enabled.update(FIXED_GLOBAL_CODES)
+        selected = enabled | {item.code for item in selection.top_categories}
+        if not selected - FIXED_GLOBAL_CODES:
+            raise OnboardingServiceError("Diğer dışında en az bir ana kategori seçin.")
+        parents = {taxonomies[code].primary_category_code for code in active}
+        parents.update(item.primary_category_code for item in selection.subcategories)
+        if not parents <= selected - {"belirsiz"}:
+            raise OnboardingServiceError("Her alt kategori için bir ana kategori seçin.")
+
+        disabled_globals: list[str] = []
+        for code, cat in existing.items():
+            target = code in enabled
+            if cat["is_enabled"] == target:
+                continue
+            if cat["is_global"] and not target:
+                disabled_globals.append(code)
+            else:
+                await config.toggle_category(
+                    tenant_id, cat["id"], is_enabled=target, actor_user_id=actor_user_id
+                )
+        for row in taxonomies.values():
+            target = row.code in active
+            if row.is_active == target:
+                continue
+            before = taxonomy_state(row)
+            row.is_active = target
+            self._session.add(
+                TaxonomyEditAudit(
+                    tenant_id=tenant_id,
+                    user_id=actor_user_id,
+                    taxonomy_id=row.id,
+                    action="restore" if target else "delete",
+                    before_state=before,
+                    after_state=taxonomy_state(row),
+                )
+            )
+        await self.apply_categories(
+            config=config,
+            top_categories=[item.model_dump() for item in selection.top_categories],
+            subcategories=[item.model_dump() for item in selection.subcategories],
+            disable_global_codes=disabled_globals,
+            actor_user_id=actor_user_id,
+        )
+
     async def apply_categories(
         self,
         *,
@@ -718,16 +768,13 @@ class OnboardingService:
         reserved = set(GLOBAL_CATEGORY_CODES)
 
         created_categories: list[str] = []
-        created_category_codes: set[str] = set()
         for item in top_categories:
             code = _normalize_code(item.get("code"))
-            label = _normalize_label(item.get("label_tr"))
+            label = _normalize_label(item.get("label_tr"), max_length=255)
             if code is None or label is None:
                 raise OnboardingServiceError(f"Geçersiz kategori: {item!r}")
             if code in reserved:
-                raise OnboardingServiceError(
-                    f"code {code!r} global bir kodla çakışıyor"
-                )
+                raise OnboardingServiceError(f"code {code!r} global bir kodla çakışıyor")
             description = str(item.get("description") or "").strip() or None
             try:
                 cat = await config.create_custom_category(
@@ -748,35 +795,23 @@ class OnboardingService:
             except CategoryCodeConflictError as exc:
                 raise OnboardingServiceError(str(exc)) from exc
             created_categories.append(cat.code)
-            created_category_codes.add(cat.code)
 
-        # primary_category_code doğrulama kümesi: globaller + tenant'ın
-        # mevcut customları + bu payload'da az önce oluşan customlar
-        # (routes/tenant_taxonomies.py'nin GLOBAL_CATEGORY_CODES-only
-        # kısıtından bilinçli olarak daha geniş — bkz. modül
-        # docstring'i / tenant_config_service.create_taxonomy_entry).
-        existing_custom_codes = set(
-            (
-                await self._session.execute(
-                    select(Category.code)
-                    .where(Category.tenant_id == tenant_id)
-                    .where(Category.deleted_at.is_(None))
-                )
-            ).scalars().all()
-        )
-        allowed_primary = reserved | created_category_codes | existing_custom_codes
+        # The settings validator now sees the custom categories flushed above.
+        allowed_primary = await valid_primary_codes(self._session, tenant_id)
 
         created_taxonomies: list[str] = []
         for item in subcategories:
             code = _normalize_code(item.get("code"))
             label = _normalize_label(item.get("label_tr"))
-            primary = _normalize_code(item.get("primary_category_code"))
+            primary = item.get("primary_category_code")
+            if primary not in allowed_primary:
+                primary = _normalize_code(primary)
+                if primary is None and item.get("primary_category_code"):
+                    raise OnboardingServiceError("Geçersiz ana kategori kodu.")
             if code is None or label is None:
                 raise OnboardingServiceError(f"Geçersiz alt kategori: {item!r}")
             if primary is not None and primary not in allowed_primary:
-                raise OnboardingServiceError(
-                    f"primary_category_code geçersiz: {primary!r}"
-                )
+                raise OnboardingServiceError(f"primary_category_code geçersiz: {primary!r}")
             existing = (
                 await self._session.execute(
                     select(CategoryTaxonomy.id)
@@ -785,9 +820,7 @@ class OnboardingService:
                 )
             ).scalar_one_or_none()
             if existing is not None:
-                raise OnboardingServiceError(
-                    f"code {code!r} bu tenant için zaten var"
-                )
+                raise OnboardingServiceError(f"code {code!r} bu tenant için zaten var")
             row = await create_taxonomy_entry(
                 self._session,
                 tenant_id=tenant_id,
@@ -801,7 +834,7 @@ class OnboardingService:
         disabled: list[str] = []
         for raw_code in disable_global_codes:
             code = _normalize_code(raw_code)
-            if code is None or code not in reserved or code == "belirsiz":
+            if code is None or code not in reserved or code in FIXED_GLOBAL_CODES:
                 continue
             cat_id = (
                 await self._session.execute(

@@ -32,10 +32,12 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from imga_db.models import ExecutiveSnapshot, Review
 from imga_core.metrics import MetricScope, nps_score_from_buckets
+from imga_db.models import ExecutiveSnapshot, Review
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from imga_api.services.review_scope import customer_reviews
 
 _logger = logging.getLogger(__name__)
 
@@ -164,12 +166,8 @@ class SnapshotService:
         # ``Review.review_date <= snapshot_date`` cast date → midnight
         # so reviews dated 14:00 on the snapshot day fell out. Use
         # explicit datetime bounds covering the entire day.
-        date_from_dt = datetime.combine(
-            date_from, datetime.min.time(), tzinfo=UTC
-        )
-        date_to_dt = datetime.combine(
-            snapshot_date, datetime.max.time(), tzinfo=UTC
-        )
+        date_from_dt = datetime.combine(date_from, datetime.min.time(), tzinfo=UTC)
+        date_to_dt = datetime.combine(snapshot_date, datetime.max.time(), tzinfo=UTC)
 
         # NPS bucket counts via the same generated column the analytics
         # service reads. Sprint 9.2 routes the math through
@@ -189,9 +187,9 @@ class SnapshotService:
             .group_by(Review.nps_category)
         )
         per_bucket = {"detractor": 0, "passive": 0, "promoter": 0}
-        for row in (await self._session.execute(bucket_stmt)).all():
-            if row.nps_category in per_bucket:
-                per_bucket[row.nps_category] = row.cnt
+        for bucket in (await self._session.execute(bucket_stmt)).all():
+            if bucket.nps_category in per_bucket:
+                per_bucket[bucket.nps_category] = bucket.cnt
 
         # Sprint 9.4 C — review_volume must respect the snapshot
         # window. Pre-9.4 used the all-time count (correct for the
@@ -209,9 +207,7 @@ class SnapshotService:
             # Bkz. bucket_stmt yorumu — review_volume de temiz veriden.
             .where(Review.quality_flag.is_(None))
         )
-        period_count = (
-            await self._session.execute(period_total_stmt)
-        ).scalar_one() or 0
+        period_count = (await self._session.execute(period_total_stmt)).scalar_one() or 0
 
         # All-time count + latest review id (cursor) for the tenant,
         # regardless of date — the cursor is "most recent Review the
@@ -224,6 +220,7 @@ class SnapshotService:
             .select_from(Review)
             .where(Review.tenant_id == tenant_id)
             .where(Review.deleted_at.is_(None))
+            .where(customer_reviews(include_flagged=True))
         )
         total_count = (await self._session.execute(total_stmt)).scalar_one() or 0
         cursor_stmt = (
@@ -233,9 +230,7 @@ class SnapshotService:
             .order_by(Review.created_at.desc())
             .limit(1)
         )
-        cursor_id: UUID | None = (
-            await self._session.execute(cursor_stmt)
-        ).scalar_one_or_none()
+        cursor_id: UUID | None = (await self._session.execute(cursor_stmt)).scalar_one_or_none()
 
         scope = MetricScope(
             tenant_id=str(tenant_id),

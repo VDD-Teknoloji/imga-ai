@@ -25,6 +25,8 @@ from imga_api.services.dimension_service import (
     dimension_value_present,
     fold_dimension_key,
 )
+from imga_api.services.review_scope import customer_reviews, is_employee
+from imga_api.services.top_questions import QuestionGroup, TopQuestion, grouped_questions
 from imga_api.services.x_reviews import XPostState, x_post_state
 
 OrderField = Literal["created_at", "sentiment_score", "engagement"]
@@ -87,7 +89,7 @@ class ReviewListFilters:
     month: int | None = None  # 1..12
     search: str | None = None  # ILIKE %term% over text
     # 2026-08-18 — WS2 veri kalitesi. CSV of quality_flag values
-    # (duplicate/empty/informational/meaningless); non-empty means
+    # (duplicate/empty/informational/meaningless/employee); non-empty means
     # "only these flags" — e.g. the list page's "sadece bilgilendirme
     # göster" view. Empty tuple disables this positive filter.
     quality_flags: tuple[str, ...] = ()
@@ -158,6 +160,7 @@ class ReviewListItem:
     # 2026-10-14 (migration 0052) — müşteri yolculuğu aşaması kodu
     # (imga_core.journey.JOURNEY_STAGES) ya da NULL.
     journey_stage: str | None = None
+    is_employee: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,9 +188,7 @@ class NpsSummary:
 
 @dataclass(frozen=True, slots=True)
 class QualitySummary:
-    """quality_flag bucket counts. ``clean`` is the NULL bucket (no
-    flag at all), the other four mirror ``quality_flag``'s CHECK
-    values."""
+    """Customer quality counts. Employee feedback never enters this summary."""
 
     clean: int
     duplicate: int
@@ -227,16 +228,6 @@ class DailyCount:
 
 
 @dataclass(frozen=True, slots=True)
-class TopQuestion:
-    """One content_type='question' text_hash bucket. ``text`` is a
-    representative spelling (MIN over the bucket), not necessarily the
-    most frequent one."""
-
-    text: str
-    count: int
-
-
-@dataclass(frozen=True, slots=True)
 class ReviewSummary:
     """Wire shape for GET /tenants/me/reviews/summary — one filter-
     reactive round trip over the same WHERE the list uses."""
@@ -254,7 +245,7 @@ class ReviewSummary:
     # ``question_count`` above is kept for backward compatibility and is
     # always equal to ``content_types["question"]``.
     content_types: dict[str, int]
-    top_questions: list[TopQuestion]
+    top_questions: list[QuestionGroup]
     entered_by: list[EnteredByCount]
     daily: list[DailyCount]
     ticket_linked: int
@@ -308,7 +299,7 @@ def leading_mentions(review: Review) -> list[str]:
 
 
 def _same_customer_count() -> ColumnElement[int]:
-    # Count across the entire archive, independently of search filters and pagination.
+    # Count customer reviews independently of search filters and pagination.
     other = aliased(Review)
     count = (
         select(func.count())
@@ -316,6 +307,7 @@ def _same_customer_count() -> ColumnElement[int]:
         .where(
             other.tenant_id == Review.tenant_id,
             other.deleted_at.is_(None),
+            customer_reviews(include_flagged=True, model=other),
             other.customer_external_id == Review.customer_external_id,
         )
         .correlate(Review)
@@ -331,7 +323,7 @@ class ReviewListService:
         self._session = session
 
     def _build_conditions(
-        self, *, tenant_id: UUID, filters: ReviewListFilters
+        self, *, tenant_id: UUID, filters: ReviewListFilters, employee_archive: bool = False
     ) -> list[ColumnElement[bool]]:
         """Shared WHERE-condition builder for the list, the dimension-
         values facet's caller (indirectly, via list_reviews) and
@@ -413,8 +405,12 @@ class ReviewListService:
             conditions.append(func.extract("month", Review.review_date) == filters.month)
         if filters.quality_flags:
             conditions.append(Review.quality_flag.in_(filters.quality_flags))
-        elif not filters.include_flagged:
-            conditions.append(Review.quality_flag.is_(None))
+        if not (employee_archive and "employee" in filters.quality_flags):
+            conditions.append(
+                customer_reviews(
+                    include_flagged=bool(filters.quality_flags) or filters.include_flagged
+                )
+            )
         # W2-A — content_type filter (CSV, currently just "question").
         if filters.content_types:
             conditions.append(Review.content_type.in_(filters.content_types))
@@ -444,10 +440,13 @@ class ReviewListService:
         filters: ReviewListFilters,
         limit: int,
         offset: int,
+        employee_archive: bool = False,
     ) -> tuple[list[ReviewListItem], int]:
         # Build the base WHERE first; reused for both COUNT(*) and the
         # paginated SELECT so they stay consistent.
-        conditions = self._build_conditions(tenant_id=tenant_id, filters=filters)
+        conditions = self._build_conditions(
+            tenant_id=tenant_id, filters=filters, employee_archive=employee_archive
+        )
         where_clause = and_(*conditions)
 
         count_stmt = select(func.count()).select_from(Review).where(where_clause)
@@ -500,6 +499,7 @@ class ReviewListService:
         items = [
             ReviewListItem(
                 id=r.Review.id,
+                is_employee=is_employee(r.Review),
                 text=r.Review.text,
                 sentiment_label=r.Review.sentiment_label,
                 sentiment_score=float(r.Review.sentiment_score),
@@ -654,24 +654,7 @@ class ReviewListService:
             quality_counts["clean" if flag is None else flag] = int(cnt)
         quality = QualitySummary(**quality_counts)
 
-        # Query F — top questions: text_hash buckets among
-        # content_type='question' rows, count desc then latest first.
-        questions_stmt = (
-            select(
-                Review.text_hash,
-                func.min(Review.text).label("text"),
-                func.count().label("cnt"),
-                func.max(Review.review_date).label("latest"),
-            )
-            .where(and_(*conditions, Review.content_type == "question"))
-            .group_by(Review.text_hash)
-            .order_by(func.count().desc(), func.max(Review.review_date).desc())
-            .limit(5)
-        )
-        top_questions = [
-            TopQuestion(text=r.text, count=int(r.cnt))
-            for r in (await self._session.execute(questions_stmt)).all()
-        ]
+        top_questions = await grouped_questions(self._session, tenant_id, where_clause)
 
         # Query G — per entered_by matrix, folded like the dimension-
         # values facet. Skips NULL/empty entered_by (no "unattributed"
@@ -802,8 +785,7 @@ class ReviewListService:
             Review.deleted_at.is_(None),
             dimension_value_present(column),
         ]
-        if not include_flagged:
-            conditions.append(Review.quality_flag.is_(None))
+        conditions.append(customer_reviews(include_flagged=include_flagged))
         stmt = (
             select(
                 func.mode().within_group(func.trim(column)).label("value"),
@@ -818,7 +800,7 @@ class ReviewListService:
         return [DimensionValueCount(value=r.value, count=int(r.cnt)) for r in rows]
 
     async def get_review(
-        self, *, tenant_id: UUID, review_id: UUID
+        self, *, tenant_id: UUID, review_id: UUID, employee_archive: bool = False
     ) -> tuple[Review, str | None, int] | None:
         """Return ``(review, perspective_label_tr, same_customer_count)`` or None on miss.
 
@@ -841,6 +823,8 @@ class ReviewListService:
             .where(Review.id == review_id)
             .where(Review.deleted_at.is_(None))
         )
+        if not employee_archive:
+            stmt = stmt.where(customer_reviews(include_flagged=True))
         row = (await self._session.execute(stmt)).first()
         if row is None:
             return None

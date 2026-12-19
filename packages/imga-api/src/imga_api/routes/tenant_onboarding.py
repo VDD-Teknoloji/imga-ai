@@ -19,6 +19,7 @@ değiştiren bir işlem — ANALYST/VIEWER salt-okunur kalır)."""
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from typing import Annotated, Literal
 from uuid import UUID
@@ -35,9 +36,12 @@ from imga_api.db_deps import get_app_session
 from imga_api.dependencies import get_tenant_config_service
 from imga_api.services.audit_service import AuditService
 from imga_api.services.category_setup import (
+    CategorySetupSelection,
+    SetupAlreadyDecidedError,
     category_setup_status,
     list_queued_batches,
     record_category_setup_decision,
+    setup_taxonomies,
 )
 from imga_api.services.llm_credentials import NoCredentialsError
 from imga_api.services.onboarding_service import (
@@ -123,9 +127,7 @@ def _onboarding_error_to_http(exc: Exception) -> HTTPException:
             detail={"code": "category_code_archived", "message": str(exc)},
         )
     if isinstance(exc, OnboardingServiceError):
-        return HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        )
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail=f"onboarding service failed: {exc}",
@@ -178,15 +180,33 @@ class PendingBatchView(BaseModel):
     created_at: str
 
 
+class SetupCategoryView(BaseModel):
+    code: str
+    label_tr: str
+    label_en: str | None
+    is_global: bool
+    is_enabled: bool
+
+
+class SetupSubcategoryView(BaseModel):
+    code: str
+    label_tr: str
+    primary_category_code: str | None
+    is_active: bool
+
+
 class CategorySetupResponse(BaseModel):
     status: Literal["pending", "applied", "skipped", "not_required"]
     can_decide: bool
     pending_batches: list[PendingBatchView]
+    categories: list[SetupCategoryView]
+    subcategories: list[SetupSubcategoryView]
 
 
 class DecideCategorySetupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     outcome: Literal["applied", "skipped"]
+    selection: CategorySetupSelection | None = None
 
 
 class DecideCategorySetupResponse(BaseModel):
@@ -338,9 +358,7 @@ async def apply_categories(
 
 
 def _can_decide(current: CurrentUser) -> bool:
-    return current.is_super_admin or current.active_role == str(
-        UserTenantRole.TENANT_ADMIN
-    )
+    return current.is_super_admin or current.active_role == str(UserTenantRole.TENANT_ADMIN)
 
 
 @router.get(
@@ -351,19 +369,33 @@ def _can_decide(current: CurrentUser) -> bool:
 async def get_category_setup(
     current: Annotated[CurrentUser, _AnyMember],
     app_session: Annotated[AsyncSession, Depends(get_app_session)],
+    config: Annotated[TenantConfigService, Depends(get_tenant_config_service)],
 ) -> CategorySetupResponse:
     tenant_id = _require_active_tenant(current)
+    categories: list[SetupCategoryView] = []
+    subcategories: list[SetupSubcategoryView] = []
     async with app_session.begin():
         await bind_tenant(app_session, current)
         setup_status = await category_setup_status(app_session, tenant_id)
         batches = (
-            await list_queued_batches(app_session, tenant_id)
-            if setup_status == "pending"
-            else []
+            await list_queued_batches(app_session, tenant_id) if setup_status == "pending" else []
         )
+        if setup_status == "pending" and _can_decide(current):
+            snapshot = await config.get_config(tenant_id, fresh=True)
+            categories = [
+                SetupCategoryView.model_validate(c)
+                for c in snapshot["categories"]
+                if not c["is_archived"] and c["code"] != "belirsiz"
+            ]
+            subcategories = [
+                SetupSubcategoryView.model_validate(t, from_attributes=True)
+                for t in await setup_taxonomies(app_session, tenant_id)
+            ]
     return CategorySetupResponse(
         status=setup_status,
         can_decide=_can_decide(current),
+        categories=categories,
+        subcategories=subcategories,
         pending_batches=[
             PendingBatchView(
                 job_id=b.job_id,
@@ -381,7 +413,7 @@ async def get_category_setup(
     response_model=DecideCategorySetupResponse,
     summary="Kategori kurulum kararını yaz ve bekleyen batch'leri başlat.",
     description=(
-        "``applied``: öneriler /apply-categories ile yazıldıktan sonra; "
+        "``applied``: seçimi ve kararı birlikte kaydet (ya da daha önce uygulananı onayla), "
         "``skipped``: varsayılan kategorilerle devam. Karar kalıcıdır, "
         "bekleyen (queued) batch'ler commit'ten SONRA kuyruğa verilir."
     ),
@@ -391,33 +423,54 @@ async def decide_category_setup(
     request: Request,
     current: Annotated[CurrentUser, _TenantAdmin],
     app_session: Annotated[AsyncSession, Depends(get_app_session)],
+    config: Annotated[TenantConfigService, Depends(get_tenant_config_service)],
 ) -> DecideCategorySetupResponse:
     tenant_id = _require_active_tenant(current)
+    selection_key = None
+    if body.selection is not None:
+        if body.outcome != "applied":
+            raise HTTPException(
+                status_code=400, detail="Varsayılanlarla devam ederken seçim gönderilemez."
+            )
+        selection_key = hashlib.sha256(body.selection.model_dump_json().encode()).hexdigest()
     async with app_session.begin():
         await bind_tenant(app_session, current)
-        await record_category_setup_decision(
-            app_session,
-            tenant_id,
-            outcome=body.outcome,
-            actor_user_id=current.user_id,
-        )
+        try:
+            recorded = await record_category_setup_decision(
+                app_session,
+                tenant_id,
+                outcome=body.outcome,
+                actor_user_id=current.user_id,
+                selection_key=selection_key,
+            )
+        except SetupAlreadyDecidedError as exc:
+            raise HTTPException(status_code=409, detail="Kategori kurulumu tamamlanmış.") from exc
+        # Aynı karar tekrar gönderilirse yalnız kuyrukta kalan yüklemeleri yeniden dene.
+        if recorded and body.selection is not None:
+            try:
+                await OnboardingService(app_session, tenant_id).apply_setup_selection(
+                    body.selection, config=config, actor_user_id=current.user_id
+                )
+            except (CategoryCodeArchivedError, OnboardingServiceError) as exc:
+                raise _onboarding_error_to_http(exc) from exc
         # Yeniden analiz işleri dosya işçisine verilmez (ayrı görevleri var).
         batches = [
             b
             for b in await list_queued_batches(app_session, tenant_id)
             if not is_reanalysis_job(b.file_path)
         ]
-        await AuditService(app_session).log(
-            action="tenant.onboarding.category_setup_decided",
-            resource_type="tenant",
-            resource_id=tenant_id,
-            tenant_id=tenant_id,
-            actor_user_id=current.user_id,
-            details={
-                "outcome": body.outcome,
-                "released_batches": [str(b.job_id) for b in batches],
-            },
-        )
+        if recorded:
+            await AuditService(app_session).log(
+                action="tenant.onboarding.category_setup_decided",
+                resource_type="tenant",
+                resource_id=tenant_id,
+                tenant_id=tenant_id,
+                actor_user_id=current.user_id,
+                details={
+                    "outcome": body.outcome,
+                    "released_batches": [str(b.job_id) for b in batches],
+                },
+            )
 
     released: list[UUID] = []
     for batch in batches:
@@ -444,6 +497,7 @@ async def decide_category_setup(
                     update(AnalyzeBatchJob)
                     .where(
                         AnalyzeBatchJob.id == batch.job_id,
+                        AnalyzeBatchJob.tenant_id == tenant_id,
                         AnalyzeBatchJob.status == BatchJobStatus.QUEUED,
                     )
                     .values(worker_job_id=worker_job_id, queued_at=queued_at)

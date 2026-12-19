@@ -158,13 +158,22 @@ async def main() -> None:
     )
 
     s_hit = c_hit = e_hit = e_total = band_exact = band_adjacent = 0
-    belirsiz = 0
+    belirsiz = diger = employees = genuine_questions = 0
     s_conf: Counter[tuple[str, str]] = Counter()
     with open(args.out, "w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(
-            ["id", "gold_s", "pred_s", "gold_sc", "pred_sc",
-             "gold_c", "pred_c", "gold_e", "pred_e"]
+            [
+                "id",
+                "gold_s",
+                "pred_s",
+                "gold_sc",
+                "pred_sc",
+                "gold_c",
+                "pred_c",
+                "gold_e",
+                "pred_e",
+            ]
         )
         for r, p in zip(rows, preds):
             gs, gc = r["s"], r["c"]
@@ -176,6 +185,9 @@ async def main() -> None:
             c_hit += p.category == gc
             if p.category == "belirsiz":
                 belirsiz += 1
+            diger += p.category == "diger"
+            employees += p.employee_voice is True
+            genuine_questions += p.genuine_question is True
             d = band_distance(band_of(gsc), band_of(p.sentiment_score))
             band_exact += d == 0
             band_adjacent += d <= 1
@@ -183,19 +195,36 @@ async def main() -> None:
                 e_total += 1
                 e_hit += pe == ge
             w.writerow(
-                [r["id"], gs, p.sentiment_label, f"{gsc:.2f}",
-                 f"{p.sentiment_score:.2f}", gc, p.category, ge, pe]
+                [
+                    r["id"],
+                    gs,
+                    p.sentiment_label,
+                    f"{gsc:.2f}",
+                    f"{p.sentiment_score:.2f}",
+                    gc,
+                    p.category,
+                    ge,
+                    pe,
+                ]
             )
 
     n = len(rows)
     print(f"DUYGU     : {s_hit}/{n} = {s_hit / n:.3f}", flush=True)
     print(
-        f"SKOR BANDI: ayni={band_exact / n:.3f} "
-        f"komsu-dahil={band_adjacent / n:.3f}",
+        f"SKOR BANDI: ayni={band_exact / n:.3f} komsu-dahil={band_adjacent / n:.3f}",
         flush=True,
     )
-    print(f"KATEGORI  : {c_hit}/{n} = {c_hit / n:.3f} "
-          f"(belirsiz orani {belirsiz / n:.3f})", flush=True)
+    print(
+        f"KATEGORI  : {c_hit}/{n} = {c_hit / n:.3f} "
+        f"(belirsiz orani {belirsiz / n:.3f})",
+        flush=True,
+    )
+    print(f"DIGER     : {diger}/{n} = {diger / n:.3f}", flush=True)
+    print(f"CALISAN   : {employees}/{n} = {employees / n:.3f}", flush=True)
+    print(
+        f"GERCEK SORU: {genuine_questions}/{n} = {genuine_questions / n:.3f}",
+        flush=True,
+    )
     if e_total:
         print(f"DENEYIM   : {e_hit}/{e_total} = {e_hit / e_total:.3f}", flush=True)
     else:

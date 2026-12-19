@@ -37,6 +37,8 @@ import {
 import { useSmartPreview } from "@/hooks/use-smart-preview";
 import { useSmoothProgress } from "@/hooks/use-smooth-progress";
 import { ApiError, apiRawFetch } from "@/lib/api-client";
+import { useQualityReport } from "@/hooks/use-quality-report";
+import { useRoleFlags } from "@/hooks/use-role-flags";
 import { useTranslation } from "@/lib/i18n/use-translation";
 import type { BatchJob, SmartFieldName, SmartPreviewResponse, ValidationReport } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -349,7 +351,7 @@ function StepIndicator({
     t("analyze.upload.step.done"),
   ];
   return (
-    <ol className="flex items-center gap-2 text-sm">
+    <ol className="flex flex-wrap items-center gap-2 text-sm">
       {labels.map((label, idx) => {
         const n = (idx + 1) as Step;
         const active = n === step;
@@ -366,7 +368,7 @@ function StepIndicator({
             >
               {done ? <CheckCircle2 className="size-4" /> : n}
             </span>
-            <span className={cn(active && "font-medium")}>{label}</span>
+            <span className={cn(active ? "font-medium" : "sr-only sm:not-sr-only")}>{label}</span>
             {idx < labels.length - 1 && <ArrowRight className="text-muted-foreground size-3.5" />}
           </li>
         );
@@ -786,33 +788,39 @@ function Step4Summary({ job, onReset }: { job: LiveBatchJob; onReset: () => void
   );
 }
 
-/**
- * 2026-08-18 (Dalga 3, WS2) — "Veri Kalitesi" kartı. Sayaçlar
- * succeeded_rows'un ALT KÜMESİdir (backend garantisi); "temiz" satır
- * sayısı bu yüzden succeeded_rows - (4 sayacın toplamı) ile hesaplanır.
- */
 function QualityCard({ job }: { job: LiveBatchJob }) {
   const { t } = useTranslation();
+  const { isAdmin } = useRoleFlags();
+  const { data } = useQualityReport(job.job_id);
   const duplicate = job.quality_duplicate_rows ?? 0;
   const empty = job.quality_empty_rows ?? 0;
   const informational = job.quality_informational_rows ?? 0;
   const meaningless = job.quality_meaningless_rows ?? 0;
   const flagged = duplicate + empty + informational + meaningless;
-  const cleanValid = Math.max(0, job.succeeded_rows - flagged);
+  const employee = isAdmin ? data?.counts.employee : undefined;
+  const cleanValid =
+    employee === undefined ? null : Math.max(0, job.succeeded_rows - flagged - employee);
 
   return (
     <div className="space-y-3 rounded-2xl border p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">{t("analyze.upload.quality.title")}</h3>
-        <span className="text-muted-foreground text-xs tabular-nums">
-          {t("analyze.upload.quality.validCount", { n: cleanValid.toLocaleString("tr-TR") })}
-        </span>
+        {cleanValid !== null && (
+          <span className="text-muted-foreground text-xs tabular-nums">
+            {t("analyze.upload.quality.validCount", { n: cleanValid.toLocaleString("tr-TR") })}
+          </span>
+        )}
       </div>
       <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
         <Stat label={t("analyze.upload.quality.duplicate")} value={duplicate} />
         <Stat label={t("analyze.upload.quality.empty")} value={empty} />
         <Stat label={t("analyze.upload.quality.informational")} value={informational} />
         <Stat label={t("analyze.upload.quality.meaningless")} value={meaningless} />
+        {employee !== undefined && (
+          <div className="col-span-full">
+            <Stat label={t("reviews.qualityFilter.employee")} value={employee} />
+          </div>
+        )}
       </dl>
     </div>
   );

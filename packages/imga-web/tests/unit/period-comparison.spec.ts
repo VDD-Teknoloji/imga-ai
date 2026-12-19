@@ -91,7 +91,7 @@ test("category shares round to one decimal and handle empty periods", () => {
 
 test("share rankings stay disjoint, capped and empty in the absent direction", () => {
   const rows = [1, 0, 4, 3, 2, -1, -4, -3, -2].map((diff) => ({ code: String(diff), diff }));
-  const ranked = rankChanges([...rows, { code: "belirsiz", diff: 9 }]);
+  const ranked = rankChanges([...rows, { code: "belirsiz", diff: 9 }, { code: "diger", diff: -9 }]);
   expect(ranked.rising.map((r) => r.diff)).toEqual([4, 3, 2]);
   expect(ranked.falling.map((r) => r.diff)).toEqual([-4, -3, -2]);
   expect(rankChanges(ranked.rising).falling).toEqual([]);

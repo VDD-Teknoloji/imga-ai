@@ -27,7 +27,7 @@ from typing import Any, cast
 
 import httpx
 
-from imga_core.llm.base import LLMProvider, LLMProviderError
+from imga_core.llm.base import LLMProvider, LLMProviderError, parse_question
 from imga_core.llm.errors import (
     InvalidKeyError,
     LLMResponseBlockedError,
@@ -174,7 +174,7 @@ class OpenRouterProvider(LLMProvider):
             raise LLMProviderError(f"Invalid 'primary' in response: {data!r}")
         if not isinstance(confidence, int | float):
             raise LLMProviderError(f"Invalid 'confidence' in response: {data!r}")
-        if primary not in available_categories:
+        if primary not in available_categories and primary != "diger":
             _logger.warning(
                 "OpenRouter returned unknown category %r; coercing to 'belirsiz'",
                 primary,
@@ -184,6 +184,8 @@ class OpenRouterProvider(LLMProvider):
         return LLMClassificationResult(
             primary=primary,
             confidence=max(0.0, min(1.0, float(confidence))),
+            employee_voice=data.get("w") is True,
+            genuine_question=parse_question(data.get("q")),
             reasoning=cast(str, reasoning),
             provider=self.PROVIDER_NAME,
             model=self._model_name,

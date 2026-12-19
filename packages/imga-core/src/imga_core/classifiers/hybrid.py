@@ -80,6 +80,7 @@ class BatchClassificationResult:
     def __getitem__(self, index):  # type: ignore[no-untyped-def]
         return self.classifications[index]
 
+
 _logger = logging.getLogger(__name__)
 
 
@@ -218,7 +219,7 @@ class HybridClassifier(CategoryClassifier):
     # ------------------------------------------------------------------
 
     async def classify_batch_async(
-        self, texts: list[str]
+        self, texts: list[str], *, available_categories: list[str] | None = None
     ) -> BatchClassificationResult:
         """Async batch classification with bounded parallel LLM dispatch.
 
@@ -249,16 +250,20 @@ class HybridClassifier(CategoryClassifier):
         batch_started_at = time.monotonic()
         total = len(texts)
 
-        # Step 1: keyword pass (sync, fast).
-        keyword_results = [self.keyword.classify(t) for t in texts]
+        # Category selection belongs to the call. The breaker and semaphore
+        # belong to the provider instance shared across jobs and requests.
+        keyword = self.keyword
+        categories = self._available_categories
+        if available_categories is not None:
+            categories = available_categories
+            keyword = keyword.for_categories(categories)
+        keyword_results = [keyword.classify(t) for t in texts]
 
         # Step 2: identify LLM candidates.
         llm_candidates = [
             i
             for i, r in enumerate(keyword_results)
-            if r.primary_confidence < self.threshold
-            and texts[i] is not None
-            and texts[i].strip()
+            if r.primary_confidence < self.threshold and texts[i] is not None and texts[i].strip()
         ]
 
         # Early-exit branches — no LLM work to dispatch. Each returns
@@ -276,7 +281,8 @@ class HybridClassifier(CategoryClassifier):
             )
             return BatchClassificationResult(
                 classifications=_mark_review_for_low_confidence(
-                    keyword_results, self.threshold,
+                    keyword_results,
+                    self.threshold,
                 ),
             )
 
@@ -291,14 +297,14 @@ class HybridClassifier(CategoryClassifier):
             )
             return BatchClassificationResult(
                 classifications=_mark_review_for_low_confidence(
-                    keyword_results, self.threshold,
+                    keyword_results,
+                    self.threshold,
                 ),
             )
 
         if self._is_circuit_open():
             _logger.warning(
-                "LLM circuit open — skipping %d LLM fallback calls "
-                "(cooldown ends in %.1fs)",
+                "LLM circuit open — skipping %d LLM fallback calls (cooldown ends in %.1fs)",
                 len(llm_candidates),
                 self._cooldown_remaining_seconds(),
             )
@@ -312,7 +318,8 @@ class HybridClassifier(CategoryClassifier):
             )
             return BatchClassificationResult(
                 classifications=_mark_review_for_low_confidence(
-                    keyword_results, self.threshold,
+                    keyword_results,
+                    self.threshold,
                 ),
             )
 
@@ -347,7 +354,8 @@ class HybridClassifier(CategoryClassifier):
                     # ``asyncio.to_thread(self.classify, ...)`` so
                     # single-key providers behave the same as before.
                     llm_result = await self.llm.classify_async(  # type: ignore[union-attr]
-                        texts[idx], self._available_categories,
+                        texts[idx],
+                        categories,
                     )
                 except LLMProviderError:
                     self._record_llm_failure()
@@ -356,8 +364,7 @@ class HybridClassifier(CategoryClassifier):
                     # SDK / rotator / circuit broke, not just the
                     # outer message.
                     _logger.warning(
-                        "LLM classification failed for row %d; "
-                        "falling back to keyword result",
+                        "LLM classification failed for row %d; falling back to keyword result",
                         idx,
                         exc_info=True,
                     )
@@ -368,13 +375,12 @@ class HybridClassifier(CategoryClassifier):
                     # (a malformed-input crash from the provider SDK
                     # is just as much a signal as a network timeout).
                     self._record_llm_failure()
-                    _logger.exception(
-                        "Unexpected LLM error for row %d", idx
-                    )
+                    _logger.exception("Unexpected LLM error for row %d", idx)
                     return idx, None
                 self._record_llm_success()
                 return idx, _merge_with_llm(
-                    keyword_results[idx], llm_result,
+                    keyword_results[idx],
+                    llm_result,
                 )
 
         # Sprint 9.0.5-A R7 — track tasks so the circuit breaker can
@@ -394,9 +400,7 @@ class HybridClassifier(CategoryClassifier):
         cancelled_indices: set[int] = set()
 
         while pending:
-            done, _waiting = await asyncio.wait(
-                pending.keys(), return_when=asyncio.FIRST_COMPLETED
-            )
+            done, _waiting = await asyncio.wait(pending.keys(), return_when=asyncio.FIRST_COMPLETED)
             for finished in done:
                 cand_idx = pending.pop(finished)
                 if finished.cancelled():
@@ -423,8 +427,7 @@ class HybridClassifier(CategoryClassifier):
             # know is down — cancel them to free memory + wall-clock.
             if self._is_circuit_open() and pending:
                 _logger.warning(
-                    "LLM circuit opened mid-batch — cancelling %d "
-                    "pending tasks",
+                    "LLM circuit opened mid-batch — cancelling %d pending tasks",
                     len(pending),
                 )
                 for task in pending:
@@ -432,10 +435,13 @@ class HybridClassifier(CategoryClassifier):
                 # Drain so the loop exits cleanly + thread-pool
                 # futures release their references.
                 drain_results = await asyncio.gather(
-                    *pending.keys(), return_exceptions=True,
+                    *pending.keys(),
+                    return_exceptions=True,
                 )
-                for (task, cand_idx), _outcome in zip(
-                    list(pending.items()), drain_results, strict=False,
+                for (_task, cand_idx), _outcome in zip(
+                    list(pending.items()),
+                    drain_results,
+                    strict=False,
                 ):
                     cancelled_indices.add(cand_idx)
                 pending.clear()
@@ -460,16 +466,10 @@ class HybridClassifier(CategoryClassifier):
                 # report it (older SDK paths, test mocks) — sum
                 # treats absence as zero so partial reporting still
                 # yields a useful (if low-bound) total.
-                usage = (
-                    merged.llm_result.token_usage
-                    if merged.llm_result is not None
-                    else None
-                )
+                usage = merged.llm_result.token_usage if merged.llm_result is not None else None
                 if usage is not None:
                     llm_total_input_tokens += int(usage.get("input", 0) or 0)
-                    llm_total_output_tokens += int(
-                        usage.get("output", 0) or 0
-                    )
+                    llm_total_output_tokens += int(usage.get("output", 0) or 0)
             else:
                 # LLM failed — surface for manual review.
                 final[idx] = keyword_results[idx].model_copy(
@@ -512,9 +512,7 @@ class HybridClassifier(CategoryClassifier):
         try:
             stats = getter()
         except Exception:
-            _logger.exception(
-                "HybridClassifier: failed to read provider batch stats"
-            )
+            _logger.exception("HybridClassifier: failed to read provider batch stats")
             return None
         if not isinstance(stats, dict):
             return None
@@ -544,13 +542,10 @@ class HybridClassifier(CategoryClassifier):
     def _record_llm_failure(self) -> None:
         self._consecutive_llm_failures += 1
         if (
-            self._consecutive_llm_failures
-            >= CIRCUIT_BREAKER_FAIL_THRESHOLD
+            self._consecutive_llm_failures >= CIRCUIT_BREAKER_FAIL_THRESHOLD
             and self._llm_circuit_open_until is None
         ):
-            self._llm_circuit_open_until = (
-                time.monotonic() + CIRCUIT_BREAKER_COOLDOWN_SECONDS
-            )
+            self._llm_circuit_open_until = time.monotonic() + CIRCUIT_BREAKER_COOLDOWN_SECONDS
             _logger.warning(
                 "LLM circuit breaker OPEN for %.0fs after %d "
                 "consecutive failures — falling back to keyword-only "

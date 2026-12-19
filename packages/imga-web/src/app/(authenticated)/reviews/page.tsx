@@ -25,7 +25,10 @@ import {
   ReviewText,
   XPostNotice,
 } from "@/components/reviews/review-customer";
+import { CategoryFilterDropdown } from "@/components/reviews/category-filter-dropdown";
+import { MarkCustomerButton } from "@/components/reviews/mark-customer-button";
 import { SummaryPanel } from "@/components/reviews/summary-panel";
+import { ForbiddenNotice } from "@/components/settings/forbidden-notice";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -183,6 +186,7 @@ const QUALITY_FLAG_LABEL_KEYS: Record<string, string> = {
   empty: "reviews.qualityFilter.empty",
   informational: "reviews.qualityFilter.informational",
   meaningless: "reviews.qualityFilter.meaningless",
+  employee: "reviews.qualityFilter.employee",
 };
 
 // 2026-08-20 — Boyutlar filtreleri (Ticket'ın 6 iş boyutu). ``field``
@@ -489,6 +493,11 @@ function ReviewsPageInner() {
   const reanalyzeBatch = useReanalyzeBatchJob();
   const [reanalyzeBatchOpen, setReanalyzeBatchOpen] = useState(false);
 
+  const employeeFilter = filters.quality_flags?.includes("employee") ?? false;
+  if (!isAdmin && employeeFilter) {
+    return <ForbiddenNotice descKey="common.forbidden.desc.admin" />;
+  }
+
   function handleReanalyzeBatchConfirm() {
     if (!filters.batch_job_id) return;
     reanalyzeBatch.mutate(filters.batch_job_id, {
@@ -540,6 +549,12 @@ function ReviewsPageInner() {
                   ...filters,
                   sentiment_labels: next.length > 0 ? next : undefined,
                 })
+              }
+            />
+            <CategoryFilterDropdown
+              selected={filters.primary_categories ?? []}
+              onApply={(next) =>
+                applyFilters({ ...filters, primary_categories: next.length ? next : undefined })
               }
             />
             <PerspectiveFilterDropdown
@@ -648,6 +663,7 @@ function ReviewsPageInner() {
                 <li key={r.id}>
                   <ReviewRow
                     review={r}
+                    canMarkCustomer={isAdmin && employeeFilter && r.is_employee}
                     listQuery={searchParams.toString()}
                     onFilter={(id) => applyFilters({ ...filters, customer_external_id: id })}
                   />
@@ -672,7 +688,18 @@ function ReviewsPageInner() {
         {/* Panel viewport'tan uzunsa alt blokları (sorular, kalite) kendi
             scroll'uyla erişilebilir kalır — sayfa scroll'una karışmaz. */}
         <div className="mt-6 lg:sticky lg:top-6 lg:mt-0 lg:max-h-[calc(100dvh-3rem)] lg:overflow-y-auto lg:overscroll-contain lg:pr-1">
-          <SummaryPanel filters={filters} />
+          {!employeeFilter && (
+            <SummaryPanel
+              filters={filters}
+              onQuestionCategory={(code) =>
+                applyFilters({
+                  ...filters,
+                  primary_categories: [code],
+                  content_types: ["question"],
+                })
+              }
+            />
+          )}
         </div>
       </div>
 
@@ -709,10 +736,12 @@ function ReviewsPageInner() {
  *  "Listeye dön" filtreleri geri getirebilsin. */
 function ReviewRow({
   review: r,
+  canMarkCustomer,
   listQuery,
   onFilter,
 }: {
   review: ReviewListItem;
+  canMarkCustomer: boolean;
   listQuery: string;
   onFilter: (id: string) => void;
 }) {
@@ -740,6 +769,7 @@ function ReviewRow({
         </Link>
         <div className="text-muted-foreground mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           <ReviewCustomerLinks review={r} listQuery={listQuery} onFilter={onFilter} />
+          {canMarkCustomer && <MarkCustomerButton reviewId={r.id} />}
           <span
             className={`inline-flex items-center rounded-full px-2 py-0.5 font-semibold ${SENTIMENT_CHIP[r.sentiment_label] ?? ""}`}
           >
@@ -833,8 +863,19 @@ function FilterPills({
   onApply: (next: ReviewListFiltersExt) => void;
   authorHandle?: string | null;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const categories = useCategories();
   const pills: { label: string; remove: () => void }[] = [];
+  for (const code of filters.primary_categories ?? []) {
+    const category = categories.data?.find((item) => item.code === code);
+    pills.push({
+      label: (locale === "en" && category?.label_en) || category?.label_tr || code,
+      remove: () => {
+        const remaining = filters.primary_categories?.filter((item) => item !== code);
+        onApply({ ...filters, primary_categories: remaining?.length ? remaining : undefined });
+      },
+    });
+  }
   if (filters.customer_external_id) {
     const { key, value } = customerPill(filters.customer_external_id, authorHandle);
     pills.push({
@@ -1199,6 +1240,8 @@ function QualityFilterDropdown({
 }) {
   const { t } = useTranslation();
 
+  const { isAdmin } = useRoleFlags();
+  const flags = isAdmin ? [...QUALITY_FLAG_VALUES, "employee"] : QUALITY_FLAG_VALUES;
   const triggerLabel =
     selected === "all"
       ? t("reviews.qualityFilter.trigger")
@@ -1230,7 +1273,7 @@ function QualityFilterDropdown({
             {t("reviews.qualityFilter.validOnly")}
           </DropdownMenuRadioItem>
           <DropdownMenuSeparator />
-          {QUALITY_FLAG_VALUES.map((flag) => (
+          {flags.map((flag) => (
             <DropdownMenuRadioItem key={flag} value={flag} closeOnClick>
               {t(QUALITY_FLAG_LABEL_KEYS[flag]!)}
             </DropdownMenuRadioItem>

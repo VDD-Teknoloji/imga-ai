@@ -30,8 +30,15 @@ pattern.
 from __future__ import annotations
 
 import pytest
+from imga_core.llm.base import parse_question
+from imga_core.models import AnalysisResult
 
-from imga_api.services.data_quality import classify_data_quality, detect_content_type
+from imga_api.services.data_quality import (
+    classify_data_quality,
+    detect_content_type,
+    quality_flag_for_text,
+    review_quality_flag,
+)
 
 # ---------------------------------------------------------------------------
 # informational — should fire (template/automation marker + no
@@ -432,3 +439,85 @@ def test_thanks_excludes_generic_positive_sentiment() -> None:
 )
 def test_detect_content_type_precedence(text: str, expected: str) -> None:
     assert detect_content_type(text) == expected
+
+
+@pytest.mark.parametrize(
+    "fields, rule_hit, rule_miss",
+    [
+        ({"q": True}, "question", "question"),
+        ({"q": False}, None, None),
+        ({}, "question", None),
+        ({"q": "false"}, "question", None),
+        ({"q": 1}, "question", None),
+        ({"q": None}, "question", None),
+    ],
+)
+def test_question_decision_table(
+    fields: dict[str, object], rule_hit: str | None, rule_miss: str | None
+) -> None:
+    decision = parse_question(fields.get("q"))
+    assert detect_content_type("Kargom nerede?", genuine_question=decision) == rule_hit
+    assert detect_content_type("İade nasıl yapılır", genuine_question=decision) == rule_miss
+
+
+@pytest.mark.parametrize(
+    "text, decision, expected",
+    [
+        ("Böyle rezalet olur mu?", False, None),
+        ("Bir ürün dört kez bozuk gönderilir mi!", False, None),
+        ("İade istiyorum, kargom nerede?", True, "request"),
+        ("Hakem heyetine gideceğim, kargom nerede?", True, "escalation"),
+        ("Keşke paketi korusanız, böyle olur mu?", False, "suggestion"),
+        ("Teşekkürler, böyle iş olur mu?", False, "thanks"),
+        ("Teşekkürler, iade nasıl yapılır", True, "question"),
+    ],
+)
+def test_question_precedence(text: str, decision: bool, expected: str | None) -> None:
+    assert detect_content_type(text, genuine_question=decision) == expected
+
+
+def test_mena_uses_the_model_without_turkish_fallback() -> None:
+    assert (
+        detect_content_type("أين طلبي؟", genuine_question=True, analysis_profile="mena")
+        == "question"
+    )
+    assert detect_content_type("شكرا?", analysis_profile="mena") is None
+
+
+@pytest.mark.parametrize(
+    "existing", [None, "meaningless", "informational", "employee", "duplicate", "empty"]
+)
+def test_employee_takes_priority_after_duplicates_and_empty_rows(existing: str | None) -> None:
+    analysis = AnalysisResult(
+        text="Tamam",
+        sentiment_label="NÖTR",
+        sentiment_score=0,
+        employee_voice=True,
+    )
+    expected = existing if existing in ("duplicate", "empty") else "employee"
+    assert review_quality_flag(analysis, corrected=False, existing=existing) == expected
+    assert review_quality_flag(analysis, corrected=True, existing=existing) == expected
+    analysis.employee_voice = None
+    assert review_quality_flag(analysis, corrected=False, existing="employee") == "employee"
+
+
+@pytest.mark.parametrize(
+    ("text", "profile", "existing", "expected"),
+    [
+        ("Kargom gelmedi.", "tr", "employee", None),
+        ("Tamam", "tr", "employee", "meaningless"),
+        ("Değerli müşterimiz, doğrulama kodu: 1234", None, "employee", "informational"),
+        ("Tamam", "mena", "employee", None),
+        ("Tamam", "tr", "duplicate", "duplicate"),
+        ("", "tr", "empty", "empty"),
+    ],
+)
+def test_quality_after_customer_override(
+    text: str, profile: str | None, existing: str, expected: str | None
+) -> None:
+    assert (
+        quality_flag_for_text(
+            text, employee_voice=False, analysis_profile=profile, existing=existing
+        )
+        == expected
+    )

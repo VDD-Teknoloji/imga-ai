@@ -48,6 +48,7 @@ from sqlalchemy import func, select
 from imga_api.cache.redis_client import get_redis_client
 from imga_api.dependencies import build_pipeline
 from imga_api.services.digital_audit_service import tick
+from imga_api.services.review_scope import customer_reviews
 from imga_api.services.root_cause_autogen import mark_finished, mark_started
 from imga_api.services.root_cause_service import (
     NoCredentialsError,
@@ -257,6 +258,7 @@ async def generate_root_causes_task(
                             .select_from(Review)
                             .where(Review.tenant_id == tid)
                             .where(Review.deleted_at.is_(None))
+                            .where(customer_reviews(include_flagged=True))
                         )
                     ).scalar_one()
                     if int(total or 0) < _AUTO_GEN_MIN_TENANT_REVIEWS:

@@ -458,6 +458,7 @@ class ExecutiveBriefingService:
                 # Bkz. yukarıdaki agg stmt yorumu — top-categories de
                 # temiz veriden.
                 Review.quality_flag.is_(None),
+                Review.primary_category.not_in(("diger", "belirsiz")),
             )
             .group_by(Review.primary_category)
             .order_by(func.count().desc())

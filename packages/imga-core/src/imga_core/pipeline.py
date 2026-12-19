@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, cast
 
 from imga_core.analyzers.base import AnalyzerPrediction, SentimentAnalyzer
 from imga_core.classifiers.base import CategoryClassifier
+from imga_core.classifiers.hybrid import HybridClassifier
+from imga_core.classifiers.keyword import KeywordCategoryClassifier
 from imga_core.config import (
     LABEL_NEGATIVE,
     LABEL_NEUTRAL,
@@ -169,6 +171,8 @@ class AnalysisPipeline:
                         text=text,
                         analysis_profile="mena",
                         analysis_language=unified.language,
+                        employee_voice=unified.employee_voice,
+                        genuine_question=unified.genuine_question,
                         sentiment_label=cast(SentimentLabel, unified.sentiment_label),
                         sentiment_score=unified.sentiment_score,
                         categorization=categorization,
@@ -184,6 +188,8 @@ class AnalysisPipeline:
                         score=unified.sentiment_score,
                     ),
                     categorization,
+                    employee_voice=unified.employee_voice,
+                    genuine_question=unified.genuine_question,
                 )
             )
         return results
@@ -193,6 +199,7 @@ class AnalysisPipeline:
         texts: list[str],
         *,
         classifier: CategoryClassifier | None = None,
+        available_categories: list[str] | None = None,
         classifier_stats_sink: dict[str, int] | None = None,
     ) -> list[AnalysisResult]:
         """Sprint 9.0.5-A B2 — async variant that runs BERT inference
@@ -223,6 +230,10 @@ class AnalysisPipeline:
 
         normalized = [t if isinstance(t, str) else "" for t in texts]
         active_classifier = classifier if classifier is not None else self.classifier
+        if available_categories is not None and isinstance(
+            active_classifier, KeywordCategoryClassifier
+        ):
+            active_classifier = active_classifier.for_categories(available_categories)
 
         pre_overrides: list[OverrideHit | None] = [None] * n
         bert_indices: list[int] = []
@@ -264,7 +275,14 @@ class AnalysisPipeline:
                 # usage + duration instead of 0/NULL. None on the sink
                 # means the caller didn't ask for the stats (e.g. the
                 # /analyze single-review route).
-                result = await async_batch(normalized)
+                if available_categories is not None and isinstance(
+                    active_classifier, HybridClassifier
+                ):
+                    result = await active_classifier.classify_batch_async(
+                        normalized, available_categories=available_categories
+                    )
+                else:
+                    result = await async_batch(normalized)
                 if classifier_stats_sink is not None:
                     classifier_stats_sink["llm_total_input_tokens"] = result.llm_total_input_tokens
                     classifier_stats_sink["llm_total_output_tokens"] = (
@@ -354,6 +372,9 @@ class AnalysisPipeline:
         pre_hit: OverrideHit | None,
         bert_pred: AnalyzerPrediction | None,
         categorization: CategoryClassification | None,
+        *,
+        employee_voice: bool | None = None,
+        genuine_question: bool | None = None,
     ) -> AnalysisResult:
         overrides: list[OverrideHit] = []
         score: float
@@ -395,8 +416,13 @@ class AnalysisPipeline:
             self.rules.classify_company(text) if self.rules else None
         ) or classify_company_perspective(text)
 
+        if categorization and categorization.llm_result:
+            employee_voice = categorization.llm_result.employee_voice
+            genuine_question = categorization.llm_result.genuine_question
         return AnalysisResult(
             text=text,
+            employee_voice=employee_voice,
+            genuine_question=genuine_question,
             sentiment_label=label,  # type: ignore[arg-type]
             sentiment_score=score,
             overrides_applied=overrides,

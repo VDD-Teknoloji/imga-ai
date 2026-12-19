@@ -20,6 +20,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     CHAR,
+    Boolean,
     CheckConstraint,
     Computed,
     DateTime,
@@ -46,7 +47,7 @@ class ReviewDecision(StrEnum):
 
     Order = evaluation precedence in ReviewService:
 
-      1. ``skipped_belirsiz`` — primary category is "belirsiz" (unknown);
+      1. ``skipped_belirsiz`` — primary category is "belirsiz" or "diger";
          no mode auto-creates from this.
       2. ``skipped_mode``     — tenant is in MANUAL automation_mode.
       3. ``skipped_threshold``— SEMI_AUTO confidence/sentiment under
@@ -245,23 +246,16 @@ class Review(Base, TimestampMixin, SoftDeleteMixin):
     # NULL = kaynakta bağlantı yok (manuel analiz, şablon yüklemeleri).
     source_url: Mapped[str | None] = mapped_column(Text(), nullable=True)
 
-    # 2026-08-18 (migration 0042) — düşük kaliteli veri işareti. NULL =
-    # geçerli satır. 'duplicate' eski satırlar için decision=
-    # 'skipped_dedup'tan deterministik backfill edildi; empty/
-    # informational/meaningless yalnızca yazım-anında ÇALIŞAN deterministik
-    # heuristikten (``imga_api.services.data_quality.classify_data_quality``)
-    # gelir — geriye dönük türetilemez. (Bir LLM prompt "q" alanı 2026-08-18
-    # "büyük paket" WS2'de denendi ve gold4 kapısında belirsiz oranını
-    # kötüleştirdiği ölçüldüğü için TERS ALINDI; saf Python heuristiğine
-    # geçildi.) Analitik/rapor/heatmap include_flagged filtresi VARSAYILAN
-    # HARİÇ tutar. CHECK ck_reviews_quality_flag bu dört değerden
-    # başkasını kabul etmez.
+    # Öncelik sırası duplicate/empty, employee, informational/meaningless.
+    # Yinelenen çalışan mesajları da müşteri analizinin dışında kalır.
     quality_flag: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    employee_voice: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
 
     # 2026-09-01 (migration 0049 + 0050) — metnin YAPISAL biçimi: 'question'
     # | 'suggestion' | 'thanks' | 'request' | 'escalation' | NULL.
-    # Deterministik Türkçe heuristik (``imga_api.services.data_quality.
-    # detect_content_type``) yazar, LLM'e hiç dokunmaz. ``quality_flag``
+    # Soru kararı modelden, model yanıtı yoksa Türkçe kurallardan gelir. ``quality_flag``
     # DEĞİLDİR — ORTOGONAL bir boyut: bir NEGATİF şikayetin soru biçiminde
     # yazılması ("Kargom nerede, ilgilenir misiniz?") hâlâ 'question'
     # sayılır VE analitikte kalır; content_type'ı quality_flag'e katmak

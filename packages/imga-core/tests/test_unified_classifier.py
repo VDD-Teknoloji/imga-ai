@@ -18,11 +18,14 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+
 from imga_core.analyzers.base import SentimentAnalyzer
 from imga_core.language_policy import MENA_DIRECTIVE
 from imga_core.llm.base import LLMProviderError
 from imga_core.llm.errors import AllKeysExhaustedError, InvalidKeyError, RateLimitError
+from imga_core.llm.gemini import GeminiProvider
 from imga_core.llm.key_rotation import GeminiKey
+from imga_core.llm.openrouter import OpenRouterProvider
 from imga_core.llm.unified_classifier import (
     FewShotExample,
     GeminiUnifiedEngine,
@@ -52,7 +55,7 @@ def test_build_prompt_includes_few_shot_and_categories() -> None:
             ),
         ),
     )
-    assert "kargo, urun_kalitesi, belirsiz" in prompt
+    assert "kargo, urun_kalitesi, diger, belirsiz" in prompt
     assert "Paket 10 gündür yolda" in prompt
     assert "İNSAN DÜZELTMELERİ" in prompt
     assert "0: Kargo gecikti" in prompt
@@ -158,7 +161,8 @@ async def test_openrouter_latin_reasks_only_missing_rows_in_order(
         for chunk in (texts[:3], texts[3:], [texts[0], texts[2]])
     ]
     assert predictions == [
-        UnifiedPrediction("POZITIF", 0.8, category, 0.9) for category in categories
+        UnifiedPrediction("POZITIF", 0.8, category, 0.9, employee_voice=False)
+        for category in categories
     ]
     assert _classifier_warnings(caplog) == [
         "unified classification re-ask round=1 missing_rows=2 total_rows=4"
@@ -256,9 +260,9 @@ async def test_gemini_latin_fills_missing_row_without_reask(
         _build_prompt(chunk, categories, ()) for chunk in (texts[:2], texts[2:])
     ]
     assert predictions == [
-        UnifiedPrediction("POZITIF", 0.8, "a", 0.9),
+        UnifiedPrediction("POZITIF", 0.8, "a", 0.9, employee_voice=False),
         UnifiedPrediction("NÖTR", 0.0, "belirsiz", 0.0),
-        UnifiedPrediction("POZITIF", 0.8, "c", 0.9),
+        UnifiedPrediction("POZITIF", 0.8, "c", 0.9, employee_voice=False),
     ]
     assert _classifier_warnings(caplog) == [
         "unified classification filled rows=1 total_rows=3 with the neutral fallback"
@@ -473,6 +477,8 @@ class _StubUnifiedEngine:
                 category="urun_kalitesi",
                 category_confidence=0.85,
                 perspective_code="product_quality_material",
+                employee_voice=True,
+                genuine_question=False,
             )
             for _ in texts
         ]
@@ -502,6 +508,9 @@ async def test_pipeline_unified_path_pre_override_wins() -> None:
     # Kategori her iki satırda da unified'dan akar.
     assert results[0].categorization is not None
     assert results[0].categorization.primary == "urun_kalitesi"
+    assert results[0].employee_voice is True
+    assert results[0].genuine_question is False
+    assert "employee_voice" not in results[0].model_dump()
     assert results[1].sentiment_label == "POZITIF"
     assert stats["llm_calls"] == 1
 
@@ -547,6 +556,67 @@ def _parse_with_raw(
         UnifiedBatchStats(),
         options,
     )
+
+
+@pytest.mark.parametrize("override", [None, "Kurumun özel talimatı."])
+def test_category_voice_and_question_rules_survive_overrides(override: str | None) -> None:
+    prompt = _build_prompt(
+        ["Kargom nerede?"],
+        ["kargo"],
+        (FewShotExample("devre dışı", "NÖTR", "iade"),),
+        system_prompt=override,
+    )
+    assert "Kategori kodları: kargo, diger, belirsiz" in prompt
+    assert "devre dışı" not in prompt
+    assert "en yakın kod" not in prompt
+    assert "hiçbir etkin kategoriye uymuyorsa" in prompt
+    assert "asıl konu başka markaysa" in prompt
+    assert "konusu anlaşılamayacak kadar kısa" in prompt
+    assert '"musteri_hizmetleri" yalnızca destek' in prompt
+    assert "p yalnızca seçilen ana kategorinin alt listesinden" in prompt
+    assert "w=true" in prompt and "mevcut veya eski çalışanı" in prompt
+    assert "Personelden yakınan müşteri" in prompt
+    assert "q=true" in prompt and "bilgi isteyen ve yanıt bekleyen" in prompt
+    assert "Sitem, alay ve retorik" in prompt
+    if override:
+        assert prompt.startswith(override)
+
+
+@pytest.mark.parametrize(
+    ("fields", "employee", "question"),
+    [
+        ({}, False, None),
+        ({"q": True}, False, True),
+        ({"w": True}, True, None),
+        ({"w": False, "q": True}, False, True),
+        ({"w": True, "q": False}, True, False),
+        ({"w": True, "q": True}, True, True),
+        ({"w": "true", "q": "yes"}, False, None),
+        ({"w": 1, "q": 1}, False, None),
+        ({"w": 0, "q": 0}, False, None),
+        ({"w": None, "q": []}, False, None),
+    ],
+)
+def test_voice_and_question_are_strict_optional_booleans(
+    monkeypatch: pytest.MonkeyPatch,
+    fields: dict[str, object],
+    employee: bool,
+    question: bool | None,
+) -> None:
+    raw = json.dumps([{"i": 0, "s": "NÖTR", "sc": 0, "c": "diger", "cc": 0.9, **fields}])
+    prediction = _parse_with_raw(raw)[0]
+    assert prediction.category == "diger"
+    assert prediction.employee_voice is employee
+    assert prediction.genuine_question is question
+
+    monkeypatch.setattr("imga_core.llm.gemini._genai_module", Mock())
+    classic = json.dumps({"primary": "diger", "confidence": 0.9, **fields})
+    for result in (
+        GeminiProvider("test")._parse_response(Mock(text=classic), ["diger"]),
+        OpenRouterProvider("test")._parse_classification(classic, ["diger"], None),
+    ):
+        assert result.employee_voice is employee
+        assert result.genuine_question is question
 
 
 def test_parse_threads_valid_perspective_code() -> None:
@@ -635,6 +705,7 @@ def test_parse_accepts_json_with_leading_prose() -> None:
 
 def test_parse_still_rejects_garbage() -> None:
     import pytest
+
     from imga_core.llm.base import LLMProviderError
 
     with pytest.raises(LLMProviderError):
@@ -974,7 +1045,8 @@ def test_response_schema_allows_every_optional_field_the_parser_reads(
     from imga_core.llm.unified_classifier import _RESPONSE_SCHEMA
 
     item = _RESPONSE_SCHEMA["items"]
-    assert set(item["properties"]) == {"i", "s", "sc", "c", "cc", "p", "e", "j", "l"}
+    assert set(item["properties"]) == {"i", "s", "sc", "c", "cc", "p", "e", "j", "l", "w", "q"}
+    assert item["properties"]["w"] == item["properties"]["q"] == {"type": "boolean"}
     assert item["properties"]["j"] == {"type": "string"}
     assert item["required"] == ["i", "s", "sc", "c", "cc"]
 

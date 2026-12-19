@@ -49,6 +49,7 @@ from imga_api.services.engagement_service import (
     normalize_month,
     resolve_band,
 )
+from imga_api.services.review_scope import customer_reviews
 
 _COST_WINDOW_DAYS = 30
 
@@ -288,6 +289,7 @@ class TenantService:
                 func.count().label("review_count"),
             )
             .where(Review.deleted_at.is_(None))
+            .where(customer_reviews(include_flagged=True))
             .group_by(Review.tenant_id)
             .subquery()
         )

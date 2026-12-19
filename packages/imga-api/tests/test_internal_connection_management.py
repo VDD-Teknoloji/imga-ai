@@ -6,7 +6,7 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -14,7 +14,7 @@ import pytest
 import pytest_asyncio
 from cachetools import TTLCache
 from fastapi.testclient import TestClient
-from imga_core import AnalysisPipeline, AnalysisResult, CategoryClassifier
+from imga_core import AnalysisPipeline, AnalysisResult
 from imga_db import create_session_factory, set_current_tenant
 from imga_db.models import (
     AnalyzeBatchJob,
@@ -351,17 +351,10 @@ async def test_partial_batch_replays_old_row_without_rewinding_watermark(
     )
     analyze = stub_batch_pipeline.analyze_batch_async
 
-    async def fail_review(
-        texts: list[str],
-        *,
-        classifier: CategoryClassifier | None = None,
-        classifier_stats_sink: dict[str, int] | None = None,
-    ) -> list[AnalysisResult]:
+    async def fail_review(texts: list[str], **kwargs: Any) -> list[AnalysisResult]:
         if "Kırık ürün geldi" in texts:
             raise RuntimeError("temporary analysis failure")
-        return await analyze(
-            texts, classifier=classifier, classifier_stats_sink=classifier_stats_sink
-        )
+        return await analyze(texts, **kwargs)
 
     try:
         async with context.app_session_factory() as db, db.begin():

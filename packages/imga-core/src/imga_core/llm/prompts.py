@@ -8,7 +8,17 @@ from __future__ import annotations
 
 from typing import Final
 
-CLASSIFICATION_SYSTEM_PROMPT: Final[str] = """Sen Türkçe müşteri şikayetlerini iş birimlerine sınıflandıran bir asistansın.
+from imga_core.categories.taxonomy import ensure_fallback_category
+
+CLASSIFICATION_RULES: Final[str] = """Öncelikli kurallar:
+- "belirsiz" yalnızca konusu anlaşılamayacak kadar kısa veya anlaşılmaz mesajlar içindir. Konu hiçbir etkin kategoriye uymuyorsa, asıl konu başka markaysa veya mesaj genel bir yorumsa "diger" seç.
+- Diğer durumlarda en iyi eşleşen kodu seç. İlgisiz kategoriye zorlama. "musteri_hizmetleri" yalnızca destek veya hizmet personeliyle iletişim içindir.
+- w=true yalnızca Kurumun mevcut veya eski çalışanı (kurye, çağrı merkezi, mağaza dahil) kendi işini (ücret, mesai, yönetim, muamele) anlatıyorsa. Personelden yakınan müşteri dahil diğerleri için w=false.
+- q=true yalnızca bilgi isteyen ve yanıt bekleyen gerçek sorularda ("Kargom nerede?", "İade nasıl yapılır?"). Sitem, alay ve retorik sorular dahil diğerlerinde q=false ("Böyle rezalet olur mu?", "Bir ürün dört kez bozuk gönderilir mi!")."""
+
+CLASSIFICATION_SYSTEM_PROMPT: Final[
+    str
+] = """Sen Türkçe müşteri şikayetlerini iş birimlerine sınıflandıran bir asistansın.
 
 Aşağıdaki kategorilerden EN UYGUN olanını seç:
 {categories}
@@ -18,12 +28,13 @@ Aşağıdaki kategorilerden EN UYGUN olanını seç:
 
 Yanıt kuralları:
 1. Sadece yukarıdaki kategori kodlarından birini kullan
-2. Hiçbiri uymazsa "belirsiz" olarak işaretle
-3. Confidence 0.0-1.0 arasında, ne kadar emin olduğunu yansıtsın
-4. Reasoning 1-2 cümle, neden bu kategoriyi seçtiğini açıkla
+2. Confidence 0.0-1.0 arasında, ne kadar emin olduğunu yansıtsın
+3. Reasoning 1-2 cümle, neden bu kategoriyi seçtiğini açıkla
+
+{rules}
 
 JSON formatında cevap ver:
-{{"primary": "kategori_kodu", "confidence": 0.0-1.0, "reasoning": "açıklama"}}
+{{"primary": "kategori_kodu", "confidence": 0.0-1.0, "reasoning": "açıklama", "w": true|false, "q": true|false}}
 """
 
 
@@ -35,6 +46,8 @@ CLASSIFICATION_RESPONSE_SCHEMA: Final[dict[str, object]] = {
         "primary": {"type": "string"},
         "confidence": {"type": "number"},
         "reasoning": {"type": "string"},
+        "w": {"type": "boolean"},
+        "q": {"type": "boolean"},
     },
     "required": ["primary", "confidence", "reasoning"],
 }
@@ -42,8 +55,9 @@ CLASSIFICATION_RESPONSE_SCHEMA: Final[dict[str, object]] = {
 
 def build_classification_prompt(text: str, available_categories: list[str]) -> str:
     """Render the classification prompt with the given category list."""
-    categories_block = "\n".join(f"- {c}" for c in available_categories)
+    categories_block = "\n".join(f"- {c}" for c in ensure_fallback_category(available_categories))
     return CLASSIFICATION_SYSTEM_PROMPT.format(
+        rules=CLASSIFICATION_RULES,
         categories=categories_block,
         text=text,
     )

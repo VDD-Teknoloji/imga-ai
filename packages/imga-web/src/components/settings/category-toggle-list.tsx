@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useToggleCategory } from "@/hooks/use-tenant-config";
+import { useTranslation } from "@/lib/i18n/use-translation";
 import type { CategoryView } from "@/lib/types";
 
 interface CategoryToggleListProps {
@@ -26,6 +27,7 @@ interface CategoryToggleListProps {
  * mix. Explicit Save keeps the operation atomic from the user's POV.
  */
 export function CategoryToggleList({ categories }: CategoryToggleListProps) {
+  const { t, locale } = useTranslation();
   const toggle = useToggleCategory();
   const [pending, setPending] = useState<Map<string, boolean>>(new Map());
   const [isSaving, setIsSaving] = useState(false);
@@ -67,9 +69,7 @@ export function CategoryToggleList({ categories }: CategoryToggleListProps) {
       toast.success(`${results.length} kategori güncellendi`);
       setPending(new Map());
     } else {
-      toast.error(
-        `${failed} / ${results.length} güncelleme başarısız oldu — listeyi yenile.`,
-      );
+      toast.error(`${failed} / ${results.length} güncelleme başarısız oldu — listeyi yenile.`);
     }
   }
 
@@ -85,24 +85,28 @@ export function CategoryToggleList({ categories }: CategoryToggleListProps) {
         <div>
           <h2 className="text-lg font-semibold tracking-tight">Global kategoriler</h2>
           <p className="text-muted-foreground text-sm">
-            Tenant&apos;ında hangi global kategorilerin kullanılacağını seç. Kapatılan
-            kategoriler classifier ve UI&apos;da görünmez.
+            Tenant&apos;ında hangi global kategorilerin kullanılacağını seç. Kapatılan kategoriler
+            classifier ve UI&apos;da görünmez.
           </p>
         </div>
       </header>
 
       <div className="divide-y">
         {categories.map((cat) => {
-          const value = effectiveValue(cat);
+          const fixed = cat.code === "diger" || cat.code === "belirsiz";
+          const value = fixed || effectiveValue(cat);
+          const label = locale === "en" ? cat.label_en || cat.label_tr : cat.label_tr;
           const isDirty = pending.has(cat.id);
           return (
             <div key={cat.id} className="flex items-center justify-between py-3">
               <div className="flex flex-col gap-0.5">
-                <Label
-                  htmlFor={`cat-${cat.id}`}
-                  className="cursor-pointer text-sm font-medium"
-                >
-                  {cat.label_tr}
+                <Label htmlFor={`cat-${cat.id}`} className="cursor-pointer text-sm font-medium">
+                  {label}
+                  {fixed && (
+                    <span className="text-muted-foreground ml-2 text-xs font-normal">
+                      {t("settings.categorySetup.alwaysOn")}
+                    </span>
+                  )}
                   {isDirty ? (
                     <span className="text-muted-foreground ml-2 text-xs font-normal">
                       (kaydedilmedi)
@@ -115,8 +119,8 @@ export function CategoryToggleList({ categories }: CategoryToggleListProps) {
                 id={`cat-${cat.id}`}
                 checked={value}
                 onCheckedChange={(checked) => handleToggle(cat, checked)}
-                disabled={isSaving}
-                aria-label={`${cat.label_tr}: ${value ? "açık" : "kapalı"}`}
+                disabled={isSaving || fixed}
+                aria-label={label}
               />
             </div>
           );

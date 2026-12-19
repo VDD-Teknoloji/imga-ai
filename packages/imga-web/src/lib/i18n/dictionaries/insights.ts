@@ -111,7 +111,7 @@ export const insights: Bundle = {
     "insights.chart.categorySentimentMatrix": "Kategori × Duygu Matrisi",
     "insights.chart.matrixTooltip": "{row} × {col}: {value} analiz",
     "insights.chart.belirsizNote":
-      '"Belirsiz" kategori sınıflandırılamayan yorumları kapsar — büyük rakam genelde aşırı geniş veya çok kısa yorumlardan kaynaklanır. Tablonun sonuna alındı ki sinyalleri görmek kolaylaşsın.',
+      "Diğer, belirli bir kategoriye girmeyen yorumları kapsar. Belirsiz, konusu anlaşılamayan mesajları gösterir.",
     "insights.chart.ruleLayers": "Kural Katmanları",
     "insights.chart.ruleLayersNotePre": "Kural katman sayımı Sprint 8.3.4'te doldurulacak (",
     "insights.chart.ruleLayersNotePost":
@@ -338,6 +338,14 @@ export const insights: Bundle = {
     "reviews.qualityFilter.empty": "Boş",
     "reviews.qualityFilter.informational": "Bilgilendirme",
     "reviews.qualityFilter.meaningless": "Anlamsız",
+    "reviews.qualityFilter.employee": "Çalışan geri bildirimi",
+    "reviews.markCustomer.action": "Müşteri yorumu olarak işaretle",
+    "reviews.markCustomer.confirm":
+      "Bu yorum çalışan geri bildirimlerinden çıkarılacak ve sonraki analizlerde müşteri yorumu olarak kalacak.",
+    "reviews.markCustomer.success": "Müşteri yorumu olarak işaretlendi.",
+    "reviews.markCustomer.failed": "Yorum güncellenemedi. Lütfen tekrar deneyin.",
+    "reviews.categoryFilter.trigger": "Ana kategori",
+    "reviews.summary.questions.filter": "{label} kategorisindeki {count} soruyu göster",
 
     // --- /reviews: içerik türü çoklu-seçim filtresi — kalite
     // dropdown'ından bağımsız (content_type kalite bayrağı DEĞİL).
@@ -358,11 +366,11 @@ export const insights: Bundle = {
 
     // --- /reviews/[id]: karar etiketleri ---
     "reviews.decision.create": "Ticket Açıldı",
-    "reviews.decision.skippedBelirsiz": "Atlandı (Kategori Belirsiz)",
+    "reviews.decision.skippedBelirsiz": "Atlandı (Diğer veya Belirsiz)",
     "reviews.decision.skippedMode": "Atlandı (Manuel Mod)",
     "reviews.decision.skippedThreshold": "Atlandı (Eşik Altı)",
     "reviews.decision.skippedDedup": "Atlandı (24s İçinde Mükerrer)",
-    "reviews.decision.skippedQuality": "Atlandı (Düşük Kaliteli Veri)",
+    "reviews.decision.skippedQuality": "Atlandı (Analiz Dışı)",
 
     // --- /reviews/[id]: detay ---
     "reviews.detail.promoteSuccess": "Manuel olarak Ticket açıldı.",
@@ -685,7 +693,7 @@ export const insights: Bundle = {
     "insights.chart.categorySentimentMatrix": "Category × Sentiment Matrix",
     "insights.chart.matrixTooltip": "{row} × {col}: {value} analyses",
     "insights.chart.belirsizNote":
-      "The \"Belirsiz\" (unclassifiable) category covers comments that couldn't be classified — a large number usually comes from overly broad or very short comments. It's moved to the end of the table to make the signals easier to see.",
+      "Other covers comments outside the specific categories. Unclear covers messages whose subject cannot be identified.",
     "insights.chart.ruleLayers": "Rule Layers",
     "insights.chart.ruleLayersNotePre": "The rule-layer counts will be populated in Sprint 8.3.4 (",
     "insights.chart.ruleLayersNotePost":
@@ -915,6 +923,14 @@ export const insights: Bundle = {
     "reviews.qualityFilter.empty": "Empty",
     "reviews.qualityFilter.informational": "Informational",
     "reviews.qualityFilter.meaningless": "Meaningless",
+    "reviews.qualityFilter.employee": "Employee feedback",
+    "reviews.markCustomer.action": "Mark as customer review",
+    "reviews.markCustomer.confirm":
+      "This review will leave employee feedback and remain a customer review in future analyses.",
+    "reviews.markCustomer.success": "Marked as a customer review.",
+    "reviews.markCustomer.failed": "Could not update the review. Please try again.",
+    "reviews.categoryFilter.trigger": "Main category",
+    "reviews.summary.questions.filter": "Show {count} questions in {label}",
 
     // --- /reviews: content-type multi-select filter — independent of
     // the quality dropdown (content_type is NOT a quality flag).
@@ -935,11 +951,11 @@ export const insights: Bundle = {
 
     // --- /reviews/[id]: decision labels ---
     "reviews.decision.create": "Ticket Opened",
-    "reviews.decision.skippedBelirsiz": "Skipped (Category Unclear)",
+    "reviews.decision.skippedBelirsiz": "Skipped (Other or Unclear)",
     "reviews.decision.skippedMode": "Skipped (Manual Mode)",
     "reviews.decision.skippedThreshold": "Skipped (Below Threshold)",
     "reviews.decision.skippedDedup": "Skipped (Duplicate Within 24h)",
-    "reviews.decision.skippedQuality": "Skipped (Low-Quality Data)",
+    "reviews.decision.skippedQuality": "Skipped (Excluded from analysis)",
     // NOTE: the backend's new "skipped_quality" branch (migration 0042)
     // is deliberately absent here — see lib/types.ts ReviewDecision.
 

@@ -19,6 +19,7 @@ from uuid import UUID
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 if TYPE_CHECKING:
+    from arq.connections import ArqRedis
     from fastapi import FastAPI
 
     from imga_api.workers.batch_analyzer import WorkerContext
@@ -306,7 +307,8 @@ async def enqueue_batch_job(
 
 
 async def enqueue_reanalysis_job(
-    app: FastAPI,
+    arq_pool: ArqRedis | None,
+    schedule_local: Callable[[UUID], None],
     *,
     job_id: UUID,
     tenant_id: UUID,
@@ -322,7 +324,6 @@ async def enqueue_reanalysis_job(
     ``enqueue_batch_job`` docstring'i).
     """
     arq_job_id = f"reanalyze:{job_id}" + (f":r{attempt}" if attempt else "")
-    arq_pool = getattr(app.state, "arq_pool", None)
     if arq_pool is not None:
         try:
             job = await arq_pool.enqueue_job(
@@ -333,7 +334,7 @@ async def enqueue_reanalysis_job(
                 _queue_name="imga-batch",
             )
         except Exception:
-            log.exception(
+            log.warning(
                 "scheduler: arq reanalysis enqueue failed; falling back to in-process",
                 extra={"job_id": str(job_id)},
             )
@@ -354,14 +355,7 @@ async def enqueue_reanalysis_job(
             )
             return arq_job_id, None
 
-    scheduler = getattr(app.state, "batch_scheduler", None)
-    worker_context = getattr(app.state, "batch_worker_context", None)
-    if scheduler is None or worker_context is None:
-        raise RuntimeError(
-            "no dispatch target available — neither arq_pool nor "
-            "batch_scheduler is wired on app.state"
-        )
-    submit_reanalysis_job(scheduler, job_id=job_id, context=worker_context)
+    schedule_local(job_id)
     return None, None
 
 

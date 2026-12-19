@@ -29,6 +29,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.services.date_bounds import day_ceil, day_floor
+from imga_api.services.review_scope import category_label_scope, customer_reviews
 
 Granularity = Literal["day", "week", "month"]
 
@@ -481,7 +482,10 @@ class AnalyticsService:
                 func.count().label("cnt"),
             )
             .select_from(Review)
-            .outerjoin(Category, Category.code == Review.primary_category)
+            .outerjoin(
+                Category,
+                and_(Category.code == Review.primary_category, category_label_scope(tenant_id)),
+            )
             .where(Review.tenant_id == tenant_id)
             .where(Review.deleted_at.is_(None))
             .group_by(Review.primary_category, Category.label_tr)
@@ -557,7 +561,7 @@ class AnalyticsService:
         label_stmt = (
             select(Category.code, Category.label_tr)
             .where(Category.code.in_(top_codes))
-            .where(Category.deleted_at.is_(None))
+            .where(category_label_scope(tenant_id))
         )
         label_rows = (await self._session.execute(label_stmt)).all()
         label_map: dict[str, str] = {row[0]: row[1] for row in label_rows}
@@ -758,9 +762,7 @@ class AnalyticsService:
         filters: AnalyticsFilters,
     ) -> TicketResolution:
         # Resolved tickets only, with resolved_at - opened_at in hours.
-        secs_expr = (
-            func.extract("epoch", Ticket.resolved_at - Ticket.opened_at)
-        )
+        secs_expr = func.extract("epoch", Ticket.resolved_at - Ticket.opened_at)
         hours_expr = (secs_expr / 3600.0).label("hours")
 
         stmt = (
@@ -883,7 +885,7 @@ class AnalyticsService:
         mean = sum(scores) / total
         median = sorted_scores[total // 2]
         variance = sum((s - mean) ** 2 for s in scores) / total
-        std_dev = variance ** 0.5
+        std_dev = variance**0.5
 
         return SensitivityDistribution(
             total=total,
@@ -933,8 +935,11 @@ class AnalyticsService:
             .group_by(Review.nps_category)
         )
         bucket_stmt = self._apply_nps_window(
-            bucket_stmt, date_from=date_from, date_to=date_to,
-            batch_job_id=batch_job_id, include_flagged=include_flagged,
+            bucket_stmt,
+            date_from=date_from,
+            date_to=date_to,
+            batch_job_id=batch_job_id,
+            include_flagged=include_flagged,
         )
         rows = (await self._session.execute(bucket_stmt)).all()
 
@@ -961,8 +966,11 @@ class AnalyticsService:
             .where(Review.deleted_at.is_(None))
         )
         all_stmt = self._apply_nps_window(
-            all_stmt, date_from=date_from, date_to=date_to,
-            batch_job_id=batch_job_id, include_flagged=include_flagged,
+            all_stmt,
+            date_from=date_from,
+            date_to=date_to,
+            batch_job_id=batch_job_id,
+            include_flagged=include_flagged,
         )
         all_total: int = (await self._session.execute(all_stmt)).scalar_one() or 0
         coverage = round(100 * total / all_total, 2) if all_total else 0.0
@@ -1023,8 +1031,7 @@ class AnalyticsService:
             .where(Review.review_date < window_end_exclusive)
             .group_by(bucket_expr, Review.nps_category)
         )
-        if not include_flagged:
-            stmt = stmt.where(Review.quality_flag.is_(None))
+        stmt = stmt.where(customer_reviews(include_flagged=include_flagged))
         rows = (await self._session.execute(stmt)).all()
 
         # Pivot: month_start_date → bucket_label → count.
@@ -1100,6 +1107,7 @@ class AnalyticsService:
         default page load). Ticket-side metrics stay tenant-wide
         because tickets aren't batch-scoped.
         """
+
         def _scope_to_batch(stmt: Any) -> Any:
             """Sprint 9.0.5-B H — sub-query helper. When ``batch_id``
             is set, every review-side metric scopes to that batch's
@@ -1118,7 +1126,9 @@ class AnalyticsService:
             .where(Review.deleted_at.is_(None))
         )
         total_stmt = self._apply_review_date_window(
-            total_stmt, date_from=date_from, date_to=date_to,
+            total_stmt,
+            date_from=date_from,
+            date_to=date_to,
             include_flagged=include_flagged,
         )
         total_stmt = _scope_to_batch(total_stmt)
@@ -1133,7 +1143,9 @@ class AnalyticsService:
             .where(Review.sentiment_score <= CRISIS_SCORE_THRESHOLD)
         )
         crisis_stmt = self._apply_review_date_window(
-            crisis_stmt, date_from=date_from, date_to=date_to,
+            crisis_stmt,
+            date_from=date_from,
+            date_to=date_to,
             include_flagged=include_flagged,
         )
         crisis_stmt = _scope_to_batch(crisis_stmt)
@@ -1147,7 +1159,9 @@ class AnalyticsService:
             .where(Review.sentiment_score.is_not(None))
         )
         avg_stmt = self._apply_review_date_window(
-            avg_stmt, date_from=date_from, date_to=date_to,
+            avg_stmt,
+            date_from=date_from,
+            date_to=date_to,
             include_flagged=include_flagged,
         )
         avg_stmt = _scope_to_batch(avg_stmt)
@@ -1173,17 +1187,15 @@ class AnalyticsService:
             .where(Review.deleted_at.is_(None))
             .where(
                 or_(
-                    Review.overrides_applied.op("@>")(
-                        text("'[{\"layer\": \"tier1\"}]'::jsonb")
-                    ),
-                    Review.overrides_applied.op("@>")(
-                        text("'[{\"layer\": \"tier2\"}]'::jsonb")
-                    ),
+                    Review.overrides_applied.op("@>")(text('\'[{"layer": "tier1"}]\'::jsonb')),
+                    Review.overrides_applied.op("@>")(text('\'[{"layer": "tier2"}]\'::jsonb')),
                 )
             )
         )
         sensitive_stmt = self._apply_review_date_window(
-            sensitive_stmt, date_from=date_from, date_to=date_to,
+            sensitive_stmt,
+            date_from=date_from,
+            date_to=date_to,
             include_flagged=include_flagged,
         )
         sensitive_stmt = _scope_to_batch(sensitive_stmt)
@@ -1228,9 +1240,7 @@ class AnalyticsService:
             .where(Ticket.deleted_at.is_(None))
             .where(Ticket.opened_at >= today_start)
         )
-        today_new_tickets: int = (
-            await self._session.execute(today_stmt)
-        ).scalar_one() or 0
+        today_new_tickets: int = (await self._session.execute(today_stmt)).scalar_one() or 0
 
         return HeadlineMetrics(
             total_reviews=total_reviews,
@@ -1311,9 +1321,7 @@ class AnalyticsService:
             .where(Review.company_perspective_code.is_not(None))
         )
         matched_total_stmt = self._apply_review_filters(matched_total_stmt, filters)
-        matched_total = (
-            await self._session.execute(matched_total_stmt)
-        ).scalar_one() or 0
+        matched_total = (await self._session.execute(matched_total_stmt)).scalar_one() or 0
         unmatched_count = total - matched_total
 
         data = [
@@ -1325,9 +1333,7 @@ class AnalyticsService:
             )
             for r in rows
         ]
-        return CompanyPerspectiveDist(
-            total=total, unmatched_count=unmatched_count, data=data
-        )
+        return CompanyPerspectiveDist(total=total, unmatched_count=unmatched_count, data=data)
 
     # ------------------------------------------------------------------
     # 12. Hierarchical category drill-down (Sprint 13.1)
@@ -1358,9 +1364,7 @@ class AnalyticsService:
         bucket = func.coalesce(
             Review.company_perspective_code, UNMATCHED_PERSPECTIVE_SENTINEL
         ).label("code")
-        negative = func.count().filter(
-            Review.sentiment_label == LABEL_NEGATIVE
-        ).label("neg")
+        negative = func.count().filter(Review.sentiment_label == LABEL_NEGATIVE).label("neg")
 
         rows_stmt = (
             select(
@@ -1405,9 +1409,7 @@ class AnalyticsService:
                 label_tr=r.label_tr or r.code,
                 total=int(r.cnt),
                 negative_count=int(r.neg or 0),
-                negative_share=(
-                    round(100 * (r.neg or 0) / r.cnt, 2) if r.cnt else 0.0
-                ),
+                negative_share=(round(100 * (r.neg or 0) / r.cnt, 2) if r.cnt else 0.0),
                 share=round(100 * r.cnt / total, 2) if total else 0.0,
             )
             for r in rows
@@ -1462,9 +1464,7 @@ class AnalyticsService:
             select(
                 bucket,
                 func.count().label("total"),
-                func.count(
-                    case((Review.sentiment_label == LABEL_NEGATIVE, 1))
-                ).label("negatif"),
+                func.count(case((Review.sentiment_label == LABEL_NEGATIVE, 1))).label("negatif"),
             )
             .select_from(Review)
             .where(Review.tenant_id == tenant_id)
@@ -1625,8 +1625,7 @@ class AnalyticsService:
         )
         sent_stmt = self._apply_review_filters(sent_stmt, filters)
         sentiment_counts = {
-            r.sentiment_label: r.cnt
-            for r in (await self._session.execute(sent_stmt)).all()
+            r.sentiment_label: r.cnt for r in (await self._session.execute(sent_stmt)).all()
         }
 
         # Kategori dağılımı BÜTÜN kategorileri döner (top-N kırpması
@@ -1639,8 +1638,7 @@ class AnalyticsService:
         )
         cat_stmt = self._apply_review_filters(cat_stmt, filters)
         category_counts = {
-            r.primary_category: r.cnt
-            for r in (await self._session.execute(cat_stmt)).all()
+            r.primary_category: r.cnt for r in (await self._session.execute(cat_stmt)).all()
         }
 
         nps = await self.compute_nps_summary(
@@ -1649,9 +1647,7 @@ class AnalyticsService:
             date_to=date_to,
             include_flagged=include_flagged,
         )
-        experience = await self.experience_distribution(
-            tenant_id=tenant_id, filters=filters
-        )
+        experience = await self.experience_distribution(tenant_id=tenant_id, filters=filters)
 
         return PeriodStats(
             date_from=date_from,
@@ -1661,9 +1657,7 @@ class AnalyticsService:
             category_counts=category_counts,
             nps=nps,
             experience=experience,
-            avg_sentiment_score=(
-                round(avg_score, 3) if avg_score is not None else None
-            ),
+            avg_sentiment_score=(round(avg_score, 3) if avg_score is not None else None),
         )
 
     # ------------------------------------------------------------------
@@ -1690,9 +1684,7 @@ class AnalyticsService:
         if date_to is not None:
             to_dt = datetime.combine(date_to, datetime.max.time(), tzinfo=UTC)
             stmt = stmt.where(Review.review_date <= to_dt)
-        if not include_flagged:
-            stmt = stmt.where(Review.quality_flag.is_(None))
-        return stmt
+        return stmt.where(customer_reviews(include_flagged=include_flagged))
 
     def _apply_nps_window(
         self,
@@ -1708,7 +1700,9 @@ class AnalyticsService:
         the batch_job_id filter that's NPS-specific to scope a single
         upload's score."""
         stmt = self._apply_review_date_window(
-            stmt, date_from=date_from, date_to=date_to,
+            stmt,
+            date_from=date_from,
+            date_to=date_to,
             include_flagged=include_flagged,
         )
         if batch_job_id is not None:
@@ -1720,8 +1714,7 @@ class AnalyticsService:
             stmt = stmt.where(Review.review_date >= filters.date_from)
         if filters.date_to is not None:
             stmt = stmt.where(Review.review_date <= filters.date_to)
-        if not filters.include_flagged:
-            stmt = stmt.where(Review.quality_flag.is_(None))
+        stmt = stmt.where(customer_reviews(include_flagged=filters.include_flagged))
         if filters.sentiment_labels:
             stmt = stmt.where(Review.sentiment_label.in_(filters.sentiment_labels))
         if filters.batch_job_id is not None:
@@ -1782,9 +1775,7 @@ def _istanbul_today_start_utc(now: datetime | None = None) -> datetime:
     """
     moment = now or datetime.now(UTC)
     moment_tr = moment.astimezone(_TR_TZ)
-    today_start_tr = datetime(
-        moment_tr.year, moment_tr.month, moment_tr.day, tzinfo=_TR_TZ
-    )
+    today_start_tr = datetime(moment_tr.year, moment_tr.month, moment_tr.day, tzinfo=_TR_TZ)
     return today_start_tr.astimezone(UTC)
 
 
@@ -1822,7 +1813,7 @@ def _trailing_month_starts(anchor: date, months_back: int) -> list[date]:
 
 
 def _direction(diff: float | None) -> str:
-    """"flat" doubles as the "no signal" answer — a None diff (one or
+    """ "flat" doubles as the "no signal" answer — a None diff (one or
     both sides had no qualifying data) is not "up" or "down"."""
     if diff is None or diff == 0:
         return "flat"
@@ -1863,10 +1854,16 @@ def _compute_period_delta(a: PeriodStats, b: PeriodStats) -> PeriodComparisonDel
         total_reviews_diff=total_diff,
         total_reviews_direction=_direction(total_diff),
         sentiment_pct_point_diff=_pct_point_diff_map(
-            a.sentiment_counts, a.total_reviews, b.sentiment_counts, b.total_reviews,
+            a.sentiment_counts,
+            a.total_reviews,
+            b.sentiment_counts,
+            b.total_reviews,
         ),
         category_pct_point_diff=_pct_point_diff_map(
-            a.category_counts, a.total_reviews, b.category_counts, b.total_reviews,
+            a.category_counts,
+            a.total_reviews,
+            b.category_counts,
+            b.total_reviews,
         ),
         nps_score_diff=nps_diff,
         nps_direction=_direction(nps_diff),

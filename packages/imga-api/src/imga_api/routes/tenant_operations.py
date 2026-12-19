@@ -38,14 +38,17 @@ from imga_api.services.dimension_service import (
     fold_dimension_key,
 )
 from imga_api.services.fact_parsing import FACT_FIELDS
+from imga_api.services.review_scope import customer_reviews
 
 router = APIRouter(tags=["Operations"])
 
-_AnyMember = Depends(require_role(
-    UserTenantRole.TENANT_ADMIN,
-    UserTenantRole.ANALYST,
-    UserTenantRole.VIEWER,
-))
+_AnyMember = Depends(
+    require_role(
+        UserTenantRole.TENANT_ADMIN,
+        UserTenantRole.ANALYST,
+        UserTenantRole.VIEWER,
+    )
+)
 _TenantAdmin = Depends(require_role(UserTenantRole.TENANT_ADMIN))
 
 #: Pydantic ``Literal`` must be statically known — kept in sync with
@@ -111,8 +114,7 @@ def _base_conditions(
         conditions.append(Review.review_date >= day_floor(date_from))
     if date_to is not None:
         conditions.append(Review.review_date <= day_ceil(date_to))
-    if not include_flagged:
-        conditions.append(Review.quality_flag.is_(None))
+    conditions.append(customer_reviews(include_flagged=include_flagged))
     return conditions
 
 
@@ -269,9 +271,7 @@ async def operations_summary(
         agg_stmt = base.with_only_columns(
             func.count(Review.id).label("total_reviews"),
             func.count(ReviewFact.sla_resolution_status).label("cov_sla_resolution"),
-            func.count(ReviewFact.sla_first_response_status).label(
-                "cov_sla_first_response"
-            ),
+            func.count(ReviewFact.sla_first_response_status).label("cov_sla_first_response"),
             func.count(ReviewFact.csat_score).label("cov_csat"),
             func.sum(
                 case(
@@ -285,47 +285,37 @@ async def operations_summary(
             ).label("cov_effort"),
             func.count(ReviewFact.delivery_status).label("cov_delivery"),
             func.count(ReviewFact.compensation_status).label("cov_compensation"),
-            func.sum(
-                case((ReviewFact.sla_resolution_status == "within", 1), else_=0)
-            ).label("resolution_within"),
-            func.sum(
-                case((ReviewFact.sla_resolution_status == "violated", 1), else_=0)
-            ).label("resolution_violated"),
-            func.sum(
-                case((ReviewFact.sla_first_response_status == "within", 1), else_=0)
-            ).label("first_response_within"),
-            func.sum(
-                case((ReviewFact.sla_first_response_status == "violated", 1), else_=0)
-            ).label("first_response_violated"),
-            func.avg(
-                case((resolution_filter, ReviewFact.resolution_time_minutes))
-            ).label("avg_resolution_minutes"),
+            func.sum(case((ReviewFact.sla_resolution_status == "within", 1), else_=0)).label(
+                "resolution_within"
+            ),
+            func.sum(case((ReviewFact.sla_resolution_status == "violated", 1), else_=0)).label(
+                "resolution_violated"
+            ),
+            func.sum(case((ReviewFact.sla_first_response_status == "within", 1), else_=0)).label(
+                "first_response_within"
+            ),
+            func.sum(case((ReviewFact.sla_first_response_status == "violated", 1), else_=0)).label(
+                "first_response_violated"
+            ),
+            func.avg(case((resolution_filter, ReviewFact.resolution_time_minutes))).label(
+                "avg_resolution_minutes"
+            ),
             func.percentile_cont(0.5)
-            .within_group(
-                case((resolution_filter, ReviewFact.resolution_time_minutes))
-            )
+            .within_group(case((resolution_filter, ReviewFact.resolution_time_minutes)))
             .label("median_resolution_minutes"),
-            func.avg(
-                case(
-                    (first_response_filter, ReviewFact.first_response_time_minutes)
-                )
-            ).label("avg_first_response_minutes"),
+            func.avg(case((first_response_filter, ReviewFact.first_response_time_minutes))).label(
+                "avg_first_response_minutes"
+            ),
             func.avg(ReviewFact.agent_interactions).label("avg_agent_interactions"),
-            func.avg(ReviewFact.customer_interactions).label(
-                "avg_customer_interactions"
-            ),
+            func.avg(ReviewFact.customer_interactions).label("avg_customer_interactions"),
             func.avg(ReviewFact.csat_score).label("avg_csat_score"),
-            func.coalesce(func.sum(ReviewFact.freight_cost), 0).label(
-                "freight_cost_sum"
-            ),
+            func.coalesce(func.sum(ReviewFact.freight_cost), 0).label("freight_cost_sum"),
             func.coalesce(func.sum(ReviewFact.goods_cost), 0).label("goods_cost_sum"),
         )
         row = (await app_session.execute(agg_stmt)).one()
 
         csat_dist_stmt = (
-            base.with_only_columns(
-                ReviewFact.csat_score, func.count().label("cnt")
-            )
+            base.with_only_columns(ReviewFact.csat_score, func.count().label("cnt"))
             .where(ReviewFact.csat_score.is_not(None))
             .group_by(ReviewFact.csat_score)
         )
@@ -339,9 +329,7 @@ async def operations_summary(
         # mode() ile en sik ham yazim etiket olur.
         comp_stmt = (
             base.with_only_columns(
-                func.mode()
-                .within_group(func.trim(ReviewFact.compensation_status))
-                .label("bucket"),
+                func.mode().within_group(func.trim(ReviewFact.compensation_status)).label("bucket"),
                 func.count().label("cnt"),
             )
             .where(ReviewFact.compensation_status.is_not(None))
@@ -351,9 +339,7 @@ async def operations_summary(
 
         delivery_stmt = (
             base.with_only_columns(
-                func.mode()
-                .within_group(func.trim(ReviewFact.delivery_status))
-                .label("bucket"),
+                func.mode().within_group(func.trim(ReviewFact.delivery_status)).label("bucket"),
                 func.count().label("cnt"),
             )
             .where(ReviewFact.delivery_status.is_not(None))
@@ -444,10 +430,7 @@ async def operations_breakdown(
     if metric_key not in _BREAKDOWN_METRIC_KEYS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"unknown metric_key {metric_key!r}; "
-                f"valid={list(_BREAKDOWN_METRIC_KEYS)}"
-            ),
+            detail=(f"unknown metric_key {metric_key!r}; valid={list(_BREAKDOWN_METRIC_KEYS)}"),
         )
     column = DIMENSION_COLUMNS[dimension]
     folded = fold_dimension_key(column)
@@ -463,9 +446,7 @@ async def operations_breakdown(
     async with app_session.begin():
         await bind_tenant(app_session, current)
 
-        total_stmt = (
-            select(func.count()).select_from(Review).where(*conditions)
-        )
+        total_stmt = select(func.count()).select_from(Review).where(*conditions)
         total_count = (await app_session.execute(total_stmt)).scalar_one() or 0
 
         coverage_stmt = (
@@ -473,9 +454,7 @@ async def operations_breakdown(
             .select_from(Review)
             .where(*conditions, dimension_value_present(column))
         )
-        coverage_count = (
-            await app_session.execute(coverage_stmt)
-        ).scalar_one() or 0
+        coverage_count = (await app_session.execute(coverage_stmt)).scalar_one() or 0
 
         # Her metric_key'in kendi payda filtresi — coverage_count'tan
         # BAĞIMSIZ: bir bucket'ta boyut değeri dolu olabilir ama bu
@@ -487,16 +466,12 @@ async def operations_breakdown(
         is_rate: bool
         if metric_key == "violation_rate":
             metric_filter = ReviewFact.sla_resolution_status.is_not(None)
-            numerator = case(
-                (ReviewFact.sla_resolution_status == "violated", 1), else_=0
-            )
+            numerator = case((ReviewFact.sla_resolution_status == "violated", 1), else_=0)
             agg_col = func.sum(numerator)
             is_rate = True
         elif metric_key == "first_response_violation_rate":
             metric_filter = ReviewFact.sla_first_response_status.is_not(None)
-            numerator = case(
-                (ReviewFact.sla_first_response_status == "violated", 1), else_=0
-            )
+            numerator = case((ReviewFact.sla_first_response_status == "violated", 1), else_=0)
             agg_col = func.sum(numerator)
             is_rate = True
         elif metric_key == "avg_resolution_minutes":
@@ -611,9 +586,9 @@ async def operations_sentiment_correlation(
         high_stmt = (
             select(
                 func.count().label("cnt"),
-                func.sum(
-                    case((Review.sentiment_label == "POZITIF", 1), else_=0)
-                ).label("match_cnt"),
+                func.sum(case((Review.sentiment_label == "POZITIF", 1), else_=0)).label(
+                    "match_cnt"
+                ),
             )
             .select_from(Review)
             .join(ReviewFact, ReviewFact.review_id == Review.id)
@@ -624,9 +599,9 @@ async def operations_sentiment_correlation(
         low_stmt = (
             select(
                 func.count().label("cnt"),
-                func.sum(
-                    case((Review.sentiment_label == "NEGATIF", 1), else_=0)
-                ).label("match_cnt"),
+                func.sum(case((Review.sentiment_label == "NEGATIF", 1), else_=0)).label(
+                    "match_cnt"
+                ),
             )
             .select_from(Review)
             .join(ReviewFact, ReviewFact.review_id == Review.id)
@@ -693,12 +668,14 @@ async def list_fact_mappings(
     async with app_session.begin():
         await bind_tenant(app_session, current)
         rows = (
-            await app_session.execute(
-                select(TenantFactMapping).where(
-                    TenantFactMapping.tenant_id == tenant_id
+            (
+                await app_session.execute(
+                    select(TenantFactMapping).where(TenantFactMapping.tenant_id == tenant_id)
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     rank = {name: i for i, name in enumerate(FACT_FIELDS)}
     ordered = sorted(rows, key=lambda r: rank.get(r.fact_field, len(rank)))
     return [
@@ -734,9 +711,7 @@ async def replace_fact_mappings(
             row.fact_field: row
             for row in (
                 await app_session.execute(
-                    select(TenantFactMapping).where(
-                        TenantFactMapping.tenant_id == tenant_id
-                    )
+                    select(TenantFactMapping).where(TenantFactMapping.tenant_id == tenant_id)
                 )
             )
             .scalars()
@@ -766,12 +741,14 @@ async def replace_fact_mappings(
                 )
         await app_session.flush()
         rows = (
-            await app_session.execute(
-                select(TenantFactMapping).where(
-                    TenantFactMapping.tenant_id == tenant_id
+            (
+                await app_session.execute(
+                    select(TenantFactMapping).where(TenantFactMapping.tenant_id == tenant_id)
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     rank = {name: i for i, name in enumerate(FACT_FIELDS)}
     ordered = sorted(rows, key=lambda r: rank.get(r.fact_field, len(rank)))
     return [

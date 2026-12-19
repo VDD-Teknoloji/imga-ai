@@ -16,6 +16,7 @@ from imga_core import (
     SLAParams,
     create_llm_provider,
 )
+from imga_core.classifiers.hybrid import DEFAULT_LLM_CONCURRENCY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.db_deps import get_app_session
@@ -29,7 +30,7 @@ from imga_api.services import (
 from imga_api.settings import Settings
 
 
-def build_classifier() -> CategoryClassifier:
+def build_classifier(*, llm_concurrency: int = DEFAULT_LLM_CONCURRENCY) -> CategoryClassifier:
     """Construct the category classifier from environment.
 
     Always returns a usable classifier:
@@ -40,7 +41,9 @@ def build_classifier() -> CategoryClassifier:
     llm = create_llm_provider()
     if llm is None:
         return keyword
-    return HybridClassifier(keyword_classifier=keyword, llm_provider=llm)
+    return HybridClassifier(
+        keyword_classifier=keyword, llm_provider=llm, llm_concurrency=llm_concurrency
+    )
 
 
 def build_sentiment_analyzer(settings: Settings) -> Any:
@@ -67,9 +70,7 @@ def build_sentiment_analyzer(settings: Settings) -> Any:
         remote_url,
         token=os.environ.get("IMGA_REMOTE_BERT_TOKEN") or None,
     )
-    return ChainedSentimentAnalyzer(
-        [("remote-modal", remote), ("local-bert", local)]
-    )
+    return ChainedSentimentAnalyzer([("remote-modal", remote), ("local-bert", local)])
 
 
 def build_pipeline(settings: Settings) -> AnalysisPipeline:
@@ -82,7 +83,7 @@ def build_pipeline(settings: Settings) -> AnalysisPipeline:
             max_shipping_days=settings.max_shipping_days,
             max_warehouse_days=settings.max_warehouse_days,
         ),
-        classifier=build_classifier(),
+        classifier=build_classifier(llm_concurrency=settings.batch.llm_concurrency),
     )
 
 

@@ -12,7 +12,7 @@ Coverage matrix:
   * reorder: drag-style ordered_ids → priority assignment
   * audit log: each mutation emits one taxonomy_edit_audit row
 
-The 21 default seed rows are present after ``semi_auto_tenant`` runs
+The default seed rows are present after ``semi_auto_tenant`` runs
 (TenantService.create seeds them); tests exercise both system rows
 and tenant-added rows where the distinction matters.
 """
@@ -38,7 +38,7 @@ def _auth(token: str) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
-async def test_list_taxonomies_returns_seeded_21(
+async def test_list_taxonomies_returns_seeded_rows(
     batch_client: TestClient,
     semi_auto_tenant: tuple[User, UUID, str],
 ) -> None:
@@ -47,7 +47,7 @@ async def test_list_taxonomies_returns_seeded_21(
     r = batch_client.get("/tenants/me/taxonomies", headers=_auth(token))
     assert r.status_code == 200, r.text
     data = r.json()
-    assert len(data) == 21
+    assert len(data) == 22
     # All rows arrive marked is_default_seed=True since they came from
     # the platform seed at tenant creation.
     assert all(row["is_default_seed"] for row in data)
@@ -62,26 +62,20 @@ async def test_list_excludes_inactive_by_default(
     user, tid, pw = semi_auto_tenant
     token = login_token(batch_client, user.email, pw, tid)
     # Soft-delete one seeded row.
-    initial = batch_client.get(
-        "/tenants/me/taxonomies", headers=_auth(token)
-    ).json()
+    initial = batch_client.get("/tenants/me/taxonomies", headers=_auth(token)).json()
     target_id = initial[0]["id"]
-    r = batch_client.delete(
-        f"/tenants/me/taxonomies/{target_id}", headers=_auth(token)
-    )
+    r = batch_client.delete(f"/tenants/me/taxonomies/{target_id}", headers=_auth(token))
     assert r.status_code == 200
 
-    active = batch_client.get(
-        "/tenants/me/taxonomies", headers=_auth(token)
-    ).json()
-    assert len(active) == 20
+    active = batch_client.get("/tenants/me/taxonomies", headers=_auth(token)).json()
+    assert len(active) == len(initial) - 1
     assert all(row["id"] != target_id for row in active)
 
     full = batch_client.get(
         "/tenants/me/taxonomies?include_inactive=true",
         headers=_auth(token),
     ).json()
-    assert len(full) == 21
+    assert len(full) == len(initial)
     inactive_row = next(row for row in full if row["id"] == target_id)
     assert inactive_row["is_active"] is False
 
@@ -232,9 +226,7 @@ async def test_update_label_and_keywords(
 ) -> None:
     user, tid, pw = semi_auto_tenant
     token = login_token(batch_client, user.email, pw, tid)
-    rows = batch_client.get(
-        "/tenants/me/taxonomies", headers=_auth(token)
-    ).json()
+    rows = batch_client.get("/tenants/me/taxonomies", headers=_auth(token)).json()
     target = rows[0]
 
     r = batch_client.patch(
@@ -259,9 +251,7 @@ async def test_update_system_row_is_allowed(
     only against hard delete (which the API doesn't expose anyway)."""
     user, tid, pw = semi_auto_tenant
     token = login_token(batch_client, user.email, pw, tid)
-    rows = batch_client.get(
-        "/tenants/me/taxonomies", headers=_auth(token)
-    ).json()
+    rows = batch_client.get("/tenants/me/taxonomies", headers=_auth(token)).json()
     seeded = next(r for r in rows if r["is_default_seed"])
 
     r = batch_client.patch(
@@ -286,14 +276,10 @@ async def test_delete_then_restore_round_trip(
 ) -> None:
     user, tid, pw = semi_auto_tenant
     token = login_token(batch_client, user.email, pw, tid)
-    rows = batch_client.get(
-        "/tenants/me/taxonomies", headers=_auth(token)
-    ).json()
+    rows = batch_client.get("/tenants/me/taxonomies", headers=_auth(token)).json()
     target = rows[0]
 
-    r = batch_client.delete(
-        f"/tenants/me/taxonomies/{target['id']}", headers=_auth(token)
-    )
+    r = batch_client.delete(f"/tenants/me/taxonomies/{target['id']}", headers=_auth(token))
     assert r.status_code == 200
     assert r.json()["is_active"] is False
 
@@ -312,17 +298,11 @@ async def test_delete_is_idempotent(
 ) -> None:
     user, tid, pw = semi_auto_tenant
     token = login_token(batch_client, user.email, pw, tid)
-    rows = batch_client.get(
-        "/tenants/me/taxonomies", headers=_auth(token)
-    ).json()
+    rows = batch_client.get("/tenants/me/taxonomies", headers=_auth(token)).json()
     target_id = rows[0]["id"]
 
-    first = batch_client.delete(
-        f"/tenants/me/taxonomies/{target_id}", headers=_auth(token)
-    )
-    second = batch_client.delete(
-        f"/tenants/me/taxonomies/{target_id}", headers=_auth(token)
-    )
+    first = batch_client.delete(f"/tenants/me/taxonomies/{target_id}", headers=_auth(token))
+    second = batch_client.delete(f"/tenants/me/taxonomies/{target_id}", headers=_auth(token))
     assert first.status_code == 200
     assert second.status_code == 200
     # Both responses report is_active=False; second call doesn't 404.
@@ -340,9 +320,7 @@ async def test_reorder_assigns_priorities_by_position(
 ) -> None:
     user, tid, pw = semi_auto_tenant
     token = login_token(batch_client, user.email, pw, tid)
-    rows = batch_client.get(
-        "/tenants/me/taxonomies", headers=_auth(token)
-    ).json()
+    rows = batch_client.get("/tenants/me/taxonomies", headers=_auth(token)).json()
     # Reverse the current order; first row becomes priority 0, etc.
     ordered_ids = list(reversed([r["id"] for r in rows]))
 
@@ -364,9 +342,7 @@ async def test_reorder_rejects_unknown_id(
 ) -> None:
     user, tid, pw = semi_auto_tenant
     token = login_token(batch_client, user.email, pw, tid)
-    rows = batch_client.get(
-        "/tenants/me/taxonomies", headers=_auth(token)
-    ).json()
+    rows = batch_client.get("/tenants/me/taxonomies", headers=_auth(token)).json()
     bad_ids = [r["id"] for r in rows] + [
         "00000000-0000-0000-0000-000000000000",
     ]
@@ -442,9 +418,7 @@ async def test_update_emits_audit_with_diff(
 ) -> None:
     user, tid, pw = semi_auto_tenant
     token = login_token(batch_client, user.email, pw, tid)
-    rows = batch_client.get(
-        "/tenants/me/taxonomies", headers=_auth(token)
-    ).json()
+    rows = batch_client.get("/tenants/me/taxonomies", headers=_auth(token)).json()
     target_id = rows[0]["id"]
     original_label = rows[0]["label_tr"]
 
@@ -481,14 +455,10 @@ async def test_delete_emits_audit_then_restore_emits_audit(
 ) -> None:
     user, tid, pw = semi_auto_tenant
     token = login_token(batch_client, user.email, pw, tid)
-    rows = batch_client.get(
-        "/tenants/me/taxonomies", headers=_auth(token)
-    ).json()
+    rows = batch_client.get("/tenants/me/taxonomies", headers=_auth(token)).json()
     target_id = rows[0]["id"]
 
-    batch_client.delete(
-        f"/tenants/me/taxonomies/{target_id}", headers=_auth(token)
-    )
+    batch_client.delete(f"/tenants/me/taxonomies/{target_id}", headers=_auth(token))
     batch_client.post(
         f"/tenants/me/taxonomies/{target_id}/restore",
         headers=_auth(token),
@@ -599,5 +569,3 @@ async def test_f18_canonical_seed_applied_to_existing_tenants(
     keywords = list(keywords_row[0])
     assert "gelmiyor" in keywords
     assert "ulaşamıyorum" in keywords
-
-

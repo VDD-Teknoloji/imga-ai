@@ -50,6 +50,7 @@ from imga_core import (
     KeywordCategoryClassifier,
 )
 from imga_core.categorizers import TaxonomyEntry, apply_company_heuristic
+from imga_core.categorizers.company_heuristic import resolve_perspective
 from imga_core.journey import normalize_journey_stage
 from imga_core.language_policy import has_arabic_script
 from imga_core.llm import LLMProvider, RotatingGeminiProvider
@@ -90,12 +91,12 @@ from imga_api.services.connector_batch import (
     reconcile_reviewed_rows,
     written_connector_ids,
 )
-from imga_api.services.data_quality import classify_data_quality, detect_content_type
+from imga_api.services.data_quality import review_content_type, review_quality_flag
 from imga_api.services.fact_parsing import build_fact_row
 from imga_api.services.review_service import ReviewService
 from imga_api.services.root_cause_autogen import mark_enqueued
 from imga_api.services.strategic_constants import terminology_directive
-from imga_api.services.tenant_config_service import TenantConfigService
+from imga_api.services.tenant_config_service import FIXED_GLOBAL_CODES, TenantConfigService
 from imga_api.services.ticket_service import TicketService
 from imga_api.services.x_reviews import existing_post_ids, lock_x_reviews
 from imga_api.settings import BatchSettings
@@ -499,17 +500,16 @@ async def _run_job(
     # to one review (the second is counted as duplicates_skipped).
     seen_hashes_in_batch: set[str] = set()
 
-    # Sprint 9.0.5-A R5 — per-job tenant-scoped classifier with
-    # rotator-aware Gemini provider. None means "use the pipeline's
-    # default classifier" (the lifespan-built ENV-driven one). Built
-    # ONCE per job so the rotator state (priority order + RateLimit
-    # fall-through) lives for the full run.
-    tenant_classifier = await _build_tenant_classifier(tenant_id, context)
     # Sprint 11.0 — birleşik LLM bağlamı (motor + düzeltme deposu).
     unified_ctx = await _build_unified_context(tenant_id, context)
     async with context.app_session_factory() as language_session, language_session.begin():
         await set_current_tenant(language_session, tenant_id)
         language_tenant = await language_session.get(Tenant, tenant_id)
+        codes = (
+            unified_ctx.available_categories
+            if unified_ctx is not None
+            else (await _load_tenant_category_snapshot(language_session, tenant_id)).codes
+        )
         mena_required = (
             configured_analysis_profile(language_tenant.settings if language_tenant else None)
             == "mena"
@@ -537,6 +537,10 @@ async def _run_job(
             ),
         )
         return
+
+    tenant_classifier = await _build_tenant_classifier(tenant_id, context)
+    if tenant_classifier is None:
+        tenant_classifier = context.pipeline.classifier
 
     # Sprint 9.0 — resume filter. When resume_from_row > 0 we drop
     # already-processed rows from the iterator before they hit
@@ -568,6 +572,7 @@ async def _run_job(
                 seen_hashes=seen_hashes_in_batch,
                 context=context,
                 classifier_override=tenant_classifier,
+                available_categories=codes,
                 unified_ctx=unified_ctx,
             )
     else:
@@ -591,6 +596,7 @@ async def _run_job(
             context=context,
             chunk_concurrency=chunk_concurrency,
             classifier_override=tenant_classifier,
+            available_categories=codes,
             unified_ctx=unified_ctx,
         )
         if await _is_cancelled(job_id, tenant_id, context):
@@ -665,6 +671,7 @@ async def _run_chunks_parallel(
     seen_hashes: set[str],
     context: WorkerContext,
     chunk_concurrency: int,
+    available_categories: list[str],
     classifier_override: CategoryClassifier | None = None,
     unified_ctx: UnifiedJobContext | None = None,
 ) -> None:
@@ -697,6 +704,7 @@ async def _run_chunks_parallel(
                 seen_hashes=seen_hashes,
                 context=context,
                 classifier_override=classifier_override,
+                available_categories=available_categories,
                 unified_ctx=unified_ctx,
             )
         return
@@ -715,6 +723,7 @@ async def _run_chunks_parallel(
                 context=context,
                 chunk_index=idx,
                 classifier_override=classifier_override,
+                available_categories=available_categories,
                 unified_ctx=unified_ctx,
             )
 
@@ -984,6 +993,7 @@ async def _process_chunk(
     triggered_by_user_id: UUID | None,
     seen_hashes: set[str],
     context: WorkerContext,
+    available_categories: list[str],
     chunk_index: int | None = None,
     classifier_override: CategoryClassifier | None = None,
     unified_ctx: UnifiedJobContext | None = None,
@@ -1143,6 +1153,7 @@ async def _process_chunk(
                 analyses = await pipeline.analyze_batch_async(
                     texts,
                     classifier=classifier_override,
+                    available_categories=available_categories,
                     classifier_stats_sink=classifier_stats,
                 )
             else:
@@ -1395,9 +1406,8 @@ async def _process_chunk(
             # batch dedup dalı (aşağıda, row_quality_flag hesaplanmadan
             # ÖNCE `continue` eder) da ona ihtiyaç duyar — bu yüzden
             # burada, text_hash ile aynı anda, koşulsuz hesaplanır.
-            content_type = (
-                None if analysis.analysis_profile == "mena" else detect_content_type(parsed.text)
-            )
+            content_type = review_content_type(analysis)
+            primary = analysis.categorization.primary if analysis.categorization else "belirsiz"
 
             # Sprint 8.3.5.6. Compute the heuristic perspective once per
             # row, reused below for whichever insertion path fires. The
@@ -1438,19 +1448,17 @@ async def _process_chunk(
             correction_perspective = (
                 correction_override.perspective_code if correction_override is not None else None
             )
-            if correction_perspective is not None:
-                perspective_code = correction_perspective
-                perspective_label = taxonomy_snapshot.labels.get(
-                    correction_perspective, correction_perspective
-                )
-            elif llm_perspective is not None and (llm_perspective in taxonomy_snapshot.labels):
-                perspective_code = llm_perspective
-                perspective_label = taxonomy_snapshot.labels[llm_perspective]
+            active_labels = dict(taxonomy_snapshot.perspective_options.get(primary, []))
+            selected = resolve_perspective(active_labels, correction_perspective, llm_perspective)
+            if selected is not None:
+                perspective_code, perspective_label = selected
             elif analysis.analysis_profile == "mena":
                 perspective_code, perspective_label = None, None
             else:
                 perspective_hit = apply_company_heuristic(
-                    parsed.text, taxonomy=taxonomy_snapshot.heuristic_entries
+                    parsed.text,
+                    taxonomy=taxonomy_snapshot.heuristic_entries,
+                    primary_category=primary,
                 )
                 perspective_code = perspective_hit.code if perspective_hit is not None else None
                 perspective_label = (
@@ -1479,9 +1487,7 @@ async def _process_chunk(
                     text_hash=text_hash,
                     sentiment_label=analysis.sentiment_label,
                     sentiment_score=float(analysis.sentiment_score),
-                    primary_category=(
-                        analysis.categorization.primary if analysis.categorization else "belirsiz"
-                    ),
+                    primary_category=primary,
                     primary_confidence=float(
                         analysis.categorization.primary_confidence
                         if analysis.categorization
@@ -1491,6 +1497,7 @@ async def _process_chunk(
                     decision=ReviewDecision.SKIPPED_DEDUP,
                     decision_reason="intra_batch_duplicate",
                     quality_flag="duplicate",
+                    employee_voice=bool(analysis.employee_voice),
                     ticket_id=None,
                     submitted_by_user_id=triggered_by_user_id,
                     batch_job_id=job_id,
@@ -1529,7 +1536,7 @@ async def _process_chunk(
                 duplicates += 1
                 quality_duplicate += 1
                 succeeded += 1
-                if parsed.nps_score is not None:
+                if parsed.nps_score is not None and not analysis.employee_voice:
                     rows_with_nps_in_chunk += 1
                 continue
 
@@ -1547,10 +1554,8 @@ async def _process_chunk(
             # None'a sabitlenir — aksi halde heuristik aynı satırı
             # 'informational'/'meaningless' damgalayıp insan kararını
             # analitikten sessizce düşürebilirdi.
-            row_quality_flag = (
-                None
-                if correction_override is not None or analysis.analysis_profile == "mena"
-                else classify_data_quality(parsed.text)
+            row_quality_flag = review_quality_flag(
+                analysis, corrected=correction_override is not None
             )
 
             if auto_create:
@@ -1573,9 +1578,7 @@ async def _process_chunk(
                         # record_and_decide'ın kendi heuristiğini ezer.
                         perspective_override=(
                             (perspective_code, perspective_label)
-                            if (correction_perspective is not None or llm_perspective is not None)
-                            and perspective_code is not None
-                            and perspective_label is not None
+                            if perspective_code is not None and perspective_label is not None
                             else None
                         ),
                     )
@@ -1654,12 +1657,11 @@ async def _process_chunk(
                 elif final_quality_flag == "meaningless":
                     quality_meaningless += 1
                 succeeded += 1
-                if parsed.nps_score is not None:
+                if parsed.nps_score is not None and not analysis.employee_voice:
                     rows_with_nps_in_chunk += 1
             else:
                 # Opt-out path: persist a review row marked SKIPPED_MODE
                 # so the user still sees the analysis, but no ticket.
-                primary = analysis.categorization.primary if analysis.categorization else "belirsiz"
                 confidence = float(
                     analysis.categorization.primary_confidence if analysis.categorization else 0.0
                 )
@@ -1674,8 +1676,15 @@ async def _process_chunk(
                     primary_category=primary,
                     primary_confidence=confidence,
                     automation_mode=tenant_mode,
-                    decision=ReviewDecision.SKIPPED_MODE,
-                    decision_reason="auto_create_tickets_disabled",
+                    decision=(
+                        ReviewDecision.SKIPPED_QUALITY
+                        if analysis.employee_voice
+                        else ReviewDecision.SKIPPED_MODE
+                    ),
+                    decision_reason="employee"
+                    if analysis.employee_voice
+                    else "auto_create_tickets_disabled",
+                    employee_voice=bool(analysis.employee_voice),
                     quality_flag=row_quality_flag,
                     ticket_id=None,
                     submitted_by_user_id=triggered_by_user_id,
@@ -1724,7 +1733,7 @@ async def _process_chunk(
                     quality_informational += 1
                 elif row_quality_flag == "meaningless":
                     quality_meaningless += 1
-                if parsed.nps_score is not None:
+                if parsed.nps_score is not None and not analysis.employee_voice:
                     rows_with_nps_in_chunk += 1
 
         already_imported = 0
@@ -2298,7 +2307,7 @@ def _apply_corrections(
     applied: list[CorrectedDecision | None] = []
     for i, (text, analysis) in enumerate(zip(texts, analyses, strict=True)):
         decision = unified_ctx.store.exact_lookup(review_text_hash(text))
-        if decision is not None:
+        if decision is not None and decision.category in unified_ctx.available_categories:
             patched.append(
                 patch_analysis_with_decision(
                     analysis,
@@ -2310,7 +2319,10 @@ def _apply_corrections(
             applied.append(decision)
             continue
         semantic_decision = hits.get(i)
-        if semantic_decision is not None:
+        if (
+            semantic_decision is not None
+            and semantic_decision.category in unified_ctx.available_categories
+        ):
             patched.append(
                 patch_analysis_with_decision(
                     analysis,
@@ -2470,7 +2482,7 @@ async def _load_tenant_category_snapshot(
         .where(
             or_(
                 Category.tenant_id.is_(None),
-                Category.tenant_id == tenant_id,
+                and_(Category.tenant_id == tenant_id, Category.code.not_in(FIXED_GLOBAL_CODES)),
             )
         )
     )
@@ -2498,10 +2510,8 @@ class TenantTaxonomySnapshot:
     """One read of ``category_taxonomies``, shaped for its three
     consumers (Sprint 13.1).
 
-      * ``heuristic_entries`` — ``apply_company_heuristic``'in
-        beklediği list-of-dicts. Tarihsel davranışı korumak için
-        ``is_active`` filtresi YOK (sezgisel bu payload'ı 8.3.5.6'dan
-        beri böyle görüyor).
+      * ``heuristic_entries`` — etkinlik ve ana kategori kontrolü için
+        ``apply_company_heuristic``'e iletilen taksonomi satırları.
       * ``perspective_options`` — birleşik sınıflandırıcı prompt'u:
         ana kategori -> [(alt kod, etiket)]. Yalnız AKTİF ve ana
         kategoriye eşlenmiş satırlar.
@@ -2542,6 +2552,8 @@ async def _load_taxonomy_payload(session: AsyncSession, tenant_id: UUID) -> Tena
                 label_tr=r.label_tr,
                 keywords=list(r.keywords),
                 priority=r.priority,
+                primary_category_code=r.primary_category_code,
+                is_active=r.is_active,
             )
         )
         labels[r.code] = r.label_tr

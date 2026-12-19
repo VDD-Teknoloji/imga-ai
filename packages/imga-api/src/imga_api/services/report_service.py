@@ -30,6 +30,7 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.services.audit_service import AuditService
+from imga_api.services.review_scope import customer_reviews
 from imga_api.settings import ReportSettings
 
 
@@ -106,8 +107,8 @@ class ReportEstimate:
 
 class ReportService:
     """Lives on whichever session the caller hands in:
-      * RLS-bound app session for routes (tenant_isolation policy)
-      * admin session for the worker (with set_current_tenant)
+    * RLS-bound app session for routes (tenant_isolation policy)
+    * admin session for the worker (with set_current_tenant)
     """
 
     def __init__(
@@ -127,9 +128,7 @@ class ReportService:
     def validate_filters(self, filters: ReportFilters) -> None:
         if filters.date_from and filters.date_to:
             if filters.date_to < filters.date_from:
-                raise ReportInvalidFiltersError(
-                    "Tarih aralığı geçersiz: bitiş başlangıçtan önce."
-                )
+                raise ReportInvalidFiltersError("Tarih aralığı geçersiz: bitiş başlangıçtan önce.")
             span = filters.date_to - filters.date_from
             if span > timedelta(days=self._settings.max_days):
                 raise ReportInvalidFiltersError(
@@ -148,16 +147,24 @@ class ReportService:
         review_count = 0
         ticket_count = 0
         if report_type in (ReportType.COMPREHENSIVE, ReportType.REVIEWS_ONLY):
-            stmt = select(func.count()).select_from(Review).where(
-                Review.tenant_id == tenant_id,
-                Review.deleted_at.is_(None),
+            stmt = (
+                select(func.count())
+                .select_from(Review)
+                .where(
+                    Review.tenant_id == tenant_id,
+                    Review.deleted_at.is_(None),
+                )
             )
             stmt = self._apply_review_filters(stmt, filters)
             review_count = (await self._session.execute(stmt)).scalar_one()
         if report_type in (ReportType.COMPREHENSIVE, ReportType.TICKETS_ONLY):
-            stmt = select(func.count()).select_from(Ticket).where(
-                Ticket.tenant_id == tenant_id,
-                Ticket.deleted_at.is_(None),
+            stmt = (
+                select(func.count())
+                .select_from(Ticket)
+                .where(
+                    Ticket.tenant_id == tenant_id,
+                    Ticket.deleted_at.is_(None),
+                )
             )
             stmt = self._apply_ticket_filters(stmt, filters)
             ticket_count = (await self._session.execute(stmt)).scalar_one()
@@ -333,8 +340,7 @@ class ReportService:
             stmt = stmt.where(Review.sentiment_label.in_(filters.sentiment_labels))
         if filters.batch_job_id is not None:
             stmt = stmt.where(Review.batch_job_id == filters.batch_job_id)
-        if not filters.include_flagged:
-            stmt = stmt.where(Review.quality_flag.is_(None))
+        stmt = stmt.where(customer_reviews(include_flagged=filters.include_flagged))
         # category_ids filter would need a JOIN through tickets/categories;
         # left for the worker to apply when fetching rows for the sheet.
         return stmt

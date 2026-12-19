@@ -312,8 +312,13 @@ async def test_summary_full_shape(
 
     top_questions = body["top_questions"]
     assert len(top_questions) == 2
-    assert top_questions[0] == {"text": "Kargo ne zaman gelir?", "count": 2}
-    assert top_questions[1] == {"text": "İade ücretsiz mi?", "count": 1}
+    assert [(g["category_code"], g["count"]) for g in top_questions] == [("kargo", 2), ("iade", 1)]
+    assert top_questions[0]["questions"] == [
+        {"text": "Kargo ne zaman gelir?", "count": 2, "subcategory_label": None}
+    ]
+    assert top_questions[1]["questions"] == [
+        {"text": "İade ücretsiz mi?", "count": 1, "subcategory_label": None}
+    ]
 
     daily = {d["date"]: (d["count"], d["negative"]) for d in body["daily"]}
     assert sum(c for c, _ in daily.values()) == 10
@@ -363,7 +368,9 @@ async def test_summary_is_filter_reactive(
     assert entered_by["Ayşe Yılmaz"] == 4
 
     assert len(body["top_questions"]) == 1
-    assert body["top_questions"][0] == {"text": "İade ücretsiz mi?", "count": 1}
+    assert body["top_questions"][0]["questions"] == [
+        {"text": "İade ücretsiz mi?", "count": 1, "subcategory_label": None}
+    ]
 
 
 @pytest.mark.asyncio

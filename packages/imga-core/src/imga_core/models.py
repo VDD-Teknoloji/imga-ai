@@ -78,6 +78,8 @@ class LLMClassificationResult(BaseModel):
     # Shape mirrors the SWOT/OKR token_usage dict already used in
     # GeminiProvider: {"input": int, "output": int, "total": int}.
     token_usage: dict[str, int] | None = Field(default=None)
+    employee_voice: bool = Field(default=False, exclude=True)
+    genuine_question: bool | None = Field(default=None, exclude=True)
 
 
 class CategoryClassification(BaseModel):
@@ -108,6 +110,9 @@ class AnalysisResult(BaseModel):
     text: str
     analysis_profile: Literal["tr", "mena"] = "tr"
     analysis_language: str | None = None
+    # Keep classifier decisions internal when the analysis is serialized for users.
+    employee_voice: bool | None = Field(default=None, exclude=True)
+    genuine_question: bool | None = Field(default=None, exclude=True)
     sentiment_label: SentimentLabel
     sentiment_score: float = Field(..., ge=-1.0, le=1.0)
     overrides_applied: list[OverrideHit] = Field(default_factory=list)

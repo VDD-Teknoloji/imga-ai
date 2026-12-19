@@ -35,11 +35,23 @@ class KeywordCategoryClassifier(CategoryClassifier):
         self,
         min_confidence: float = CATEGORY_KEYWORD_MIN_CONFIDENCE,
         normalization_divisor: float = CATEGORY_NORMALIZATION_DIVISOR,
+        *,
+        available_categories: list[str] | None = None,
     ) -> None:
         self.min_confidence = min_confidence
         self._divisor = normalization_divisor
-        # Frozen reference; the module-level dict is never mutated.
-        self._lexicons = ALL_CATEGORY_KEYWORDS
+        self._lexicons = {
+            code: words
+            for code, words in ALL_CATEGORY_KEYWORDS.items()
+            if available_categories is None or code in available_categories
+        }
+
+    def for_categories(self, codes: list[str]) -> KeywordCategoryClassifier:
+        return KeywordCategoryClassifier(
+            min_confidence=self.min_confidence,
+            normalization_divisor=self._divisor,
+            available_categories=codes,
+        )
 
     def classify(self, text: str) -> CategoryClassification:
         if not text or not text.strip():
