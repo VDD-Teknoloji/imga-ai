@@ -10,17 +10,9 @@
 //
 // F1 (2026-09-02) — özet sorgusu page.tsx'te çağrılıyor ve prop olarak
 // akıyor (FailingProcessesCard aynı veriyi kullanır; tek sorgu).
-//
-// 2026-09-02 (ürün sahibi) — tek kart üç ayrı karta bölündü, alt alta:
-//   1. Şikâyet tehdidi (resmî şikâyet / dava) — EN ÜSTTE, risk sinyali
-//   2. Veri kalitesi (boş/anlamsız/kopya oranı)
-//   3. Soru sayısı (müşterilerin ne sorduğu)
-// Sıfır olan sinyal kendi kartını hiç açmaz (sessizlik kuralı). Üç kart
-// tek bileşenden fragment olarak döner; sağ rayın space-y aralığı
-// doğrudan çocuklara uygulandığı için ayrı kartlar gibi dizilir.
 
 import Link from "next/link";
-import { ArrowRight, MessageCircleQuestion, Scale, ShieldAlert, ShieldCheck } from "lucide-react";
+import { ArrowRight, MessageCircleQuestion, ShieldAlert, ShieldCheck } from "lucide-react";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import type { ReviewSummaryResponse } from "@/hooks/use-review-summary";
@@ -55,33 +47,9 @@ export function DataQualityCoach({ summary, isLoading, isError, dateFrom, dateTo
   // besler, kalite bayrağı değil, ayrı bir müşteri-sinyali).
   const flaggedCount = quality.duplicate + quality.empty + quality.meaningless;
   const flaggedPct = Math.round((flaggedCount / total) * 100);
-  const escalationCount = summary.content_types?.escalation ?? 0;
 
   return (
     <>
-      {escalationCount > 0 && (
-        <section
-          className={`${CARD_CLASS} ring-sentiment-negative/30`}
-          aria-label={t("dashboard.dataQuality.escalationAria")}
-        >
-          <p className="text-sentiment-negative flex items-start gap-1.5 text-sm leading-relaxed font-medium">
-            <Scale className="mt-0.5 size-4 shrink-0" aria-hidden />
-            <span>
-              {t("dashboard.dataQuality.escalation", {
-                n: escalationCount.toLocaleString(numberLocale),
-              })}
-            </span>
-          </p>
-          <Link
-            href={ctaHref(dateFrom, dateTo, "escalation")}
-            className="text-sentiment-negative mt-3 inline-flex items-center gap-1.5 text-sm font-semibold hover:opacity-80"
-          >
-            {t("dashboard.dataQuality.escalationCta")}
-            <ArrowRight className="size-4" aria-hidden />
-          </Link>
-        </section>
-      )}
-
       {flaggedPct < 5 ? (
         // Sessizlik kuralı: kalite zaten iyiyse (< %5 bayraklı) uyarı tonunda
         // bir kart yerine tek sakin cümle — tablo yok, kırmızı yok.

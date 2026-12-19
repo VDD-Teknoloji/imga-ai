@@ -1,58 +1,45 @@
-// Ana sayfa hero manşeti + "Deneyim skoru" — F (2026-09-02, home-liveliness).
-//
-// Ürün sahibi talimatı: "Müşterilerinizin bir kısmı memnun değil" gibi
-// muğlak bir cümle yerine, tek bakışta çarpan bir SAYI ifadesi
-// ("Her 5 yorumdan 1'i şikâyet"). Üç bant, tek payda üzerinden
-// (negShare = negatif / toplam):
-//   >= %20  şikâyet ağırlıklı  -> "Her N yorumdan 1'i şikâyet"
-//   %5-%20  büyük çoğunluk iyi -> "Her N yorumdan (N-1)'i sorunsuz"
-//   < %5    iyi durumda        -> "Yorumların %P'i sorunsuz"
-// n = Math.max(2, Math.round(1/negShare)): 1/negShare "kaç yorumdan
-// biri şikâyet" sorusunun cevabı; taban 2 "her 1 yorumdan 1'i" gibi
-// anlamsız bir ifadeyi engeller.
-
 export type SatisfactionHeadline =
-  | { band: "complaint"; n: number }
-  | { band: "mostlyFine"; n: number; nMinus1: number }
-  | { band: "fine"; pct: number };
+  | { kind: "none"; band: "fine" }
+  | { kind: "few"; band: "fine"; pct: number }
+  | { kind: "fraction"; band: "mostlyFine" | "complaint"; k: number; n: number; pct: number }
+  | { kind: "nearlyAll"; band: "complaint"; pct: number }
+  | { kind: "all"; band: "complaint" };
 
-const COMPLAINT_THRESHOLD = 0.2;
-const MOSTLY_FINE_THRESHOLD = 0.05;
+export function satisfactionHeadline(negative: number, total: number): SatisfactionHeadline | null {
+  if (total <= 0) return null;
+  if (negative === 0) return { kind: "none", band: "fine" };
+  if (negative === total) return { kind: "all", band: "complaint" };
 
-export function satisfactionHeadline(
-  positive: number,
-  neutral: number,
-  negative: number,
-): SatisfactionHeadline {
-  const total = positive + neutral + negative;
-  if (total <= 0) return { band: "fine", pct: 100 };
-  const negShare = negative / total;
-  if (negShare >= COMPLAINT_THRESHOLD) {
-    return { band: "complaint", n: Math.max(2, Math.round(1 / negShare)) };
+  const ratio = negative / total;
+  const pct = Math.max(1, Math.round((100 * negative) / total));
+  if (ratio < 0.05) return { kind: "few", band: "fine", pct };
+  if (ratio >= 0.95) return { kind: "nearlyAll", band: "complaint", pct };
+
+  const band = ratio >= 0.2 ? "complaint" : "mostlyFine";
+  for (const n of [2, 3, 4, 5, 10]) {
+    const k = Math.max(1, Math.min(n - 1, Math.round((negative * n) / total)));
+    // Beş puanlık sınırda kayan nokta hatası olmaması için çapraz çarp.
+    if (20 * Math.abs(k * total - negative * n) <= n * total) {
+      return { kind: "fraction", band, k, n, pct };
+    }
   }
-  if (negShare >= MOSTLY_FINE_THRESHOLD) {
-    const n = Math.max(2, Math.round(1 / negShare));
-    return { band: "mostlyFine", n, nMinus1: n - 1 };
-  }
-  return { band: "fine", pct: Math.round((1 - negShare) * 100) };
+  throw new RangeError("Invalid negative review count");
 }
 
-/** "Deneyim skoru": ortalama duygu skorunu (-1..+1) 0-100 ölçeğine
- *  haritalar. Şikâyet kanalları doğası gereği olumsuza yatkındır
- *  (memnun müşteri nadiren yazar) — bu yüzden yorum SAYMAK yerine
- *  ortalama duygu YOĞUNLUĞUNU gösteriyoruz (ScoreInfoTip metni). */
-export function experienceScoreFromAvg(avgSentimentScore: number): number {
-  return Math.round(((avgSentimentScore + 1) / 2) * 100);
+export function experienceScore(positive: number, negative: number, total: number) {
+  const difference = positive - negative;
+  // Yarım puanlar aşağı kaymasın diye (x + 1) × 50 işlemini de yüzde birliklerle yap.
+  const hundredths = total > 0 ? Math.round((difference * 100) / total) : 0;
+  const x = hundredths / 100 || 0;
+  const score = Math.max(0, Math.min(100, Math.round((hundredths + 100) / 2)));
+  return { difference, x, score };
 }
 
-/** avg_sentiment_score yokken (eski API) ya da hero'nun gösterdiği
- *  segmentli çubukla FARKLI bir popülasyona (yükleme/kalite filtresi)
- *  karşılık geldiğinde kullanılan basit net-duygu yedeği — aynı -1..+1
- *  ölçeğinde, POZİTİF/NEGATİF sayımından türetilir (nötr paydaya girer
- *  ama pay/payda dengesini bozmaz). Hero'daki popülasyon-uyuşmazlığı
- *  notuna bkz. (executive-hero.tsx). */
-export function pseudoSentimentScore(positive: number, negative: number, total: number): number {
-  return total > 0 ? (positive - negative) / total : 0;
+export function formatScoreScale({ x, score }: ReturnType<typeof experienceScore>, locale: string) {
+  // x iki ondalıklı olduğundan çarpım her zaman tam veya yarım puandır.
+  const product = (Math.round(x * 100) + 100) / 2;
+  const rounded = score.toLocaleString(locale);
+  return Number.isInteger(product) ? rounded : `${product.toLocaleString(locale)} → ${rounded}`;
 }
 
 // --- Türkçe iyelik eki (-I) ------------------------------------------
@@ -62,8 +49,7 @@ export function pseudoSentimentScore(positive: number, negative: number, total: 
 // yanlış olur (ünlü uyumu + kaynaştırma 's'si sayının TÜRKÇE OKUNUŞUNA
 // göre değişir). Bu yardımcı, sayının son okunan sözcüğüne (birler
 // basamağı sıfır değilse birler sözcüğü, sıfırsa onlar/yüz sözcüğü)
-// göre doğru eki döner. Yalnız 0-100 aralığı doğrulandı — bu dosyanın
-// ürettiği manşet değişkenleri (nMinus1, pct) bu aralığı aşmıyor.
+// göre doğru eki döner.
 interface PossessiveInfo {
   /** Sözcük ünlüyle bitiyorsa kaynaştırma 's'si eklenir (iki -> ikisi). */
   buffered: boolean;
@@ -102,7 +88,16 @@ const HUNDRED: PossessiveInfo = { buffered: false, vowel: "ü" }; // yüz
 
 export function turkishPossessiveSuffix(n: number): string {
   const abs = Math.abs(Math.trunc(n));
+  if (abs >= 1000 && abs % 1000 === 0) {
+    if (abs % 1_000_000 !== 0) return "i"; // bin
+    return abs % 1_000_000_000 === 0 ? "ı" : "u"; // milyar, milyon
+  }
+  const lastTwo = abs % 100;
   const info =
-    abs === 100 ? HUNDRED : abs > 0 && abs % 10 === 0 ? (TENS[abs] ?? UNITS[0]!) : UNITS[abs % 10]!;
+    abs > 0 && lastTwo === 0
+      ? HUNDRED
+      : lastTwo > 0 && lastTwo % 10 === 0
+        ? TENS[lastTwo]!
+        : UNITS[abs % 10]!;
   return info.buffered ? `s${info.vowel}` : info.vowel;
 }

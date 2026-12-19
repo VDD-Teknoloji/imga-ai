@@ -248,10 +248,8 @@ function TwitterImportPageInner() {
 
   const pending = importMutation.isPending;
   const planning = planMutation.isPending;
-  // 2026-10-14 — daha önce çekilmiş Twitter yorumlarının yolculuk
-  // aşaması hunisi (source=twitter). Çekim sürerken gizli: iş bitince
-  // /analyze/upload'a geçilir, tekrar gelişte güncel sayılar görünür.
-  const twitterJourney = useJourneyDistribution({ sources: ["twitter"] }, !jobId);
+  const journeyFilters = { sources: ["twitter"] };
+  const twitterJourney = useJourneyDistribution(journeyFilters, !jobId);
 
   return (
     <main className="mx-auto w-full max-w-3xl space-y-6 px-4 py-8">
@@ -273,10 +271,8 @@ function TwitterImportPageInner() {
         <JourneyFunnelCard
           data={twitterJourney.data}
           isLoading={twitterJourney.isLoading}
-          title={t("analyze.twitter.journeyTitle")}
           description={t("analyze.twitter.journeyHelp")}
-          drilldownParams={{ sources: "twitter" }}
-          hideWhenEmpty={false}
+          filters={journeyFilters}
         />
       ) : null}
 

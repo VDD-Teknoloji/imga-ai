@@ -200,6 +200,7 @@ class RootCauseAnalysisBlock(BaseModel):
 class RootCauseCard(BaseModel):
     primary_category_code: str
     negative_count: int
+    category_total: int
     share_pct: float
     perspective_code: str | None
     can_generate: bool
@@ -590,13 +591,13 @@ async def get_root_cause_overview(
     tenant_id = _require_active_tenant(current)
     generating = await root_cause_autogen.is_generating(tenant_id)
     last_error = await root_cause_autogen.last_error(tenant_id)
-    window_to = date_to or datetime.now(UTC)
-    if date_to is not None and date_to.time() == dt_time():
-        # FE YYYY-MM-DD gönderir, FastAPI geceyarısına çözer — bitiş
-        # gününü tam kapsa (tenant_executive._make_scoped ile aynı
-        # düzeltme, aynı gerekçe).
+    window_from, window_to = date_from, date_to
+    if date_from is None and date_to is None:
+        window_to = datetime.now(UTC)
+        window_from = window_to - timedelta(days=90)
+    elif date_to is not None and date_to.time() == dt_time():
+        # YYYY-MM-DD gönderen istemciler için bitiş gününü tam kapsa.
         window_to = date_to + timedelta(days=1) - timedelta(microseconds=1)
-    window_from = date_from or (window_to - timedelta(days=90))
     try:
         async with app_session.begin():
             await bind_tenant(app_session, current)
@@ -610,8 +611,8 @@ async def get_root_cause_overview(
             negative_total = await total_negative_count(
                 app_session, tenant_id, date_from=window_from, date_to=window_to
             )
-            window_from_date = window_from.date()
-            window_to_date = window_to.date()
+            window_from_date = window_from.date() if window_from else None
+            window_to_date = window_to.date() if window_to else None
             cards: list[RootCauseCard] = []
             for pick in picks:
                 share = (
@@ -633,6 +634,7 @@ async def get_root_cause_overview(
                     RootCauseCard(
                         primary_category_code=pick.primary_category_code,
                         negative_count=pick.negative_count,
+                        category_total=pick.category_total,
                         share_pct=share,
                         perspective_code=pick.perspective_code,
                         can_generate=pick.can_generate,

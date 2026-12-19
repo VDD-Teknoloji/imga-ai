@@ -1,10 +1,4 @@
 // Müşteri yolculuğu aşaması (migration 0052) — yorum başına LLM kararı.
-//
-// Tek kaynak backend'dir (`imga_core.journey.JOURNEY_STAGES`); buradaki
-// liste onunla birebir aynı HUNİ SIRASINDADIR ve her yüzey (dashboard
-// hunisi, /reviews filtresi + rozeti, özet paneli, /churn ağaç/harita)
-// sırayı buradan alır. Aşama kategoriden ya da duygudan TÜRETİLMEZ —
-// frontend hiçbir yedek kural uygulamaz; alan null ise "atanmamış".
 
 export const JOURNEY_STAGES = [
   "kesif",
@@ -36,6 +30,26 @@ export function journeyLabelKey(value: string | null | undefined): string {
   return isJourneyStage(value) || value === "atanmamis" ? `reviews.journey.${value}` : value;
 }
 
-/** Satın alma öncesi (henüz müşteri değil) aşamalar — dashboard huni
- *  başlığındaki "potansiyel" payı için. */
-export const PRE_PURCHASE_STAGES: ReadonlySet<JourneyStage> = new Set(["kesif", "degerlendirme"]);
+export interface JourneyDistributionFilters {
+  date_from?: string;
+  date_to?: string;
+  include_flagged?: boolean;
+  sources?: string[];
+  batch_job_id?: string;
+}
+
+export function journeyReviewsHref(
+  stage: JourneyFilterValue,
+  filters: JourneyDistributionFilters,
+  negativeOnly = false,
+): string {
+  const params = new URLSearchParams({ journey_stages: stage });
+  if (filters.date_from) params.set("date_from", filters.date_from);
+  if (filters.date_to) params.set("date_to", filters.date_to);
+  if (filters.batch_job_id) params.set("batch_job_id", filters.batch_job_id);
+  if (filters.sources?.length) params.set("sources", filters.sources.join(","));
+  // Arşiv, analitikten farklı olarak düşük kaliteli yorumları varsayılan olarak içerir.
+  if (!filters.include_flagged) params.set("include_flagged", "false");
+  if (negativeOnly) params.set("sentiment_labels", "NEGATIF");
+  return `/reviews?${params}`;
+}

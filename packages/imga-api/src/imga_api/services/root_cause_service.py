@@ -151,6 +151,7 @@ class CategoryPerspectivePick:
 
     primary_category_code: str
     negative_count: int
+    category_total: int
     perspective_code: str | None
     bucket_total: int
     can_generate: bool
@@ -185,24 +186,25 @@ async def pick_top_categories(
             stmt = stmt.where(Review.review_date <= date_to)
         return stmt
 
+    negatives = func.count().filter(Review.sentiment_label == LABEL_NEGATIVE)
     top_rows = cast(
-        "list[tuple[str, int]]",
+        "list[tuple[str, int, int]]",
         (
             await session.execute(
                 _scoped(
-                    select(Review.primary_category, func.count().label("cnt")).select_from(Review)
+                    select(Review.primary_category, negatives, func.count()).select_from(Review)
                 )
-                .where(Review.sentiment_label == LABEL_NEGATIVE)
                 .where(Review.primary_category != "belirsiz")
                 .group_by(Review.primary_category)
-                .order_by(func.count().desc())
+                .having(negatives > 0)
+                .order_by(negatives.desc(), Review.primary_category.asc())
                 .limit(limit)
             )
         ).all(),
     )
 
     picks: list[CategoryPerspectivePick] = []
-    for category_code, negative_count in top_rows:
+    for category_code, negative_count, category_total in top_rows:
         persp_row = (
             await session.execute(
                 _scoped(
@@ -224,6 +226,7 @@ async def pick_top_categories(
                 CategoryPerspectivePick(
                     primary_category_code=str(category_code),
                     negative_count=int(negative_count),
+                    category_total=int(category_total),
                     perspective_code=None,
                     bucket_total=0,
                     can_generate=False,
@@ -242,6 +245,7 @@ async def pick_top_categories(
             CategoryPerspectivePick(
                 primary_category_code=str(category_code),
                 negative_count=int(negative_count),
+                category_total=int(category_total),
                 perspective_code=perspective_code,
                 bucket_total=int(bucket_total),
                 can_generate=int(bucket_total) >= MIN_REVIEWS,

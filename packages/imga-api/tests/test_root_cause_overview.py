@@ -145,6 +145,7 @@ async def _seed_reviews(
     sentiment: str = "NEGATIF",
     score: float = -0.8,
     review_date: datetime | None = None,
+    quality_flag: str | None = None,
 ) -> None:
     """``count`` rows, all same (category, perspective, sentiment).
     ``review_date`` defaults to yesterday — comfortably inside every
@@ -170,6 +171,7 @@ async def _seed_reviews(
                 submitted_by_user_id=None,
                 analyzed_at=when,
                 review_date=when,
+                quality_flag=quality_flag,
                 company_perspective_code=perspective_code,
             )
         )
@@ -311,6 +313,63 @@ async def test_overview_orders_cards_picks_worst_perspective_and_parses_analysis
 
 
 @pytest.mark.asyncio
+async def test_overview_category_totals_and_stable_negative_ties(
+    batch_client: TestClient,
+    semi_auto_tenant: tuple[User, UUID, str],
+    admin_session: AsyncSession,
+) -> None:
+    user, tid, pw = semi_auto_tenant
+    async with admin_session.begin():
+        await _bind_tenant(admin_session, tid)
+        for category, perspective in [("kargo", "late_delivery"), ("iade", None)]:
+            await _seed_reviews(
+                admin_session,
+                tenant_id=tid,
+                category=category,
+                perspective_code=perspective,
+                count=2,
+            )
+        for category, sentiment, score, count in [
+            ("kargo", "POZITIF", 0.8, 3),
+            ("iade", "NÖTR", 0.0, 1),
+            ("diğer", "POZITIF", 0.8, 6),
+        ]:
+            await _seed_reviews(
+                admin_session,
+                tenant_id=tid,
+                category=category,
+                perspective_code=None,
+                count=count,
+                sentiment=sentiment,
+                score=score,
+            )
+        await _seed_reviews(
+            admin_session,
+            tenant_id=tid,
+            category="kargo",
+            perspective_code=None,
+            count=1,
+            quality_flag="duplicate",
+        )
+        await _seed_reviews(
+            admin_session,
+            tenant_id=tid,
+            category="iade",
+            perspective_code=None,
+            count=1,
+            review_date=datetime.now(UTC) - timedelta(days=100),
+        )
+
+    token = login_token(batch_client, user.email, pw, tid)
+    r = batch_client.get(_OVERVIEW_ENDPOINT, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert [
+        (c["primary_category_code"], c["negative_count"], c["category_total"])
+        for c in r.json()["cards"]
+    ] == [("iade", 2, 3), ("kargo", 2, 5)]
+
+
+@pytest.mark.asyncio
 async def test_overview_window_denominator_excludes_old_rows_includes_belirsiz(
     batch_client: TestClient,
     semi_auto_tenant: tuple[User, UUID, str],
@@ -373,11 +432,7 @@ async def test_overview_empty_tenant_denominator_is_zero(
     """Boş kurum (hiç yorum yok): route ``cards: []`` döner (bkz.
     ``test_overview_empty_tenant_returns_no_cards``), dolayısıyla hiçbir
     kartta ``window_negative_total`` yok — ama altındaki servis
-    fonksiyonu, kart yokken bile payda 0 döner. ``window_from``/
-    ``window_to`` route'ta HİÇBİR ZAMAN None olmaz (``window_from`` her
-    zaman ya çağıranın date_from'u ya da ``window_to - 90 gün``'e
-    çözülür); tip ``date | None`` sadece kardeş alanlarla tutarlılık
-    için savunmacıdır, gerçek bir None dalı yoktur."""
+    fonksiyonu, kart yokken bile payda 0 döner."""
     from imga_api.services.root_cause_service import total_negative_count
 
     _, tid, _ = semi_auto_tenant

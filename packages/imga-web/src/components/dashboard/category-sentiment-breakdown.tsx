@@ -33,6 +33,7 @@ import { useTranslation } from "@/lib/i18n/use-translation";
 import type { AnalyticsFilters, SentimentByCategoryResponse } from "@/lib/types";
 
 interface Props {
+  period: string;
   data: SentimentByCategoryResponse | undefined;
   isLoading: boolean;
   /** Satır ve "Tümünü gör" bağlantılarına aktif tarih aralığını taşımak,
@@ -117,9 +118,23 @@ function CategoryIconDot({ code }: { code: string }) {
   );
 }
 
-export function CategorySentimentBreakdown({ data, isLoading, filters }: Props) {
+function ReviewCounts({ total, negative }: { total: number; negative: number }) {
   const { t, locale } = useTranslation();
   const numberLocale = locale === "en" ? "en-US" : "tr-TR";
+  const pct = total ? Math.round((negative * 100) / total) : 0;
+  return (
+    <span className="text-muted-foreground tabular-nums">
+      {t(total === 1 ? "dashboard.categorySimple.countsOne" : "dashboard.categorySimple.counts", {
+        total: total.toLocaleString(numberLocale),
+        negative: negative.toLocaleString(numberLocale),
+        pct: pct.toLocaleString(numberLocale),
+      })}
+    </span>
+  );
+}
+
+export function CategorySentimentBreakdown({ data, isLoading, filters, period }: Props) {
+  const { t } = useTranslation();
   // Açık alt-kategori kodu — bu geçici (transient) arayüz durumu, URL'e
   // taşınan bir filtre/sıralama DEĞİL: url-state-patterns.md
   // "Component-internal expand/collapse — accordion vb." maddesini
@@ -144,6 +159,7 @@ export function CategorySentimentBreakdown({ data, isLoading, filters }: Props) 
           <p className="text-muted-foreground mt-0.5 text-xs">
             {t("dashboard.categorySimple.subtitle")}
           </p>
+          <p className="text-muted-foreground mt-1 text-sm">{period}</p>
         </div>
         <Link
           href={reviewsHref({ date_from: filters?.date_from, date_to: filters?.date_to })}
@@ -160,7 +176,6 @@ export function CategorySentimentBreakdown({ data, isLoading, filters }: Props) 
       ) : (
         <ul className="divide-border/60 mt-4 divide-y">
           {rows.map((row) => {
-            const pct = Math.round(row.negShare * 100);
             const isOpen = expandedCode === row.code;
             return (
               <li key={row.code}>
@@ -174,23 +189,12 @@ export function CategorySentimentBreakdown({ data, isLoading, filters }: Props) 
                     })}
                     className="flex min-w-0 flex-1 flex-col gap-2 py-3.5"
                   >
-                    <div className="flex items-center justify-between gap-4">
+                    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm">
                       <div className="flex min-w-0 items-center gap-2.5">
                         <CategoryIconDot code={row.code} />
-                        <div className="min-w-0">
-                          <p className="text-foreground truncate text-sm font-medium">
-                            {row.label}
-                          </p>
-                          <p className="text-muted-foreground mt-0.5 text-xs">
-                            {t("dashboard.categorySimple.reviews", {
-                              n: row.total.toLocaleString(numberLocale),
-                            })}
-                          </p>
-                        </div>
+                        <p className="text-foreground truncate font-medium">{row.label}</p>
                       </div>
-                      <span className="text-sentiment-negative shrink-0 text-sm font-semibold tabular-nums">
-                        {t("dashboard.categorySimple.negShare", { pct })}
-                      </span>
+                      <ReviewCounts total={row.total} negative={row.negCount} />
                     </div>
                     <div className="bg-muted flex h-2 w-full overflow-hidden rounded-full">
                       {row.negCount > 0 && (
@@ -236,11 +240,7 @@ export function CategorySentimentBreakdown({ data, isLoading, filters }: Props) 
                   )}
                 </div>
                 {filters !== undefined && isOpen && (
-                  <SubCategoryList
-                    filters={filters}
-                    primaryCategory={row.code}
-                    numberLocale={numberLocale}
-                  />
+                  <SubCategoryList filters={filters} primaryCategory={row.code} />
                 )}
               </li>
             );
@@ -260,16 +260,14 @@ export function CategorySentimentBreakdown({ data, isLoading, filters }: Props) 
 function SubCategoryList({
   filters,
   primaryCategory,
-  numberLocale,
 }: {
   filters: AnalyticsFilters;
   primaryCategory: string;
-  numberLocale: string;
 }) {
   const { t } = useTranslation();
   const drilldown = useCategoryDrilldown(filters, primaryCategory);
 
-  if (drilldown.isLoading) {
+  if (drilldown.isLoading || drilldown.isPlaceholderData) {
     return (
       <div className="space-y-1.5 px-2 pb-3">
         <Skeleton className="h-4 w-full rounded" />
@@ -301,19 +299,12 @@ function SubCategoryList({
               date_from: filters.date_from,
               date_to: filters.date_to,
             })}
-            className="hover:bg-muted/60 flex items-center justify-between gap-3 rounded-lg px-2 py-1.5 text-xs transition-colors"
+            className="hover:bg-muted/60 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg px-2 py-1.5 text-xs transition-colors"
           >
-            <span className="text-foreground/80 min-w-0 flex-1 truncate">
+            <span className="text-foreground/80 min-w-0 truncate">
               {sub.code === UNMATCHED_CODE ? t("dashboard.categorySimple.unmatched") : sub.label_tr}
             </span>
-            <span className="text-muted-foreground shrink-0 tabular-nums">
-              {t("dashboard.categorySimple.reviews", {
-                n: sub.total.toLocaleString(numberLocale),
-              })}
-            </span>
-            <span className="text-sentiment-negative shrink-0 font-medium tabular-nums">
-              {t("dashboard.categorySimple.negShare", { pct: Math.round(sub.negative_share) })}
-            </span>
+            <ReviewCounts total={sub.total} negative={sub.negative_count} />
           </Link>
         </li>
       ))}
