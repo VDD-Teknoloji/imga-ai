@@ -3,8 +3,7 @@
 Server settings: IMGA_PARTNER_LLM_PROVIDER picks the route (auto = Gemini first with the
 platform OpenRouter key as backup, gemini, platform = OpenRouter only).
 IMGA_PARTNER_LLM_MODEL names an OpenRouter model for partner calls only; unset keeps the
-platform model. IMGA_PARTNER_LLM_REASONING is on or off for those calls; unset keeps the
-model's own default.
+platform model.
 """
 
 from __future__ import annotations
@@ -138,15 +137,6 @@ def partner_provider_mode() -> ProviderMode:
     raise ValueError("invalid partner provider configuration")
 
 
-def partner_reasoning() -> bool | None:
-    value = os.environ.get("IMGA_PARTNER_LLM_REASONING", "").strip().lower()
-    if not value:
-        return None
-    if value in {"on", "off"}:
-        return value == "on"
-    raise ValueError("invalid partner reasoning configuration")
-
-
 def gemini_circuit_open() -> bool:
     with _circuit.lock:
         return _circuit.status is not None
@@ -217,7 +207,6 @@ class PartnerRoute:
     platform: LlmKeySelection | None
     attempt: _GeminiAttempt | None
     automatic: bool
-    reasoning: bool | None = None
 
     def gemini_succeeded(self) -> None:
         if self.attempt is not None:
@@ -240,7 +229,6 @@ class PartnerRoute:
 def partner_route() -> Iterator[PartnerRoute]:
     try:
         mode = partner_provider_mode()
-        reasoning = partner_reasoning()
     except ValueError as exc:
         raise PartnerApiError(502, "provider_error", "invalid provider configuration") from exc
     key = "" if mode == "platform" else os.environ.get("GEMINI_API_KEY", "").strip()
@@ -253,7 +241,7 @@ def partner_route() -> Iterator[PartnerRoute]:
                 raise _credential_error(blocked_status)
             key = ""
     try:
-        yield PartnerRoute(key, platform, attempt, automatic=mode == "auto", reasoning=reasoning)
+        yield PartnerRoute(key, platform, attempt, automatic=mode == "auto")
     finally:
         if mode == "auto" and attempt is not None:
             _circuit.release(attempt)

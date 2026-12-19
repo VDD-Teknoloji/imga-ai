@@ -82,7 +82,6 @@ def upstreams(monkeypatch: pytest.MonkeyPatch) -> Upstreams:
     monkeypatch.setenv("IMGA_PLATFORM_LLM_MODEL", "private-platform-model")
     monkeypatch.delenv("IMGA_PARTNER_LLM_PROVIDER", raising=False)
     monkeypatch.delenv("IMGA_PARTNER_LLM_MODEL", raising=False)
-    monkeypatch.delenv("IMGA_PARTNER_LLM_REASONING", raising=False)
     monkeypatch.setattr(partner_provider, "_circuit", partner_provider._GeminiCircuit())
     monkeypatch.setattr(provider_health, "_platform_result", None)
     monkeypatch.setattr(provider_health, "_platform_production", None)
@@ -285,51 +284,29 @@ async def test_platform_model_stays_opaque(
 
 
 @pytest.mark.parametrize("mode", ["platform", "auto"])
-async def test_partner_model_and_reasoning_settings_reach_the_platform(
+async def test_partner_model_setting_reaches_the_platform(
     endpoint: Endpoint, upstreams: Upstreams, mode: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("IMGA_PARTNER_LLM_PROVIDER", mode)
     upstreams.generate.side_effect = SdkError(402)
     assert (await endpoint.post()).status_code == 200
-    sent = json.loads(upstreams.requests[-1].content)
-    assert sent["model"] == "private-platform-model"
-    assert "reasoning" not in sent
+    assert json.loads(upstreams.requests[-1].content)["model"] == "private-platform-model"
     monkeypatch.setenv("IMGA_PARTNER_LLM_MODEL", "partner-only-model")
-    monkeypatch.setenv("IMGA_PARTNER_LLM_REASONING", "off")
     response = await endpoint.post()
     assert response.status_code == 200
-    sent = json.loads(upstreams.requests[-1].content)
-    assert sent["model"] == "partner-only-model"
-    assert sent["reasoning"] == {"enabled": False}
+    assert json.loads(upstreams.requests[-1].content)["model"] == "partner-only-model"
     assert "partner-only-model" not in response.text
-    monkeypatch.setenv("IMGA_PARTNER_LLM_REASONING", "on")
-    assert (await endpoint.post()).status_code == 200
-    assert json.loads(upstreams.requests[-1].content)["reasoning"] == {"enabled": True}
-    assert len(upstreams.requests) == 3
+    assert len(upstreams.requests) == 2
 
 
-async def test_partner_settings_apply_when_gemini_fails_in_the_same_request(
+async def test_partner_model_setting_applies_when_gemini_fails_in_the_same_request(
     endpoint: Endpoint, upstreams: Upstreams, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("IMGA_PARTNER_LLM_MODEL", "partner-only-model")
-    monkeypatch.setenv("IMGA_PARTNER_LLM_REASONING", "off")
     upstreams.generate.side_effect = SdkError(402)
     assert (await endpoint.post()).status_code == 200
     upstreams.generate.assert_awaited_once()
-    sent = json.loads(upstreams.requests[0].content)
-    assert (sent["model"], sent["reasoning"]) == ("partner-only-model", {"enabled": False})
-
-
-@pytest.mark.parametrize("mode", ["platform", "auto", "gemini"])
-async def test_unknown_reasoning_setting_fails_before_any_provider_call(
-    endpoint: Endpoint, upstreams: Upstreams, mode: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("IMGA_PARTNER_LLM_PROVIDER", mode)
-    monkeypatch.setenv("IMGA_PARTNER_LLM_REASONING", "sometimes")
-    response = await endpoint.post()
-    assert (response.status_code, response.json()["error"]["code"]) == (502, "provider_error")
-    upstreams.generate.assert_not_awaited()
-    assert not upstreams.requests
+    assert json.loads(upstreams.requests[0].content)["model"] == "partner-only-model"
 
 
 @pytest.mark.parametrize(

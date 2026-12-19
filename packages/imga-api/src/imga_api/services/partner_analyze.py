@@ -51,13 +51,9 @@ def _partner_errors() -> Iterator[None]:
 
 
 class _PartnerOpenRouter(OpenRouterProvider):
-    reasoning: bool | None = None
-
     async def _call_with_soft_retry(
         self, *, api_key: str, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        if self.reasoning is not None:
-            payload = {**payload, "reasoning": {"enabled": self.reasoning}}
         # The partner fallback gets one HTTP attempt within the original request deadline.
         try:
             async with httpx.AsyncClient(timeout=120.0) as client:
@@ -129,7 +125,6 @@ async def _platform_result(
     prompt: UseCasePrompt,
     user_prompt: str,
     deadline: float,
-    reasoning: bool | None = None,
 ) -> tuple[dict[str, Any], TokenUsage, str]:
     if selection is None:
         raise PartnerApiError(502, "provider_error", "llm backend not configured")
@@ -137,7 +132,6 @@ async def _platform_result(
     provider = _PartnerOpenRouter(
         api_key=key, model_name=selection.model or DEFAULT_OPENROUTER_MODEL
     )
-    provider.reasoning = reasoning
     try:
         async with asyncio.timeout_at(deadline):
             payload, raw = await _generate(provider, key, prompt, user_prompt)
@@ -178,9 +172,7 @@ async def run_use_case(
             except (LLMError, LLMProviderError, TimeoutError) as exc:
                 if not route.can_switch_after_failure(exc):
                     raise
-        result = await _platform_result(
-            route.platform, prompt, user_prompt, deadline, route.reasoning
-        )
+        result = await _platform_result(route.platform, prompt, user_prompt, deadline)
         record_platform_production(True)
         return result
 
@@ -213,7 +205,7 @@ async def stream_free_analyze(user_prompt: str) -> AsyncIterator[tuple[str, Toke
                     raise
         deadline = asyncio.get_running_loop().time() + 120
         payload, usage, _ = await _platform_result(
-            route.platform, PROMPTS["free-analyze"], user_prompt, deadline, route.reasoning
+            route.platform, PROMPTS["free-analyze"], user_prompt, deadline
         )
         answer = payload.get("answer_markdown")
         if not isinstance(answer, str) or not answer.strip():
