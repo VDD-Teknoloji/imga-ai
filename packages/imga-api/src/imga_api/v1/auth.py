@@ -16,10 +16,11 @@ kullanıcı-JWT'si kabul etmez.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, Request, status
+from fastapi import Depends, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from imga_db import set_current_tenant
 from imga_db.models import ApiTokenRecord
@@ -30,7 +31,7 @@ from imga_api.db_deps import get_admin_session
 from imga_api.security.api_tokens import token_environment
 from imga_api.services.api_tokens import ApiTokenService, TokenServiceError
 from imga_api.settings import Settings
-from imga_api.v1.errors import PartnerApiError
+from imga_api.v1.errors import TOKEN_EXPIRES_HEADER, PartnerApiError
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -60,6 +61,7 @@ def _server_environment(settings: Settings) -> Literal["live", "stg"]:
 
 async def get_partner_principal(
     request: Request,
+    response: Response,
     creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     settings: Annotated[Settings, Depends(get_settings)],
     admin_session: Annotated[AsyncSession, Depends(get_admin_session)],
@@ -85,9 +87,19 @@ async def get_partner_principal(
     except TokenServiceError as exc:
         raise _auth_failed("partner api misconfigured") from exc
 
-    row = await service.verify(admin_session, plaintext)
+    row, expired = await service.check(admin_session, plaintext)
     if row is None:
-        raise _auth_failed("invalid or revoked token")
+        # Süresi dolmuş (iptal edilmemiş) token'ı ayırt et: partner yenilemesi
+        # gerektiğini görsün. Bilinmeyen/iptal edilmiş token için ipucu yok.
+        raise _auth_failed(
+            "invalid or revoked token", hint="token_expired" if expired else None
+        )
+    # JSON yanıtlarda anahtarın bitiş anı — partner süre dolmadan yenileyebilsin.
+    # request.state kopyası, hata handler'larının kurduğu yanıtlar için.
+    expires = row.expires_at.astimezone(UTC).replace(microsecond=0)
+    token_expires_at = expires.isoformat().replace("+00:00", "Z")
+    response.headers[TOKEN_EXPIRES_HEADER] = token_expires_at
+    request.state.api_token_expires_at = token_expires_at
 
     # Principal alanlarını row HÂLÂ yüklüyken çıkar.
     if isinstance(row, ApiTokenRecord):

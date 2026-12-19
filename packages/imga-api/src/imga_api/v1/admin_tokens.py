@@ -17,14 +17,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, status
 from imga_db.models import Tenant
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.auth_deps import get_settings
 from imga_api.db_deps import get_admin_session
 from imga_api.settings import Settings
-from imga_api.services.api_tokens import ApiTokenService
+from imga_api.services.api_tokens import DEFAULT_TTL_DAYS, MAX_TTL_DAYS, ApiTokenService
 from imga_api.v1.auth import ApiPrincipal, require_ops
 from imga_api.v1.errors import PartnerApiError
 
@@ -34,11 +34,13 @@ router = APIRouter(prefix="/v1/admin/tokens", tags=["v1-admin"])
 class RotateRequest(BaseModel):
     tenant_id: str
     overlap_window_hours: int = 24
+    ttl_days: int = Field(default=DEFAULT_TTL_DAYS, ge=1, le=MAX_TTL_DAYS)
 
 
 class RotateResponse(BaseModel):
     new_token: str
     new_token_id: UUID
+    new_token_expires_at: datetime
     old_token_expires_at: datetime | None
 
 
@@ -103,11 +105,13 @@ async def rotate_token(
             tenant_id=tenant_uuid,
             label=f"rotate:{body.tenant_id}",
             overlap_hours=body.overlap_window_hours,
+            ttl_days=body.ttl_days,
         )
     # plaintext YALNIZ bu yanıtta.
     return RotateResponse(
         new_token=result.new.plaintext,
         new_token_id=result.new.token_id,
+        new_token_expires_at=result.new.expires_at,
         old_token_expires_at=result.old_token_expires_at,
     )
 

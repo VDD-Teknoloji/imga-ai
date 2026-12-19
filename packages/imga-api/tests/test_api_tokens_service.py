@@ -8,8 +8,10 @@ tenant'ı gerektirir; sonraki dilim).
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import update
 
 from imga_db.models import AdminTokenRecord
 
@@ -80,3 +82,28 @@ async def test_revoke_unknown_returns_none(admin_session) -> None:
     svc = ApiTokenService(pepper=_PEPPER, environment="staging")
     async with admin_session.begin():
         assert await svc.revoke(admin_session, uuid.uuid4()) is None
+
+
+@pytest.mark.asyncio
+async def test_expired_token_is_told_apart_from_revoked_and_unknown(admin_session) -> None:
+    svc = ApiTokenService(pepper=_PEPPER, environment="staging")
+    async with admin_session.begin():
+        minted = await svc.mint(admin_session, scope="ops", label="ops-expiry", ttl_days=1)
+        assert (await svc.check(admin_session, minted.plaintext))[1] is False
+        await admin_session.execute(
+            update(AdminTokenRecord)
+            .where(AdminTokenRecord.id == minted.token_id)
+            .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        )
+
+    async with admin_session.begin():
+        assert await svc.verify(admin_session, minted.plaintext) is None
+        assert await svc.check(admin_session, minted.plaintext) == (None, True)
+        assert await svc.check(admin_session, "imga_ops_stg_notarealtoken") == (None, False)
+        assert await svc.check(admin_session, "garbage") == (None, False)
+
+    async with admin_session.begin():
+        assert await svc.revoke(admin_session, minted.token_id, reason="test") is not None
+    # iptal edilmiş token için ipucu yok — süresi geçmiş olsa bile
+    async with admin_session.begin():
+        assert await svc.check(admin_session, minted.plaintext) == (None, False)
