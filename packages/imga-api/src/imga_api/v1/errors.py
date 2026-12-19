@@ -16,6 +16,9 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+# Kimliği doğrulanmış /v1 JSON yanıtlarında anahtarın bitiş anı (contract §3).
+TOKEN_EXPIRES_HEADER = "X-Imga-Token-Expires-At"
+
 # Contract §5 tam kod listesi.
 ERROR_CODES = frozenset(
     {
@@ -60,6 +63,14 @@ def error_body(request_id: str, err: PartnerApiError) -> dict[str, Any]:
     return {"ok": False, "request_id": request_id, "error": inner}
 
 
+def _carry_token_expiry(request: Request, resp: JSONResponse) -> None:
+    """Auth geçtikten sonra oluşan hatalarda da bitiş başlığını koru — handler'ın
+    kurduğu yanıt, dependency'nin yazdığı başlıkları taşımaz."""
+    expires_at = getattr(request.state, "api_token_expires_at", None)
+    if expires_at:
+        resp.headers[TOKEN_EXPIRES_HEADER] = expires_at
+
+
 async def partner_api_exception_handler(
     request: Request, exc: PartnerApiError
 ) -> JSONResponse:
@@ -75,6 +86,7 @@ async def partner_api_exception_handler(
     if exc.extra_headers:
         for k, v in exc.extra_headers.items():
             resp.headers[k] = v
+    _carry_token_expiry(request, resp)
     return resp
 
 
@@ -109,11 +121,13 @@ async def v1_validation_exception_handler(
     )
     resp = JSONResponse(status_code=400, content=error_body(rid, err))
     resp.headers["X-Imga-Request-Id"] = rid
+    _carry_token_expiry(request, resp)
     return resp
 
 
 __all__ = [
     "ERROR_CODES",
+    "TOKEN_EXPIRES_HEADER",
     "PartnerApiError",
     "error_body",
     "partner_api_exception_handler",

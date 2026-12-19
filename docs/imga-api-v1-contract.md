@@ -6,7 +6,7 @@
 - **§3 `X-Imga-Token-Expires-At` başlığı.** Kimliği doğrulanmış JSON yanıtlarda anahtarın bitiş anı (UTC).
 - **§4A.3 rotate.** İsteğe bağlı `ttl_days` (1–365, varsayılan 90); yanıtta `new_token_expires_at`.
 - **§5 `auth_failed`.** Süresi dolmuş, iptal edilmemiş anahtarda `error.details.hint = "token_expired"`.
-- **Sağlayıcı yolu.** Partner çağrıları OpenRouter üzerinden Gemini modeline iletilir; `meta.model` ve `processed_in` değişmedi. Alt-işleyen listesi DPA §5'te.
+- **Sağlayıcı yolu.** Canlı ortamda (2026-12-19 itibarıyla) partner çağrıları OpenRouter üzerinden Gemini modeline iletilir. Yol sunucu ayarıyla belirlenir; doğrudan Gemini de desteklenir. `meta.model` ve `processed_in` değişmedi. Alt-işleyen listesi DPA §5'te.
 
 **v1.3 değişiklikleri** (2026-07-01 son revizyon, VDD sahibi direktifi):
 - **§9 residency tablosu revize.** Hybrid strateji + TR-zorunluluk + Accept-Residency opt-out düştü. VDD tek sahibinin kararı: tüm use-case'ler `outbound` bölgesinde işlenir. Backend model olarak **Gemini** kanonik (İmga router'ı OpenAI/Anthropic'e de anahtarlayabilir — tenant config). AsakAI KVKK aydınlatma metninin kapsadığı şekilde çalışır; kullanıcı akışına ek m.9 açık rıza konmaz.
@@ -149,7 +149,7 @@ Header'lar önceden §6/§9/brief §3.4'e dağılmıştı; bu tablo tek referans
 | Header | Ortam | Değer | Bölüm |
 |---|---|---|---|
 | `X-Imga-Request-Id` | prod + staging | UUIDv4 | §3 (error correlation) |
-| `X-Imga-Token-Expires-At` | kimliği doğrulanmış JSON yanıtlar | ISO 8601 UTC (`2027-03-19T13:00:00Z`) | §8 — anahtarın bitiş anı; partner süre dolmadan yeniler |
+| `X-Imga-Token-Expires-At` | kimliği doğrulanmış JSON yanıtlar (hata yanıtları dahil; NDJSON export ve SSE hariç) | ISO 8601 UTC (`2027-03-19T13:00:00Z`) | §8 — anahtarın bitiş anı; partner süre dolmadan yeniler |
 | `X-RateLimit-Remaining` | her yanıt | integer | §6 |
 | `X-RateLimit-Reset` | her yanıt | unix_ts | §6 |
 | `X-Quota-Tokens-Remaining` | her yanıt | integer | §6 |
@@ -259,7 +259,8 @@ Admin endpoint'leri **ayrı Bearer scheme** kullanır (§8 opsBearer). Tenant to
 #### 4A.3 `POST /v1/admin/tokens/rotate` — kesintisiz rotation
 - **Auth:** opsBearer
 - **Request:** `{ tenant_id: string; overlap_window_hours?: number; ttl_days?: number }` (`overlap_window_hours` default 24, max 72; `ttl_days` 1–365, default 90)
-- **Response:** `{ new_token: string; new_token_id: string; new_token_expires_at: string; old_token_expires_at: string }`
+- **Response:** `{ new_token: string; new_token_id: string; new_token_expires_at: string; old_token_expires_at: string | null }` (`old_token_expires_at`, ömrü kısaltılacak etkin eski anahtar yoksa `null`)
+- `ttl_days` yeni anahtarın ömrüdür; overlap penceresinden kısa seçilirse yeni anahtar pencere bitmeden dolar.
 - `new_token` **yalnız bu yanıtta** açık gösterilir; sonrasında hash lookup'tan başka yol yoktur.
 - Yeni token contract §8.1 prefix şemasını izler (aynı ortam: prod token rotate → prod token, staging → staging).
 

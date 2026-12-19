@@ -31,7 +31,7 @@ from imga_api.db_deps import get_admin_session
 from imga_api.security.api_tokens import token_environment
 from imga_api.services.api_tokens import ApiTokenService, TokenServiceError
 from imga_api.settings import Settings
-from imga_api.v1.errors import PartnerApiError
+from imga_api.v1.errors import TOKEN_EXPIRES_HEADER, PartnerApiError
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -87,17 +87,19 @@ async def get_partner_principal(
     except TokenServiceError as exc:
         raise _auth_failed("partner api misconfigured") from exc
 
-    row = await service.verify(admin_session, plaintext)
+    row, expired = await service.check(admin_session, plaintext)
     if row is None:
         # Süresi dolmuş (iptal edilmemiş) token'ı ayırt et: partner yenilemesi
         # gerektiğini görsün. Bilinmeyen/iptal edilmiş token için ipucu yok.
-        expired = await service.is_expired(admin_session, plaintext)
         raise _auth_failed(
             "invalid or revoked token", hint="token_expired" if expired else None
         )
     # JSON yanıtlarda anahtarın bitiş anı — partner süre dolmadan yenileyebilsin.
+    # request.state kopyası, hata handler'larının kurduğu yanıtlar için.
     expires = row.expires_at.astimezone(UTC).replace(microsecond=0)
-    response.headers["X-Imga-Token-Expires-At"] = expires.isoformat().replace("+00:00", "Z")
+    token_expires_at = expires.isoformat().replace("+00:00", "Z")
+    response.headers[TOKEN_EXPIRES_HEADER] = token_expires_at
+    request.state.api_token_expires_at = token_expires_at
 
     # Principal alanlarını row HÂLÂ yüklüyken çıkar.
     if isinstance(row, ApiTokenRecord):

@@ -141,10 +141,12 @@ async def expired_tenant_bearer(
     async with admin_session.begin():
         await admin_session.execute(
             text(
-                "UPDATE api_tokens SET expires_at = now() - interval '1 minute' "
-                "WHERE id = CAST(:token_id AS uuid)"
+                "UPDATE api_tokens SET expires_at = :expired_at WHERE id = CAST(:token_id AS uuid)"
             ),
-            {"token_id": rotated.json()["new_token_id"]},
+            {
+                "expired_at": datetime.now(UTC) - timedelta(days=1),
+                "token_id": rotated.json()["new_token_id"],
+            },
         )
     bearer: str = rotated.json()["new_token"]
     return bearer
@@ -173,6 +175,8 @@ def test_rotate_accepts_ttl_days_and_reports_expiry(
         )
         assert rejected.status_code == 400, rejected.text
         assert rejected.json()["error"]["code"] == "invalid_input"
+        # Auth geçtikten sonraki hata yanıtı da (ops) anahtarın bitişini taşır.
+        assert "X-Imga-Token-Expires-At" in rejected.headers
 
 
 def test_tenant_response_carries_the_token_expiry(
@@ -196,7 +200,9 @@ def test_tenant_response_carries_the_token_expiry(
     monkeypatch.setattr(analyze, "run_use_case", fake_run_use_case)
     auth = {"Authorization": f"Bearer {ops_bearer}"}
     slug = _create_tenant(e2e_client, auth, created_slugs)
-    rotated = e2e_client.post(_ROTATE, headers=auth, json={"tenant_id": slug}).json()
+    rotated = e2e_client.post(
+        _ROTATE, headers=auth, json={"tenant_id": slug, "ttl_days": 200}
+    ).json()
 
     answered = e2e_client.post(
         _ANALYZE,
@@ -207,6 +213,8 @@ def test_tenant_response_carries_the_token_expiry(
     shown = datetime.fromisoformat(answered.headers["X-Imga-Token-Expires-At"])
     issued = datetime.fromisoformat(rotated["new_token_expires_at"])
     assert abs(shown - issued) < timedelta(seconds=1)
+    # Başlık kayıtlı satırdan gelir: 200 günlük ömür gerçekten saklanmış.
+    assert timedelta(days=199, hours=23) < shown - datetime.now(UTC) < timedelta(days=200)
 
 
 def test_expired_tenant_token_is_named_in_the_401(

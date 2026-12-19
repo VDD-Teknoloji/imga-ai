@@ -152,23 +152,23 @@ class ApiTokenService:
     ) -> TokenRow | None:
         """Aktif token satırını döndür ya da None (yok/revoked/expired/önek
         tanınmaz). ``session`` BYPASSRLS (imga_admin) olmalı."""
-        row = await self._lookup(session, plaintext)
-        if row is None or row.revoked_at is not None:
-            return None
-        if row.expires_at <= datetime.now(UTC):
-            return None
+        row, _expired = await self.check(session, plaintext)
         return row
 
-    async def is_expired(self, session: AsyncSession, plaintext: str) -> bool:
-        """True yalnız bu token'ın satırı varsa, iptal edilmemişse ve süresi
-        dolmuşsa. 401'de ``token_expired`` ipucu için; bilinmeyen ya da iptal
-        edilmiş token hakkında bilgi vermez."""
+    async def check(
+        self, session: AsyncSession, plaintext: str
+    ) -> tuple[TokenRow | None, bool]:
+        """Tek sorguyla ``(aktif satır | None, süresi_doldu)``.
+
+        ``süresi_doldu`` yalnız satır varsa, iptal edilmemişse ve süresi
+        geçmişse True — 401'de ``token_expired`` ipucu için. Bilinmeyen ya da
+        iptal edilmiş token hakkında bilgi vermez."""
         row = await self._lookup(session, plaintext)
-        return (
-            row is not None
-            and row.revoked_at is None
-            and row.expires_at <= datetime.now(UTC)
-        )
+        if row is None or row.revoked_at is not None:
+            return None, False
+        if row.expires_at <= datetime.now(UTC):
+            return None, True
+        return row, False
 
     async def _lookup(
         self, session: AsyncSession, plaintext: str
