@@ -228,24 +228,16 @@ function DashboardInner() {
     date_to: filters.date_to,
     include_flagged: includeFlagged || undefined,
   });
-  // 2026-10-14 (migration 0052) — yolculuk hunisi; experience'tan farklı
-  // olarak uç batch_job_id'yi de kabul eder, yükleme filtresi işler.
-  const journey = useJourneyDistribution({
-    date_from: filters.date_from,
-    date_to: filters.date_to,
-    batch_job_id: filters.batch_job_id,
-    include_flagged: includeFlagged || undefined,
-  });
-  // F1 (2026-09-02) — DataQualityCoach + FailingProcessesCard'ın ikisi
-  // de aynı /reviews/summary verisini kullanıyor; tek çağrı burada,
-  // aşağı prop olarak akar (iki ayrı hook çağrısı aynı queryKey'i
-  // tetiklerdi — "reuse by prop" görev notu).
+  const journey = useJourneyDistribution(queryFilters);
   const reviewSummary = useReviewSummary({
     date_from: filters.date_from,
     date_to: filters.date_to,
   });
 
   const sentimentCounts = toSentimentCounts(dist.data);
+  const emptyKey = batchJobId
+    ? "dashboard.executiveHero.batchEmpty"
+    : "dashboard.executiveHero.windowEmpty";
   // hasAnyData filtreye duyarsız olmalı (boş-pencere ≠ boş-tenant);
   // filtreli overview'da sentiment.total artık pencereli, last_data_at
   // ise tüm-zamanlar — ayrımı o yapar.
@@ -254,11 +246,12 @@ function DashboardInner() {
   // 24 saat kuralı: yalnız yükleme yetkisi olan roller için (viewer
   // yükleyemez — backend 403; ona bu çağrıyı yapmak anlamsız).
   const lastDataAt = overview.data?.last_data_at ?? null;
+  const reportDate = new Date();
   const uploadFirst =
     canWrite &&
     overview.data !== undefined &&
     (lastDataAt === null ||
-      Date.now() - new Date(lastDataAt).getTime() > UPLOAD_FIRST_THRESHOLD_MS);
+      reportDate.getTime() - new Date(lastDataAt).getTime() > UPLOAD_FIRST_THRESHOLD_MS);
   // Hiç veri yüklenmemiş kurum, 24 saattir sessiz kalmış kurumdan ayrı
   // bir karşılama metni alır (uploadFirst.title yerine titleNew).
   const neverUploaded = lastDataAt === null;
@@ -269,6 +262,23 @@ function DashboardInner() {
     year: "numeric",
     weekday: "long",
   });
+
+  const formatDay = (day: string | undefined) =>
+    (day ? new Date(`${day}T00:00:00`) : reportDate).toLocaleDateString(
+      locale === "en" ? "en-US" : "tr-TR",
+      {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      },
+    );
+  const period =
+    filters.date_from || filters.date_to
+      ? t("dashboard.period.range", {
+          from: filters.date_from ? formatDay(filters.date_from) : "…",
+          to: formatDay(filters.date_to),
+        })
+      : undefined;
 
   const tenantName = activeContext?.tenant_name ?? t("dashboard.home.noTenant");
   const firstName = user?.full_name?.split(" ")[0] ?? "";
@@ -288,7 +298,7 @@ function DashboardInner() {
         </div>
         {/* Rapor tarihi. SSG/client farkı olabilir; uyarıyı bastır. */}
         <p className="text-muted-foreground text-sm tabular-nums" suppressHydrationWarning>
-          {dateFormatter.format(new Date())}
+          {dateFormatter.format(reportDate)}
         </p>
       </header>
 
@@ -319,27 +329,35 @@ function DashboardInner() {
           <ExecutiveHero
             sentiment={sentimentCounts}
             trend={data?.trend}
-            isLoading={isLoading || dist.isLoading}
+            isLoading={isLoading || dist.isLoading || dist.isPlaceholderData}
             hasAnyData={hasAnyData}
-            batchFilterActive={batchJobId !== ""}
+            emptyMessage={{ title: t(`${emptyKey}.title`), desc: t(`${emptyKey}.desc`) }}
+            escalationCount={
+              reviewSummary.isLoading || reviewSummary.isError
+                ? 0
+                : (reviewSummary.data?.content_types?.escalation ?? 0)
+            }
             dateFrom={filters.date_from}
             dateTo={filters.date_to}
             canWrite={canWrite}
             hideOwnUpload={uploadFirst}
-            avgSentimentScore={reviewSummary.data?.avg_sentiment_score}
-            includeFlagged={includeFlagged}
           />
 
           {/* NEDEN — en çok şikayet edilen ≤3 kategori + kök neden +
               aksiyon. Sayfanın aktif dönemi taşınır; yeni bir filtre
               eklenmiyor. RootCauseCards kendi rise-in'ini uygular. */}
-          <RootCauseCards filters={filters} categories={byCategory.data} />
+          <RootCauseCards
+            filters={filters}
+            categories={byCategory.data}
+            period={period ?? t("dashboard.period.last90")}
+          />
 
           {/* GRAFİKLER — kategori×duygu + deneyim dağılımı. */}
           <div className="rise-in" style={{ animationDelay: "120ms" }}>
             <CategorySentimentBreakdown
               data={byCategory.data}
-              isLoading={byCategory.isLoading}
+              period={period ?? t("dashboard.period.allTime")}
+              isLoading={byCategory.isLoading || byCategory.isPlaceholderData}
               filters={queryFilters}
             />
           </div>
@@ -352,9 +370,7 @@ function DashboardInner() {
             <JourneyFunnelCard
               data={journey.data}
               isLoading={journey.isLoading}
-              drilldownParams={
-                filters.batch_job_id ? { batch_job_id: filters.batch_job_id } : undefined
-              }
+              filters={queryFilters}
             />
           </div>
         </div>

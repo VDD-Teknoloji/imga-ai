@@ -5,8 +5,8 @@
 // Ana sayfanın eski hali sayıları önce, nedeni sonra gösteriyordu
 // (grafikler → aksiyon). Ürün sahibi isteği: yönetici önce "neden?"
 // ve "ne yapmalıyım?" sorularının cevabını görsün, sayılar altta
-// dursun. Bu bileşen ExecutiveHero'nun hemen altında en yüksek
-// negatif paya sahip ≤3 ana kategoriyi + (varsa) en son üretilmiş
+// dursun. Bu bileşen ExecutiveHero'nun hemen altında en çok olumsuz
+// yorum alan ≤3 ana kategoriyi + (varsa) en son üretilmiş
 // kök neden analizini gösterir — TopProblems'ın "sıra + kategori +
 // kanıt + drilldown" idiomunu izler, PriorityAction'ın "önce hüküm,
 // sonra detay" tonunu taşır. Sakin ışıklı kart; glow/pulse yok.
@@ -14,13 +14,12 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, ChevronDown, ChevronRight, Info, Sparkles, Target } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronRight, Sparkles, Target } from "lucide-react";
 import { toast } from "sonner";
 
 import { SectionHeading } from "@/components/dashboard/section-heading";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCreateActionItem } from "@/hooks/use-action-items";
 import { useMounted } from "@/hooks/use-count-up";
 import { useRoleFlags } from "@/hooks/use-role-flags";
@@ -42,9 +41,11 @@ import {
 import { useTranslation } from "@/lib/i18n/use-translation";
 import { localizePlaceholders, maskPii, searchableQuoteFragment } from "@/lib/pii-mask";
 import { formatDateTr, relativeTimeTr } from "@/lib/relative-time";
+import { turkishPossessiveSuffix } from "@/lib/satisfaction";
 import type { ActionItemPriority, SentimentByCategoryResponse } from "@/lib/types";
 
 interface Props {
+  period: string;
   /** Sayfanın aktif dönemi — RootCause overview çağrısı VE her kartın
    *  "Kanıtı gör" / üretim isteği bunu taşır. Yeni bir filtre eklenmiyor
    *  (mevcut window/date filtresinin aynısı). */
@@ -57,7 +58,7 @@ interface Props {
   categories: SentimentByCategoryResponse | undefined;
 }
 
-export function RootCauseCards({ filters, categories }: Props) {
+export function RootCauseCards({ filters, categories, period }: Props) {
   const { t } = useTranslation();
   const overview = useRootCauseOverview(filters, 3);
   const { isSuperAdmin } = useRoleFlags();
@@ -93,7 +94,15 @@ export function RootCauseCards({ filters, categories }: Props) {
 
   return (
     <section aria-label={t("dashboard.rootCauseCards.aria")}>
-      <SectionHeading title={t("dashboard.rootCauseCards.title")} icon={Target} />
+      <SectionHeading
+        title={t(
+          cards.length === 3
+            ? "dashboard.rootCauseCards.titleThree"
+            : "dashboard.rootCauseCards.title",
+        )}
+        description={period}
+        icon={Target}
+      />
 
       {/* generating: arka planda kuyruklanmış üretim sürüyor — kartlar
           varsa gizlenmez, üstlerinde sakin bir ilerleme şeridi belirir
@@ -432,91 +441,48 @@ function CategoryIconBadge({ code }: { code: string }) {
   );
 }
 
-/** ExecutiveHero.ScoreInfoTip ile aynı desen — küçük "i" tetikleyicisi +
- *  hover/focus balonu. Burada paydayı (window_negative_total) açıklar. */
-function ShareInfoTip({ text }: { text: string }) {
-  const { t } = useTranslation();
-  return (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger
-          aria-label={t("dashboard.rootCauseCards.shareInfoAria")}
-          className="text-muted-foreground/70 hover:text-foreground inline-flex cursor-help items-center transition-colors"
-        >
-          <Info className="size-3.5" aria-hidden />
-        </TooltipTrigger>
-        <TooltipContent className="max-w-72 leading-relaxed">{text}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  );
-}
-
-/** Kartın sağ üst payı rozeti. Kök neden scout'unun kontratı: backend
- *  window_negative_total/window_from/window_to gönderiyorsa gerçek
- *  paydayı ("2.189 / 3.267 olumsuz") + payda + istisnaları açıklayan
- *  bir tooltip gösterir; alanlar henüz gelmiyorsa (eski sunucu, paralel
- *  deploy) eski opak kopyaya sessizce düşer — yarım bir kart göstermek
- *  yerine (görev talimatı: "fall back to the old copy"). n<5 kuralı
- *  (yüzde tek başına yanıltıcı) her iki dalda da aynen korunur. */
-function SharePill({
-  card,
-  filters,
-}: {
-  card: RootCauseOverviewCard;
-  filters: RootCauseOverviewFilters;
-}) {
+function CategoryCounts({ card }: { card: RootCauseOverviewCard }) {
   const { t, locale } = useTranslation();
   const numberLocale = locale === "en" ? "en-US" : "tr-TR";
-  const pillClass =
-    "rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-700 tabular-nums dark:bg-red-950/40 dark:text-red-300";
-
-  if (card.negative_count < 5) {
+  const {
+    negative_count: negative,
+    window_negative_total: allNegative,
+    category_total: categoryTotal,
+  } = card;
+  const count = negative.toLocaleString(numberLocale);
+  if (!allNegative || !categoryTotal) {
     return (
-      <span className={pillClass}>
-        {t("dashboard.rootCauseCards.shareChipCountOnly", {
-          count: card.negative_count.toLocaleString(numberLocale),
-        })}
-      </span>
+      <p className="mt-2 text-sm tabular-nums">
+        {t(
+          negative === 1 ? "dashboard.rootCauseCards.countOne" : "dashboard.rootCauseCards.count",
+          { count },
+        )}
+      </p>
     );
   }
 
-  const pct = Math.round(card.share_pct);
-  const count = card.negative_count.toLocaleString(numberLocale);
-  const hasWindow =
-    card.window_negative_total !== undefined &&
-    Boolean(card.window_from) &&
-    Boolean(card.window_to);
-
-  if (!hasWindow) {
-    return (
-      <span className={pillClass}>{t("dashboard.rootCauseCards.shareChip", { pct, count })}</span>
-    );
-  }
-
-  const total = card.window_negative_total!.toLocaleString(numberLocale);
-  const windowDays = Math.round(
-    (new Date(card.window_to!).getTime() - new Date(card.window_from!).getTime()) / 86_400_000,
-  );
-  // filters.date_from doluysa sayfa özel bir aralık/preset üzerinde —
-  // pencere tamamen backend'in sessiz 90-günlük varsayılanından
-  // GELMİYOR, bu yüzden "son N günde" değil açık tarih aralığı denir.
-  const tooltipText = filters.date_from
-    ? t("dashboard.rootCauseCards.shareTooltipRange", {
-        from: formatDateTr(card.window_from!),
-        to: formatDateTr(card.window_to!),
-        total,
-        count,
-        pct,
-      })
-    : t("dashboard.rootCauseCards.shareTooltipDefault", { days: windowDays, total, count, pct });
-
+  const pct = Math.round((negative * 100) / allNegative);
+  const countSuffix = turkishPossessiveSuffix(negative);
   return (
-    <span className="inline-flex items-center gap-1">
-      <span className={pillClass}>
-        {t("dashboard.rootCauseCards.shareChipWithTotal", { count, total, pct })}
-      </span>
-      <ShareInfoTip text={tooltipText} />
-    </span>
+    <div className="mt-2 space-y-0.5 text-sm tabular-nums">
+      <p>
+        {t("dashboard.rootCauseCards.windowShare", {
+          pct: pct.toLocaleString(numberLocale),
+          pctSuffix: turkishPossessiveSuffix(pct),
+          total: allNegative.toLocaleString(numberLocale),
+          count,
+          countSuffix,
+        })}
+      </p>
+      <p className="text-muted-foreground">
+        {t("dashboard.rootCauseCards.categoryShare", {
+          total: categoryTotal.toLocaleString(numberLocale),
+          count,
+          countSuffix,
+          pct: Math.round((negative * 100) / categoryTotal).toLocaleString(numberLocale),
+        })}
+      </p>
+    </div>
   );
 }
 
@@ -662,7 +628,7 @@ function RootCauseCardTile({
       className="text-foreground/70 hover:text-foreground inline-flex items-center gap-1.5 text-sm font-semibold transition-colors"
     >
       {t("dashboard.rootCauseCards.evidenceLink", {
-        n: card.negative_count.toLocaleString("tr-TR"),
+        n: card.negative_count.toLocaleString(locale === "en" ? "en-US" : "tr-TR"),
       })}
       <ArrowRight className="size-4" aria-hidden />
     </Link>
@@ -673,13 +639,11 @@ function RootCauseCardTile({
       className="rise-in shadow-soft bg-card ring-foreground/5 flex flex-col rounded-3xl p-5 ring-1 md:p-6"
       style={{ animationDelay: `${index * 70}ms` }}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <CategoryIconBadge code={card.primary_category_code} />
-          <p className="truncate text-sm font-semibold">{label}</p>
-        </div>
-        <SharePill card={card} filters={filters} />
+      <div className="flex min-w-0 items-center gap-2.5">
+        <CategoryIconBadge code={card.primary_category_code} />
+        <p className="truncate text-sm font-semibold">{label}</p>
       </div>
+      <CategoryCounts card={card} />
       <ShareBar card={card} />
 
       {analysis && firstCause ? (

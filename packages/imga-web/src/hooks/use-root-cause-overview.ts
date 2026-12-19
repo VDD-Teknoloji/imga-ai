@@ -2,8 +2,8 @@
 
 // Sprint 13.2 — ana sayfa "kök neden önce" kartları.
 //
-// GET /tenants/me/insights/root-cause/overview: en yüksek negatif
-// paya sahip ≤3 ana kategori + (varsa) o kategori için en son üretilmiş
+// GET /tenants/me/insights/root-cause/overview: en çok olumsuz yorum
+// alan ≤3 ana kategori + (varsa) o kategori için en son üretilmiş
 // kök neden analizi — TEK round-trip (use-executive-overview.ts ile
 // aynı "sayfa açılışında tek çağrı" ilkesi).
 //
@@ -13,14 +13,10 @@
 // `causes` (payload.root_causes değil), `affected_surface` /
 // `suggested_action` nullable — kontrat üretim öncesi (can_generate
 // true, analysis null) kartlarla aynı endpoint'i paylaşıyor.
-//
-// date_from/date_to burada YYYY-MM-DD ham taşınır (ISO'ya genişletilmez)
-// — backend `date` tipli query param bekliyor (tenant_insights.py'deki
-// GET /root-cause ile aynı desen; use-executive-overview.ts'teki ISO
-// genişletmesi BURAYA uygulanmaz).
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
+import { buildReviewFilterParams } from "@/hooks/use-reviews";
 import { apiRequest } from "@/lib/api-client";
 
 export interface RootCauseOverviewCauseItem {
@@ -55,6 +51,7 @@ export interface RootCauseOverviewAnalysis {
 export interface RootCauseOverviewCard {
   primary_category_code: string;
   negative_count: number;
+  category_total: number;
   share_pct: number;
   /** null: kategori için henüz otomatik alt kategori seçilmedi —
    *  `can_generate` de bu durumda false olur (üretim hedefsiz). */
@@ -69,8 +66,6 @@ export interface RootCauseOverviewCard {
    *  `generating?`/`last_error?` ile aynı gerekçeyle opsiyonel: web + api
    *  bağımsız deploy edilir, eski sunucu bu alanları hiç göndermeyebilir. */
   window_negative_total?: number;
-  /** YYYY-MM-DD, backend `date` tipiyle aynı ham biçim (bu dosyanın
-   *  üstündeki date_from/date_to notuyla aynı — ISO'ya genişletilmez). */
   window_from?: string | null;
   window_to?: string | null;
   /** Bugün tek değer taşır: "window_negatives_all" — ileride başka bir
@@ -98,9 +93,11 @@ export interface RootCauseOverviewFilters {
 }
 
 export function useRootCauseOverview(filters: RootCauseOverviewFilters = {}, limit = 3) {
-  const params = new URLSearchParams();
-  if (filters.date_from) params.set("date_from", filters.date_from);
-  if (filters.date_to) params.set("date_to", filters.date_to);
+  // Overview datetime alır. Grafikle aynı yerel gün başı ve sonunu gönder.
+  const params = buildReviewFilterParams({
+    date_from: filters.date_from,
+    date_to: filters.date_to,
+  });
   params.set("limit", String(limit));
   const query = params.toString();
   return useQuery<RootCauseOverviewResponse>({
@@ -110,7 +107,6 @@ export function useRootCauseOverview(filters: RootCauseOverviewFilters = {}, lim
     queryFn: () =>
       apiRequest<RootCauseOverviewResponse>(`/tenants/me/insights/root-cause/overview?${query}`),
     staleTime: 60_000,
-    placeholderData: keepPreviousData,
     // generating true iken 5sn'de bir yoklar — arka plan üretimi bitince
     // (generating false) durur (use-reports.ts'teki useReportJob ile aynı
     // idiom: query.state.data üzerinden karar, ayrı bir state yok).

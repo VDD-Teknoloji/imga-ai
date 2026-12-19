@@ -4,7 +4,8 @@ import type { Bundle } from "./types";
 export const analyze: Bundle = {
   tr: {
     "analyze.trendyol.title": "Trendyol'dan Çek",
-    "analyze.trendyol.subtitle": "Mağazanızın sorularını, iade taleplerini ve ürün değerlendirmelerini toplu analize aktarın.",
+    "analyze.trendyol.subtitle":
+      "Mağazanızın sorularını, iade taleplerini ve ürün değerlendirmelerini toplu analize aktarın.",
     "analyze.trendyol.selectTenant": "Trendyol bağlantısını görmek için bir Kurum seçin.",
     "analyze.trendyol.connection": "Satıcı bağlantısı",
     "analyze.trendyol.seller": "Satıcı numarası",
@@ -12,19 +13,24 @@ export const analyze: Bundle = {
     "analyze.trendyol.key": "API Key",
     "analyze.trendyol.secret": "API Secret",
     "analyze.trendyol.connected": "Bağlı",
-    "analyze.trendyol.connectHelp": "Kurumunuzun Trendyol mağazasını bağlamak için satıcı bilgilerini girin.",
-    "analyze.trendyol.askAdmin": "Mağaza henüz bağlı değil. Bağlantıyı kurması için Kurum yöneticinize başvurun.",
+    "analyze.trendyol.connectHelp":
+      "Kurumunuzun Trendyol mağazasını bağlamak için satıcı bilgilerini girin.",
+    "analyze.trendyol.askAdmin":
+      "Mağaza henüz bağlı değil. Bağlantıyı kurması için Kurum yöneticinize başvurun.",
     "analyze.trendyol.daily": "Otomatik günlük çekim",
-    "analyze.trendyol.confirmSchedule": "Günlük çekim ayarını kaydetmek için bu mağazanın API Key ve API Secret bilgilerini yeniden girin.",
+    "analyze.trendyol.confirmSchedule":
+      "Günlük çekim ayarını kaydetmek için bu mağazanın API Key ve API Secret bilgilerini yeniden girin.",
     "analyze.trendyol.save": "Bağlantıyı kaydet",
     "analyze.trendyol.saveChange": "Değişikliği kaydet",
     "analyze.trendyol.saving": "Kaydediliyor…",
     "analyze.trendyol.cancel": "Vazgeç",
     "analyze.trendyol.remove": "Bağlantıyı kaldır",
-    "analyze.trendyol.removeConfirm": "Bu mağazanın bağlantısı kaldırılsın mı? Günlük çekim durur. Daha önce aktarılan yorumlar korunur.",
+    "analyze.trendyol.removeConfirm":
+      "Bu mağazanın bağlantısı kaldırılsın mı? Günlük çekim durur. Daha önce aktarılan yorumlar korunur.",
     "analyze.trendyol.confirmRemove": "Kaldır",
     "analyze.trendyol.fetchTitle": "Soruları ve iadeleri çek",
-    "analyze.trendyol.fetchHelp": "Yeni kayıtlar toplu analize gönderilir. Bu çekimde otomatik Ticket açılmaz.",
+    "analyze.trendyol.fetchHelp":
+      "Yeni kayıtlar toplu analize gönderilir. Bu çekimde otomatik Ticket açılmaz.",
     "analyze.trendyol.kinds": "Çekilecek kayıtlar",
     "analyze.trendyol.questions": "Ürün soruları",
     "analyze.trendyol.claims": "İade talepleri",
@@ -34,8 +40,10 @@ export const analyze: Bundle = {
     "analyze.trendyol.starting": "Başlatılıyor…",
     "analyze.trendyol.fileTitle": "Ürün değerlendirmelerini yükle",
     "analyze.trendyol.fileLabel": "Değerlendirme dosyası",
-    "analyze.trendyol.fileHelp": "Trendyol Satıcı Paneli’nde Değerlendirmeler ekranını açın. Dışa aktardığınız CSV veya XLSX dosyasını seçin (en fazla 5 MiB).",
-    "analyze.trendyol.noReviewsApi": "Trendyol ürün yorumları için bir API ucu sunmadığından bu yorumlar dosyadan alınır.",
+    "analyze.trendyol.fileHelp":
+      "Trendyol Satıcı Paneli’nde Değerlendirmeler ekranını açın. Dışa aktardığınız CSV veya XLSX dosyasını seçin (en fazla 5 MiB).",
+    "analyze.trendyol.noReviewsApi":
+      "Trendyol ürün yorumları için bir API ucu sunmadığından bu yorumlar dosyadan alınır.",
     "analyze.trendyol.upload": "Dosyayı yükle",
     "analyze.trendyol.uploading": "Yükleniyor…",
     "analyze.trendyol.progress": "Çekim durumu",
@@ -48,7 +56,8 @@ export const analyze: Bundle = {
     "analyze.trendyol.partial": "Verilerin bir kısmı alınabildi. Alınan kayıtlar işlendi.",
     "analyze.trendyol.partial.questions": "Ürün sorularının tamamı alınamadı.",
     "analyze.trendyol.partial.claims": "İade taleplerinin tamamı alınamadı.",
-    "analyze.trendyol.truncated": "Çekim kayıt sınırına ulaştı. Seçilen dönemdeki bazı kayıtlar bu çekimin dışında kaldı.",
+    "analyze.trendyol.truncated":
+      "Çekim kayıt sınırına ulaştı. Seçilen dönemdeki bazı kayıtlar bu çekimin dışında kaldı.",
     "analyze.trendyol.delivered": "Yeni kayıtlar toplu analize gönderildi.",
     "analyze.trendyol.continue": "Toplu yüklemeye git",
     "analyze.trendyol.newImport": "Yeni çekim",
@@ -63,21 +72,32 @@ export const analyze: Bundle = {
     "analyze.trendyol.status.done": "Tamamlandı",
     "analyze.trendyol.status.empty": "Yeni kayıt yok",
     "analyze.trendyol.status.failed": "Çekim başarısız",
-    "analyze.trendyol.error.trendyol_auth_failed": "Trendyol kimlik bilgilerini doğrulayamadı. Satıcı numarasını, API Key ve API Secret bilgilerini kontrol edin.",
-    "analyze.trendyol.error.trendyol_forbidden": "Trendyol erişime izin vermedi. Satıcı hesabının entegrasyon yetkilerini kontrol edin.",
-    "analyze.trendyol.error.trendyol_rate_limited": "Trendyol istek sınırına ulaşıldı. Bir süre bekleyip yeniden deneyin.",
-    "analyze.trendyol.error.trendyol_unavailable": "Trendyol şu anda yanıt vermiyor. Daha sonra yeniden deneyin.",
-    "analyze.trendyol.error.trendyol_bad_file": "Dosya okunamadı. Satıcı Paneli’nden dışa aktarılan, boş olmayan ve en fazla 5 MiB boyutunda bir CSV veya XLSX dosyası seçin.",
-    "analyze.trendyol.error.no_new_records": "Seçilen kayıtlarda analize eklenecek yeni bir kayıt bulunamadı.",
+    "analyze.trendyol.error.trendyol_auth_failed":
+      "Trendyol kimlik bilgilerini doğrulayamadı. Satıcı numarasını, API Key ve API Secret bilgilerini kontrol edin.",
+    "analyze.trendyol.error.trendyol_forbidden":
+      "Trendyol erişime izin vermedi. Satıcı hesabının entegrasyon yetkilerini kontrol edin.",
+    "analyze.trendyol.error.trendyol_rate_limited":
+      "Trendyol istek sınırına ulaşıldı. Bir süre bekleyip yeniden deneyin.",
+    "analyze.trendyol.error.trendyol_unavailable":
+      "Trendyol şu anda yanıt vermiyor. Daha sonra yeniden deneyin.",
+    "analyze.trendyol.error.trendyol_bad_file":
+      "Dosya okunamadı. Satıcı Paneli’nden dışa aktarılan, boş olmayan ve en fazla 5 MiB boyutunda bir CSV veya XLSX dosyası seçin.",
+    "analyze.trendyol.error.no_new_records":
+      "Seçilen kayıtlarda analize eklenecek yeni bir kayıt bulunamadı.",
     "analyze.trendyol.error.invalid_request": "İstek geçersiz. Girdiğiniz bilgileri kontrol edin.",
-    "analyze.trendyol.error.connection_not_found": "Satıcı bağlantısı bulunamadı. Bağlantı durumunu kontrol edin.",
+    "analyze.trendyol.error.connection_not_found":
+      "Satıcı bağlantısı bulunamadı. Bağlantı durumunu kontrol edin.",
     "analyze.trendyol.error.run_not_found": "Bu çalıştırma bulunamadı.",
-    "analyze.trendyol.error.sync_busy": "Bu mağaza için bir çekim sürüyor. Son çalıştırmalardan ilerlemeyi izleyebilirsiniz.",
+    "analyze.trendyol.error.sync_busy":
+      "Bu mağaza için bir çekim sürüyor. Son çalıştırmalardan ilerlemeyi izleyebilirsiniz.",
     "analyze.trendyol.error.connection_removed": "Mağaza bağlantısı kaldırıldığı için çekim durdu.",
-    "analyze.trendyol.error.credential_changed": "Mağazanın bağlantı bilgileri değiştiği için çekim durdu. Güncel bilgilerle yeni bir çekim başlatın.",
-    "analyze.trendyol.error.sync_failed": "Veriler işlenirken çekim başarısız oldu. Yeniden deneyin.",
+    "analyze.trendyol.error.credential_changed":
+      "Mağazanın bağlantı bilgileri değiştiği için çekim durdu. Güncel bilgilerle yeni bir çekim başlatın.",
+    "analyze.trendyol.error.sync_failed":
+      "Veriler işlenirken çekim başarısız oldu. Yeniden deneyin.",
     "analyze.trendyol.error.batch_missing": "Bu çekime ait toplu analiz işi bulunamadı.",
-    "analyze.trendyol.error.batch_not_completed": "Bu çekime ait toplu analiz tamamlanamadı. Ayrıntıları toplu yükleme geçmişinden kontrol edin.",
+    "analyze.trendyol.error.batch_not_completed":
+      "Bu çekime ait toplu analiz tamamlanamadı. Ayrıntıları toplu yükleme geçmişinden kontrol edin.",
     "analyze.trendyol.error.unknown": "İşlem tamamlanamadı. Lütfen yeniden deneyin.",
     // --- Manuel Analiz (analyze/page.tsx) ---
     "analyze.manual.title": "Yorum Analiz Et",
@@ -221,9 +241,8 @@ export const analyze: Bundle = {
     // --- Twitter'dan Çek (analyze/twitter/page.tsx) ---
     "analyze.twitter.back": "Toplu Yükleme",
     "analyze.twitter.title": "Twitter'dan Çek",
-    "analyze.twitter.journeyTitle": "Twitter yorumlarında müşteri aşaması",
     "analyze.twitter.journeyHelp":
-      "Daha önce çekilen gönderilerin yazarları markayla ilişkinin hangi noktasında? Gönderiler yazar kimliği taşımaz (KVKK); aşama gönderi metninden, yorum başına belirlenir. Satırlar arşivde o aşamadaki Twitter yorumlarını açar.",
+      "Twitter yorumları yazar kimliği taşımaz (KVKK). Adımı gönderinin metnine göre belirleriz.",
     "analyze.manual.journey": "Yolculuk aşaması",
     "analyze.manual.journeyNone": "Belirlenemedi",
     "analyze.twitter.subtitle":
@@ -311,7 +330,8 @@ export const analyze: Bundle = {
     "analyze.history.retry": "Tekrar Dene",
     "analyze.history.retryQueued": "Yükleme kuyruğa alındı — kaldığı satırdan devam edecek.",
     "analyze.history.retryFailed": "Tekrar deneme başarısız.",
-    "analyze.history.retryConnector": "Bu analiz bir veri bağlantısından geldi ve elle yeniden denenemez. Eksik kalan kayıtlar bir sonraki çekimde yeniden alınır.",
+    "analyze.history.retryConnector":
+      "Bu analiz bir veri bağlantısından geldi ve elle yeniden denenemez. Eksik kalan kayıtlar bir sonraki çekimde yeniden alınır.",
     "analyze.history.col.date": "Tarih",
     "analyze.history.col.file": "Dosya",
     "analyze.history.col.rows": "Satır",
@@ -396,7 +416,8 @@ export const analyze: Bundle = {
   },
   en: {
     "analyze.trendyol.title": "Import from Trendyol",
-    "analyze.trendyol.subtitle": "Send your store’s questions, return claims and product reviews to batch analysis.",
+    "analyze.trendyol.subtitle":
+      "Send your store’s questions, return claims and product reviews to batch analysis.",
     "analyze.trendyol.selectTenant": "Select an organization to view its Trendyol connection.",
     "analyze.trendyol.connection": "Seller connection",
     "analyze.trendyol.seller": "Seller ID",
@@ -404,19 +425,24 @@ export const analyze: Bundle = {
     "analyze.trendyol.key": "API Key",
     "analyze.trendyol.secret": "API Secret",
     "analyze.trendyol.connected": "Connected",
-    "analyze.trendyol.connectHelp": "Enter the seller credentials to connect your organization’s Trendyol store.",
-    "analyze.trendyol.askAdmin": "No store is connected yet. Ask your organization administrator to connect one.",
+    "analyze.trendyol.connectHelp":
+      "Enter the seller credentials to connect your organization’s Trendyol store.",
+    "analyze.trendyol.askAdmin":
+      "No store is connected yet. Ask your organization administrator to connect one.",
     "analyze.trendyol.daily": "Automatic daily import",
-    "analyze.trendyol.confirmSchedule": "Enter this store’s API Key and API Secret again to save the daily import setting.",
+    "analyze.trendyol.confirmSchedule":
+      "Enter this store’s API Key and API Secret again to save the daily import setting.",
     "analyze.trendyol.save": "Save connection",
     "analyze.trendyol.saveChange": "Save change",
     "analyze.trendyol.saving": "Saving…",
     "analyze.trendyol.cancel": "Cancel",
     "analyze.trendyol.remove": "Remove connection",
-    "analyze.trendyol.removeConfirm": "Remove this store’s connection? Daily imports will stop. Previously imported reviews will remain available.",
+    "analyze.trendyol.removeConfirm":
+      "Remove this store’s connection? Daily imports will stop. Previously imported reviews will remain available.",
     "analyze.trendyol.confirmRemove": "Remove",
     "analyze.trendyol.fetchTitle": "Import questions and return claims",
-    "analyze.trendyol.fetchHelp": "New records go to batch analysis. This import does not open Tickets automatically.",
+    "analyze.trendyol.fetchHelp":
+      "New records go to batch analysis. This import does not open Tickets automatically.",
     "analyze.trendyol.kinds": "Records to import",
     "analyze.trendyol.questions": "Product questions",
     "analyze.trendyol.claims": "Return claims",
@@ -426,8 +452,10 @@ export const analyze: Bundle = {
     "analyze.trendyol.starting": "Starting…",
     "analyze.trendyol.fileTitle": "Upload product reviews",
     "analyze.trendyol.fileLabel": "Review file",
-    "analyze.trendyol.fileHelp": "Open Reviews in the Trendyol Seller Panel. Select the CSV or XLSX file you exported (up to 5 MiB).",
-    "analyze.trendyol.noReviewsApi": "Trendyol does not offer an API endpoint for product reviews, so these reviews are imported from a file.",
+    "analyze.trendyol.fileHelp":
+      "Open Reviews in the Trendyol Seller Panel. Select the CSV or XLSX file you exported (up to 5 MiB).",
+    "analyze.trendyol.noReviewsApi":
+      "Trendyol does not offer an API endpoint for product reviews, so these reviews are imported from a file.",
     "analyze.trendyol.upload": "Upload file",
     "analyze.trendyol.uploading": "Uploading…",
     "analyze.trendyol.progress": "Import progress",
@@ -437,10 +465,12 @@ export const analyze: Bundle = {
     "analyze.trendyol.pollError": "Could not get the latest status. Trying again shortly.",
     "analyze.trendyol.newCount": "New records",
     "analyze.trendyol.skippedCount": "Previously imported",
-    "analyze.trendyol.partial": "Only part of the data could be retrieved. The available records were processed.",
+    "analyze.trendyol.partial":
+      "Only part of the data could be retrieved. The available records were processed.",
     "analyze.trendyol.partial.questions": "Some product questions could not be retrieved.",
     "analyze.trendyol.partial.claims": "Some return claims could not be retrieved.",
-    "analyze.trendyol.truncated": "The import reached its record limit. Some records from the selected period were left out.",
+    "analyze.trendyol.truncated":
+      "The import reached its record limit. Some records from the selected period were left out.",
     "analyze.trendyol.delivered": "New records were sent to batch analysis.",
     "analyze.trendyol.continue": "Go to batch upload",
     "analyze.trendyol.newImport": "New import",
@@ -455,21 +485,33 @@ export const analyze: Bundle = {
     "analyze.trendyol.status.done": "Completed",
     "analyze.trendyol.status.empty": "No new records",
     "analyze.trendyol.status.failed": "Import failed",
-    "analyze.trendyol.error.trendyol_auth_failed": "Trendyol could not verify the credentials. Check the seller ID, API Key and API Secret.",
-    "analyze.trendyol.error.trendyol_forbidden": "Trendyol denied access. Check the seller account’s integration permissions.",
-    "analyze.trendyol.error.trendyol_rate_limited": "Trendyol’s request limit was reached. Wait a while and try again.",
-    "analyze.trendyol.error.trendyol_unavailable": "Trendyol is not responding. Please try again later.",
-    "analyze.trendyol.error.trendyol_bad_file": "The file could not be read. Select a non-empty CSV or XLSX export from the Seller Panel, up to 5 MiB.",
+    "analyze.trendyol.error.trendyol_auth_failed":
+      "Trendyol could not verify the credentials. Check the seller ID, API Key and API Secret.",
+    "analyze.trendyol.error.trendyol_forbidden":
+      "Trendyol denied access. Check the seller account’s integration permissions.",
+    "analyze.trendyol.error.trendyol_rate_limited":
+      "Trendyol’s request limit was reached. Wait a while and try again.",
+    "analyze.trendyol.error.trendyol_unavailable":
+      "Trendyol is not responding. Please try again later.",
+    "analyze.trendyol.error.trendyol_bad_file":
+      "The file could not be read. Select a non-empty CSV or XLSX export from the Seller Panel, up to 5 MiB.",
     "analyze.trendyol.error.no_new_records": "No new records were found to add to the analysis.",
     "analyze.trendyol.error.invalid_request": "Invalid request. Check the details you entered.",
-    "analyze.trendyol.error.connection_not_found": "Seller connection not found. Check the connection status.",
+    "analyze.trendyol.error.connection_not_found":
+      "Seller connection not found. Check the connection status.",
     "analyze.trendyol.error.run_not_found": "This run could not be found.",
-    "analyze.trendyol.error.sync_busy": "An import is in progress for this store. Select it in Recent runs to see its progress.",
-    "analyze.trendyol.error.connection_removed": "The import stopped because the store connection was removed.",
-    "analyze.trendyol.error.credential_changed": "The import stopped because the store credentials changed. Start a new import with the current credentials.",
-    "analyze.trendyol.error.sync_failed": "The import failed while processing the data. Please try again.",
-    "analyze.trendyol.error.batch_missing": "The batch analysis job for this import could not be found.",
-    "analyze.trendyol.error.batch_not_completed": "Batch analysis for this import did not finish. Check the batch upload history for details.",
+    "analyze.trendyol.error.sync_busy":
+      "An import is in progress for this store. Select it in Recent runs to see its progress.",
+    "analyze.trendyol.error.connection_removed":
+      "The import stopped because the store connection was removed.",
+    "analyze.trendyol.error.credential_changed":
+      "The import stopped because the store credentials changed. Start a new import with the current credentials.",
+    "analyze.trendyol.error.sync_failed":
+      "The import failed while processing the data. Please try again.",
+    "analyze.trendyol.error.batch_missing":
+      "The batch analysis job for this import could not be found.",
+    "analyze.trendyol.error.batch_not_completed":
+      "Batch analysis for this import did not finish. Check the batch upload history for details.",
     "analyze.trendyol.error.unknown": "The request could not be completed. Please try again.",
     // --- Manual Analysis (analyze/page.tsx) ---
     "analyze.manual.title": "Analyze Comment",
@@ -614,9 +656,8 @@ export const analyze: Bundle = {
     // --- Import from Twitter (analyze/twitter/page.tsx) ---
     "analyze.twitter.back": "Bulk Upload",
     "analyze.twitter.title": "Import from Twitter",
-    "analyze.twitter.journeyTitle": "Customer stage in Twitter posts",
     "analyze.twitter.journeyHelp":
-      "Where in the relationship are the authors of previously fetched posts? Posts carry no author identity (KVKK); the stage is read per post from its text. Rows open the Twitter reviews at that stage in the archive.",
+      "Twitter posts contain no author identity (KVKK). We determine the stage from the text of each post.",
     "analyze.manual.journey": "Journey stage",
     "analyze.manual.journeyNone": "Not determined",
     "analyze.twitter.subtitle":
@@ -703,7 +744,8 @@ export const analyze: Bundle = {
     "analyze.history.retry": "Retry",
     "analyze.history.retryQueued": "Upload queued — it will resume from where it left off.",
     "analyze.history.retryFailed": "Retry failed.",
-    "analyze.history.retryConnector": "This analysis came from a data connection and cannot be retried manually. Missing records are fetched again on the next import.",
+    "analyze.history.retryConnector":
+      "This analysis came from a data connection and cannot be retried manually. Missing records are fetched again on the next import.",
     "analyze.history.col.date": "Date",
     "analyze.history.col.file": "File",
     "analyze.history.col.rows": "Rows",

@@ -175,16 +175,14 @@ export const dashboard: Bundle = {
     "dashboard.trendAlerts.dismissed": "Atıldı",
 
     // --- yönetici hero ---
-    // F (2026-09-02, home-liveliness) — manşet artık oran değil,
-    // lib/satisfaction.ts'in ürettiği "her N yorumdan..." sayı ifadesi
-    // (eski headline.critical/watch/healthy/balanced dörtlüsünün yerini
-    // aldı — posPct/negPct eşikli bant tamamen kaldırıldı).
-    "dashboard.executiveHero.headline.complaint.prefix": "Her {n} yorumdan ",
-    "dashboard.executiveHero.headline.complaint.keyword": "1'i şikâyet",
-    "dashboard.executiveHero.headline.mostlyFine.prefix": "Her {n} yorumdan ",
-    "dashboard.executiveHero.headline.mostlyFine.keyword": "{nMinus1}'{sfx} sorunsuz",
-    "dashboard.executiveHero.headline.fine.prefix": "Yorumların ",
-    "dashboard.executiveHero.headline.fine.keyword": "%{pct}'{sfx} sorunsuz",
+    "dashboard.executiveHero.headline.none": "{keyword} yorum yok",
+    "dashboard.executiveHero.headline.noneKeyword": "Olumsuz",
+    "dashboard.executiveHero.headline.keyword": "olumsuz",
+    "dashboard.executiveHero.headline.few": "Yorumların yalnız %{pct}'{sfx} {keyword}",
+    "dashboard.executiveHero.headline.fraction": "Yaklaşık {n} yorumdan {k}'{sfx} {keyword}",
+    "dashboard.executiveHero.headline.nearlyAll": "Neredeyse tüm yorumlar {keyword}",
+    "dashboard.executiveHero.headline.all": "Yorumların tamamı {keyword}",
+    "dashboard.executiveHero.headline.percent": "(%{pct})",
     "dashboard.executiveHero.empty.title": "Müşterilerinizin sesini dinlemeye başlayın",
     "dashboard.executiveHero.empty.desc":
       "İlk yorum dosyanızı yükleyin — dakikalar içinde memnuniyet durumunuz, ana sorunlarınız ve yönetici özetiniz hazır olsun.",
@@ -227,10 +225,22 @@ export const dashboard: Bundle = {
     "dashboard.executiveHero.batchEmpty.title": "Seçilen yüklemede yorum yok",
     "dashboard.executiveHero.batchEmpty.desc":
       "Başka bir yükleme seçin veya yükleme filtresini temizleyin.",
-    "dashboard.executiveHero.scoreInfo.aria": "Deneyim skoru nasıl hesaplanır?",
-    "dashboard.executiveHero.scoreInfo.text":
-      "Şikâyet kanalları doğası gereği olumsuza yatkındır — memnun bir müşteri nadiren yazar. Bu yüzden yorumları SAYMAK yerine ortalama duygu YOĞUNLUĞUNU (−1 ile +1 arası bir skor) 0-100 ölçeğine haritalayarak gösteriyoruz. Trend rozeti, olumlu yorum ORANININ son 30 günü önceki 30 günle karşılaştırır.",
-
+    "dashboard.executiveHero.scoreInfo.trigger": "Nasıl hesaplandı?",
+    "dashboard.executiveHero.scoreInfo.title": "Deneyim skoru nasıl hesaplandı?",
+    "dashboard.executiveHero.scoreInfo.subtract":
+      "Olumlu yorumlardan olumsuzları çıkarırız: {positive} − {negative} = {difference}",
+    "dashboard.executiveHero.scoreInfo.divide":
+      "Toplam yoruma böleriz: {difference} ÷ {total} = {x}",
+    "dashboard.executiveHero.scoreInfo.scale": "0–100 ölçeğine taşırız: ({x} + 1) × 50 = {score}",
+    "dashboard.executiveHero.scoreInfo.range":
+      "0: yorumların tamamı olumsuz · 50: olumlu ve olumsuz dengede · 100: tamamı olumlu.",
+    "dashboard.executiveHero.scoreInfo.neutral": "Nötr yorumlar skoru 50'ye yaklaştırır.",
+    "dashboard.executiveHero.escalationOne": "{n} yorumda resmî şikâyet veya dava tehdidi var",
+    "dashboard.executiveHero.escalation": "{n} yorumda resmî şikâyet veya dava tehdidi var",
+    "dashboard.executiveHero.escalationCta": "Tehdit içeren yorumları gör",
+    "dashboard.period.range": "Dönem: {from} – {to}",
+    "dashboard.period.last90": "Dönem: son 90 gün",
+    "dashboard.period.allTime": "Dönem: tüm zamanlar",
     // --- dönem filtresi ---
     "dashboard.window.label": "Dönem",
     "dashboard.window.3m": "Son 3 Ay",
@@ -262,9 +272,9 @@ export const dashboard: Bundle = {
 
     // --- sade kategori kartı (ana sayfa, Sprint 13.3) ---
     "dashboard.categorySimple.title": "Kategorilere göre memnuniyet",
-    "dashboard.categorySimple.subtitle": "En çok olumsuz yorum alan konular üstte",
-    "dashboard.categorySimple.negShare": "%{pct} olumsuz",
-    "dashboard.categorySimple.reviews": "{n} yorum",
+    "dashboard.categorySimple.subtitle": "Olumsuz oranı en yüksek kategoriler üstte",
+    "dashboard.categorySimple.counts": "{total} yorum · {negative} olumsuz (%{pct})",
+    "dashboard.categorySimple.countsOne": "{total} yorum · {negative} olumsuz (%{pct})",
     "dashboard.categorySimple.showAll": "Tümünü gör",
     "dashboard.categorySimple.empty": "Bu dönemde kategori verisi yok.",
     // F3 — alt kategori genişletme (kategori kartı).
@@ -275,28 +285,20 @@ export const dashboard: Bundle = {
 
     // --- kök neden kartları (ana sayfa, A2) ---
     "dashboard.rootCauseCards.aria": "Kök neden ve önerilen aksiyonlar",
-    // Sprint 13.3 (2026-09-01) — ürün sahibi talimatıyla üzerine yazıldı:
-    // eski değer "Neden? Ne yapmalısınız?" idi.
-    "dashboard.rootCauseCards.title": "En yoğun 3 kategori",
+    "dashboard.rootCauseCards.title": "En çok olumsuz yorum alan kategoriler",
+    "dashboard.rootCauseCards.titleThree": "En çok olumsuz yorum alan 3 kategori",
     "dashboard.rootCauseCards.inference": "Çıkarım",
     "dashboard.rootCauseCards.suggestion": "Öneri",
     "dashboard.rootCauseCards.otherCausesTitle": "Diğer başlıca nedenler",
     "dashboard.rootCauseCards.generating": "Kök neden analizi hazırlanıyor…",
     "dashboard.rootCauseCards.generatingHint":
       "Yeni yüklenen veriler işleniyor; sonuç birkaç dakika içinde burada görünecek.",
-    "dashboard.rootCauseCards.shareChip": "olumsuzların payı: %{pct} · {count} yorum",
-    "dashboard.rootCauseCards.shareChipCountOnly": "{count} olumsuz yorum",
-    // F (2026-09-02, home-liveliness) — backend window_negative_total/
-    // window_from/window_to gönderdiğinde şu üçü shareChip'in yerini
-    // alır: opak "%67" artık gerçek paydayı ("2.189 / 3.267") taşır +
-    // tooltip payda ve istisnaları açıklar (hero'nun tüm-zamanlar
-    // sayısıyla karıştırılan "%67" şikayetinin kökeni buydu).
-    "dashboard.rootCauseCards.shareChipWithTotal": "{count} / {total} olumsuz (%{pct})",
-    "dashboard.rootCauseCards.shareInfoAria": "Bu oran neye göre hesaplanıyor?",
-    "dashboard.rootCauseCards.shareTooltipDefault":
-      "Son {days} günde olumsuz {total} yorumun {count} tanesi (%{pct}). Silinmiş ve düşük kaliteli (yinelenen/boş/bilgilendirici/anlamsız) yorumlar hariç; kategori atanmamış ('belirsiz') olumsuz yorumlar paydaya dahildir ama kendi kartı olarak gösterilmez. Yükleme filtresi ve 'düşük kaliteliyi dahil et' anahtarı bu karta işlemez.",
-    "dashboard.rootCauseCards.shareTooltipRange":
-      "{from}–{to} arasında olumsuz {total} yorumun {count} tanesi (%{pct}). Silinmiş ve düşük kaliteli (yinelenen/boş/bilgilendirici/anlamsız) yorumlar hariç; kategori atanmamış ('belirsiz') olumsuz yorumlar paydaya dahildir ama kendi kartı olarak gösterilmez. Yükleme filtresi ve 'düşük kaliteliyi dahil et' anahtarı bu karta işlemez.",
+    "dashboard.rootCauseCards.count": "{count} olumsuz yorum",
+    "dashboard.rootCauseCards.countOne": "{count} olumsuz yorum",
+    "dashboard.rootCauseCards.windowShare":
+      "Olumsuz yorumların %{pct}'{pctSuffix} burada ({total} olumsuz yorumun {count}'{countSuffix})",
+    "dashboard.rootCauseCards.categoryShare":
+      "Bu kategorideki {total} yorumun {count}'{countSuffix} olumsuz (%{pct})",
     "dashboard.rootCauseCards.otherCauses": "Diğer nedenler ({n})",
     "dashboard.rootCauseCards.searchQuote": "Yorumlarda ara",
     "dashboard.rootCauseCards.evidenceLink": "Kanıtı gör ({n} yorum)",
@@ -323,10 +325,7 @@ export const dashboard: Bundle = {
       "Bu kayıtlar kök neden örneklemine hiç girmiyor; her temiz kayıt analiz isabetini artırır.",
     "dashboard.dataQuality.cta": "Temsilci dökümünü gör",
     "dashboard.dataQuality.questionCount": "Müşterileriniz {n} soru sordu.",
-    "dashboard.dataQuality.escalation":
-      "{n} yorumda resmî şikâyet veya dava tehdidi var — önce bunlara bakın.",
-    "dashboard.dataQuality.escalationCta": "Tehdit içeren yorumları gör",
-    "dashboard.dataQuality.escalationAria": "Şikâyet tehdidi",
+
     "dashboard.dataQuality.questionsAria": "Müşteri soruları",
     "dashboard.dataQuality.questionsCta": "Soruları gör",
 
@@ -344,17 +343,30 @@ export const dashboard: Bundle = {
     // --- deneyim dağılımı kartları ---
     "dashboard.experience.title": "Deneyim Dağılımı",
 
-    // --- müşteri yolculuğu hunisi (2026-10-14, migration 0052) ---
-    "dashboard.journey.title": "Müşteri Yolculuğu Hunisi",
-    "dashboard.journey.infoAria": "Yolculuk aşaması nasıl belirlenir?",
-    "dashboard.journey.info":
-      "Her yorum için analiz sırasında yazarın markayla ilişkisinde bulunduğu nokta belirlenir: keşif ve değerlendirme (henüz müşteri değil), satın alma, teslimat/başlangıç, kullanım, destek, sadakat/yenileme ve ayrılma riski. Aşama kategoriden türetilmez; model yorumun kendisinden okur. Aşaması belirlenemeyen yorumlar yüzdelere girmez.",
-    "dashboard.journey.prospects": "Satın alma öncesi",
-    "dashboard.journey.churnRisk": "Ayrılma riski",
-    "dashboard.journey.negativeShare": "{count} olumsuz",
-    "dashboard.journey.viewReviews": "Bu aşamadaki yorumları gör",
-    "dashboard.journey.empty": "Bu aralıkta aşaması belirlenmiş yorum yok.",
-    "dashboard.journey.unassignedNote": "{count} yorumda aşama atanmamış; yeniden analizle atanır.",
+    "dashboard.journey.title": "Yorumlar müşteri yolculuğunun hangi adımında?",
+    "dashboard.journey.intro":
+      "Her yorumu, müşterinin yaşadığı adıma göre sayarız. Adımlar birbirinden bağımsızdır; bu bir huni değildir.",
+    "dashboard.journey.stage.kesif": "Keşif",
+    "dashboard.journey.meaning.kesif": "markayı ya da ürünü tanıma",
+    "dashboard.journey.stage.degerlendirme": "Değerlendirme",
+    "dashboard.journey.meaning.degerlendirme": "karşılaştırma, soru sorma",
+    "dashboard.journey.stage.satin_alma": "Satın alma",
+    "dashboard.journey.meaning.satin_alma": "sipariş ve ödeme",
+    "dashboard.journey.stage.teslimat": "Teslimat",
+    "dashboard.journey.meaning.teslimat": "kargo ve teslim",
+    "dashboard.journey.stage.kullanim": "Kullanım",
+    "dashboard.journey.meaning.kullanim": "ürünü ya da hizmeti kullanma",
+    "dashboard.journey.stage.destek": "Destek",
+    "dashboard.journey.meaning.destek": "sorun için ulaşma, iade, değişim",
+    "dashboard.journey.stage.sadakat": "Sadakat",
+    "dashboard.journey.meaning.sadakat": "yeniden alma, tavsiye etme",
+    "dashboard.journey.stage.ayrilma": "Ayrılma",
+    "dashboard.journey.meaning.ayrilma": "bırakma ya da bırakma niyeti",
+    "dashboard.journey.reviewOne": "{n} yorum",
+    "dashboard.journey.reviews": "{n} yorum",
+    "dashboard.journey.negative": "{n} olumsuz",
+    "dashboard.journey.unassignedOne": "Adımı belirlenemeyen: {count} yorum",
+    "dashboard.journey.unassignedNote": "Adımı belirlenemeyen: {count} yorum",
     "dashboard.experience.infoAria": "Deneyim dağılımı nasıl hesaplanır?",
     "dashboard.experience.info":
       "Deneyim tipi her yorum için analiz sırasında belirlenir: dijital kanallardaki sorunlar (uygulama, site, online ödeme) dijital; fiziksel süreçler (kargo, iade, ürün, mağaza) operasyonel sayılır. Bu bilgiyi taşımayan eski yorumlar kategorilerine göre yaklaşık olarak yerleştirilir; hiçbirine giremeyenler yüzdelere dahil edilmez.",
@@ -716,15 +728,14 @@ export const dashboard: Bundle = {
     "dashboard.trendAlerts.dismissed": "Dismissed",
 
     // --- executive hero ---
-    // F (2026-09-02, home-liveliness) — see the TR block's WHY comment;
-    // English phrasing puts the count-driven clause first (natural word
-    // order), coloured keyword carries the verdict.
-    "dashboard.executiveHero.headline.complaint.prefix": "1 in {n} reviews ",
-    "dashboard.executiveHero.headline.complaint.keyword": "is a complaint",
-    "dashboard.executiveHero.headline.mostlyFine.prefix": "{nMinus1} in {n} reviews ",
-    "dashboard.executiveHero.headline.mostlyFine.keyword": "are problem-free",
-    "dashboard.executiveHero.headline.fine.prefix": "",
-    "dashboard.executiveHero.headline.fine.keyword": "{pct}% of reviews are problem-free",
+    "dashboard.executiveHero.headline.none": "No {keyword} reviews",
+    "dashboard.executiveHero.headline.noneKeyword": "negative",
+    "dashboard.executiveHero.headline.keyword": "negative",
+    "dashboard.executiveHero.headline.few": "Only {pct}% of reviews are {keyword}",
+    "dashboard.executiveHero.headline.fraction": "About {k} in {n} reviews are {keyword}",
+    "dashboard.executiveHero.headline.nearlyAll": "Nearly all reviews are {keyword}",
+    "dashboard.executiveHero.headline.all": "All reviews are {keyword}",
+    "dashboard.executiveHero.headline.percent": "({pct}%)",
     "dashboard.executiveHero.empty.title": "Start listening to your customers' voice",
     "dashboard.executiveHero.empty.desc":
       "Upload your first review file — within minutes your satisfaction status, main problems, and executive summary will be ready.",
@@ -764,10 +775,23 @@ export const dashboard: Bundle = {
       "Widen the period filter or upload new review data.",
     "dashboard.executiveHero.batchEmpty.title": "No reviews in the selected upload",
     "dashboard.executiveHero.batchEmpty.desc": "Pick another upload or clear the upload filter.",
-    "dashboard.executiveHero.scoreInfo.aria": "How is the experience score calculated?",
-    "dashboard.executiveHero.scoreInfo.text":
-      "Complaint channels are inherently negativity-biased — a satisfied customer rarely writes in. So instead of counting reviews, we score their average sentiment INTENSITY (a −1 to +1 score) mapped onto a 0-100 scale. The trend badge compares the SHARE of positive reviews in the last 30 days with the previous 30 days.",
-
+    "dashboard.executiveHero.scoreInfo.trigger": "How is this calculated?",
+    "dashboard.executiveHero.scoreInfo.title": "How was the experience score calculated?",
+    "dashboard.executiveHero.scoreInfo.subtract":
+      "Subtract negative reviews from positive reviews: {positive} − {negative} = {difference}",
+    "dashboard.executiveHero.scoreInfo.divide":
+      "Divide by the total number of reviews: {difference} ÷ {total} = {x}",
+    "dashboard.executiveHero.scoreInfo.scale": "Convert to a 0–100 scale: ({x} + 1) × 50 = {score}",
+    "dashboard.executiveHero.scoreInfo.range":
+      "0: all reviews are negative · 50: positive and negative reviews are balanced · 100: all reviews are positive.",
+    "dashboard.executiveHero.scoreInfo.neutral": "Neutral reviews bring the score closer to 50.",
+    "dashboard.executiveHero.escalationOne":
+      "{n} review threatens a formal complaint or legal action",
+    "dashboard.executiveHero.escalation": "{n} reviews threaten a formal complaint or legal action",
+    "dashboard.executiveHero.escalationCta": "See reviews with threats",
+    "dashboard.period.range": "Period: {from} – {to}",
+    "dashboard.period.last90": "Period: last 90 days",
+    "dashboard.period.allTime": "Period: all time",
     // --- period filter ---
     "dashboard.window.label": "Period",
     "dashboard.window.3m": "Last 3 Months",
@@ -797,9 +821,10 @@ export const dashboard: Bundle = {
 
     // --- simple category card (home page, Sprint 13.3) ---
     "dashboard.categorySimple.title": "Satisfaction by category",
-    "dashboard.categorySimple.subtitle": "Topics with the most negative reviews first",
-    "dashboard.categorySimple.negShare": "{pct}% negative",
-    "dashboard.categorySimple.reviews": "{n} reviews",
+    "dashboard.categorySimple.subtitle":
+      "Categories with the highest percentage of negative reviews come first",
+    "dashboard.categorySimple.counts": "{total} reviews · {negative} negative ({pct}%)",
+    "dashboard.categorySimple.countsOne": "{total} review · {negative} negative ({pct}%)",
     "dashboard.categorySimple.showAll": "See all",
     "dashboard.categorySimple.empty": "No category data in this period.",
     // F3 — sub-category expand (category card).
@@ -810,23 +835,20 @@ export const dashboard: Bundle = {
 
     // --- root cause cards (home page, A2) ---
     "dashboard.rootCauseCards.aria": "Root causes and suggested actions",
-    // Sprint 13.3 (2026-09-01) — overwritten per product-owner
-    // instruction: old value was "Why? What should you do?".
-    "dashboard.rootCauseCards.title": "Top 3 categories",
+    "dashboard.rootCauseCards.title": "Categories with the most negative reviews",
+    "dashboard.rootCauseCards.titleThree": "3 categories with the most negative reviews",
     "dashboard.rootCauseCards.inference": "Insight",
     "dashboard.rootCauseCards.suggestion": "Suggestion",
     "dashboard.rootCauseCards.otherCausesTitle": "Other main causes",
     "dashboard.rootCauseCards.generating": "Preparing the root-cause analysis…",
     "dashboard.rootCauseCards.generatingHint":
       "The newly uploaded data is being processed; the result will appear here in a few minutes.",
-    "dashboard.rootCauseCards.shareChip": "share of negatives: {pct}% · {count} reviews",
-    "dashboard.rootCauseCards.shareChipCountOnly": "{count} negative reviews",
-    "dashboard.rootCauseCards.shareChipWithTotal": "{count} / {total} negative ({pct}%)",
-    "dashboard.rootCauseCards.shareInfoAria": "What is this share calculated against?",
-    "dashboard.rootCauseCards.shareTooltipDefault":
-      "Of {total} negative reviews in the last {days} days, {count} ({pct}%). Deleted and low-quality (duplicate/empty/informational/meaningless) reviews are excluded; reviews with no assigned category ('belirsiz') count toward the total but never get their own card. The upload filter and the 'include low-quality' toggle above do not apply to this card.",
-    "dashboard.rootCauseCards.shareTooltipRange":
-      "Of {total} negative reviews between {from}–{to}, {count} ({pct}%). Deleted and low-quality (duplicate/empty/informational/meaningless) reviews are excluded; reviews with no assigned category ('belirsiz') count toward the total but never get their own card. The upload filter and the 'include low-quality' toggle above do not apply to this card.",
+    "dashboard.rootCauseCards.count": "{count} negative reviews",
+    "dashboard.rootCauseCards.countOne": "{count} negative review",
+    "dashboard.rootCauseCards.windowShare":
+      "This category accounts for {pct}% of all negative reviews ({count} of {total} negative reviews)",
+    "dashboard.rootCauseCards.categoryShare":
+      "{count} of the {total} reviews in this category are negative ({pct}%)",
     "dashboard.rootCauseCards.otherCauses": "Other causes ({n})",
     "dashboard.rootCauseCards.searchQuote": "Search in reviews",
     "dashboard.rootCauseCards.evidenceLink": "See the evidence ({n} reviews)",
@@ -853,10 +875,7 @@ export const dashboard: Bundle = {
       "These records never enter the root-cause sample; every clean record sharpens the analysis.",
     "dashboard.dataQuality.cta": "See the per-agent breakdown",
     "dashboard.dataQuality.questionCount": "Your customers asked {n} questions.",
-    "dashboard.dataQuality.escalation":
-      "{n} reviews threaten a formal complaint or legal action — start with these.",
-    "dashboard.dataQuality.escalationCta": "See the reviews with threats",
-    "dashboard.dataQuality.escalationAria": "Complaint threats",
+
     "dashboard.dataQuality.questionsAria": "Customer questions",
     "dashboard.dataQuality.questionsCta": "See the questions",
 
@@ -874,18 +893,30 @@ export const dashboard: Bundle = {
     // --- experience breakdown cards ---
     "dashboard.experience.title": "Experience Breakdown",
 
-    // --- customer journey funnel (2026-10-14, migration 0052) ---
-    "dashboard.journey.title": "Customer Journey Funnel",
-    "dashboard.journey.infoAria": "How is the journey stage determined?",
-    "dashboard.journey.info":
-      "During analysis each review is placed at the point of the author's relationship with the brand: discovery and consideration (not yet a customer), purchase, delivery/onboarding, usage, support, loyalty/renewal and churn risk. The stage is not derived from the category; the model reads it from the review itself. Reviews without a stage are excluded from percentages.",
-    "dashboard.journey.prospects": "Pre-purchase",
-    "dashboard.journey.churnRisk": "Churn risk",
-    "dashboard.journey.negativeShare": "{count} negative",
-    "dashboard.journey.viewReviews": "View reviews at this stage",
-    "dashboard.journey.empty": "No reviews with an assigned stage in this range.",
-    "dashboard.journey.unassignedNote":
-      "{count} reviews have no stage yet; re-analysis assigns it.",
+    "dashboard.journey.title": "Which stage of the customer journey do reviews describe?",
+    "dashboard.journey.intro":
+      "We count each review at the stage the customer experienced. The stages are independent. This is not a funnel.",
+    "dashboard.journey.stage.kesif": "Discovery",
+    "dashboard.journey.meaning.kesif": "learning about the brand or product",
+    "dashboard.journey.stage.degerlendirme": "Consideration",
+    "dashboard.journey.meaning.degerlendirme": "comparing options and asking questions",
+    "dashboard.journey.stage.satin_alma": "Purchase",
+    "dashboard.journey.meaning.satin_alma": "ordering and paying",
+    "dashboard.journey.stage.teslimat": "Delivery",
+    "dashboard.journey.meaning.teslimat": "shipping and delivery",
+    "dashboard.journey.stage.kullanim": "Usage",
+    "dashboard.journey.meaning.kullanim": "using the product or service",
+    "dashboard.journey.stage.destek": "Support",
+    "dashboard.journey.meaning.destek": "getting help with a problem, return, or exchange",
+    "dashboard.journey.stage.sadakat": "Loyalty",
+    "dashboard.journey.meaning.sadakat": "buying again or recommending the brand",
+    "dashboard.journey.stage.ayrilma": "Leaving",
+    "dashboard.journey.meaning.ayrilma": "leaving or planning to leave",
+    "dashboard.journey.reviewOne": "{n} review",
+    "dashboard.journey.reviews": "{n} reviews",
+    "dashboard.journey.negative": "{n} negative",
+    "dashboard.journey.unassignedOne": "Stage unknown: {count} review",
+    "dashboard.journey.unassignedNote": "Stage unknown: {count} reviews",
     "dashboard.experience.infoAria": "How is the experience breakdown calculated?",
     "dashboard.experience.info":
       "The experience type is decided per review during analysis: problems in digital channels (app, website, online payment) count as digital; physical processes (shipping, returns, product, store) count as operational. Older reviews without this information are placed approximately by their category; reviews that fit neither are excluded from the percentages.",

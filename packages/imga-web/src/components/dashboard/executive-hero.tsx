@@ -1,59 +1,17 @@
 "use client";
 
-// Sprint 12 — C-level hero, "sakin cevap" nesli.
-//
-// Önceki sürüm (koyu komuta-merkezi + radyal gösterge + nabız +
-// "KRİTİK DURUM" damgası + glow) ürün sahibi tarafından "çok yapay
-// zeka ürünü gibi" bulundu. Yeni ilke Apple-vari sadelik:
-//
-//   * AYDINLIK kart — sayfanın geri kalanıyla aynı kağıt dünyada;
-//     kopuk koyu panel yok, glow yok, nabız yok, sparkle yok.
-//   * TEK CÜMLE cevap, çok büyük: "Müşterileriniz memnun." Yönetici
-//     rakamı okumadan önce SONUCU okur. Anahtar kelime duruma göre
-//     renklenir (yeşil / amber / kırmızı) — renk tek başına anlam.
-//   * Büyük memnuniyet yüzdesi + altında tek bir SEGMENTLİ ÇUBUK
-//     (olumlu / nötr / olumsuz oranı) — "depolama çubuğu" gibi tüm
-//     dengeyi tek bakışta gösterir. Rakam değil, bilgi.
-//
-// Sprint 13 revizyonu (ürün sahibi görsel geri bildirimi):
-//   * Trend rozetindeki ok ikonu kaldırıldı — sadece metin + renk.
-//   * Memnuniyet skoru yanına "nasıl hesaplanıyor?" tooltip'i.
-//   * Veri artık sayfadaki dönem filtresine göre pencereli gelir;
-//     pencere boşsa hafif bir "bu dönemde yorum yok" kartı çizilir.
-//
-// WS5 (2026-08-18): SatisfactionBar'ın üç segmenti tıklanabilir hale
-// geldi — /insights heatmap'indeki handleCellClick deseniyle aynı:
-// segment kendi duygusuyla filtrelenmiş /reviews'e router.push eder,
-// sayfadaki aktif dönem varsa (dateFrom/dateTo) o da taşınır.
-//
-// F1 (2026-09-02) — ürün sahibi doğrudan talimatı: NPS satırı ve SWOT
-// yönlendirme butonu ana sayfadan kaldırıldı. Hero artık tek bir
-// birincil CTA'ya (yorumları incele) sahip; NPS ayrı bir sözleşme
-// altında zaten /insights NPS sekmesinde yaşıyor, ana sayfada rakam
-// kalabalığı yaratmasın diye tekrarlanmıyor.
-//
-// F (2026-09-02, home-liveliness) — ürün sahibi: "çarpıcı ve dürüst
-// bir memnuniyet anlatısı" istedi. İki değişiklik:
-//   1. Manşet artık oran (%X memnun) değil, lib/satisfaction.ts'in
-//      ürettiği "her N yorumdan..." SAYI ifadesi — bandFor/headlineFor
-//      (posPct/negPct eşikli 4 bant) tamamen kaldırıldı.
-//   2. Büyük rakam artık "memnuniyet %" değil "Deneyim skoru" (0-100,
-//      ortalama duygu skorunun haritalanmışı) — şikayet kanalları
-//      doğası gereği olumsuza yatkın olduğundan SAYMAK yerine
-//      YOĞUNLUK gösterilir (bkz. ScoreInfoTip metni).
-
-import { ArrowRight, Info, Upload } from "lucide-react";
+import { ArrowRight, Scale, Upload } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCountUp, useMounted } from "@/hooks/use-count-up";
 import type { ExecutiveOverview, ExecutiveSentimentTrend } from "@/hooks/use-executive-overview";
 import { useTranslation } from "@/lib/i18n/use-translation";
 import {
-  experienceScoreFromAvg,
-  pseudoSentimentScore,
+  experienceScore,
+  formatScoreScale,
   satisfactionHeadline,
   turkishPossessiveSuffix,
   type SatisfactionHeadline,
@@ -78,39 +36,44 @@ const SCORE_BUCKET_COLOR: Record<SentimentScoreBucket, string> = {
   veryPositive: "text-emerald-600 dark:text-emerald-400",
 };
 
-/** Manşet: sabit önek + duruma göre renklenen anahtar kelime — üç bant
- *  (satisfactionHeadline), her biri kendi sayısal ifadesini taşır.
- *  Türkçe iyelik eki (nMinus1/pct) turkishPossessiveSuffix ile
- *  hesaplanır (sabit "'i" çoğu değer için yanlış olurdu — bkz. o
- *  dosyadaki WHY yorumu); İngilizce'de kullanılmaz, `t()` sfx
- *  değişkenini yalnız TR şablonunda tüketir. */
-function headlineParts(
-  headline: SatisfactionHeadline,
-  t: Translate,
-): { prefix: string; keyword: string } {
-  switch (headline.band) {
-    case "complaint":
-      return {
-        prefix: t("dashboard.executiveHero.headline.complaint.prefix", { n: headline.n }),
-        keyword: t("dashboard.executiveHero.headline.complaint.keyword"),
-      };
-    case "mostlyFine":
-      return {
-        prefix: t("dashboard.executiveHero.headline.mostlyFine.prefix", { n: headline.n }),
-        keyword: t("dashboard.executiveHero.headline.mostlyFine.keyword", {
-          nMinus1: headline.nMinus1,
-          sfx: turkishPossessiveSuffix(headline.nMinus1),
-        }),
-      };
-    default:
-      return {
-        prefix: t("dashboard.executiveHero.headline.fine.prefix"),
-        keyword: t("dashboard.executiveHero.headline.fine.keyword", {
-          pct: headline.pct,
-          sfx: turkishPossessiveSuffix(headline.pct),
-        }),
-      };
-  }
+function Headline({ headline }: { headline: SatisfactionHeadline }) {
+  const { t, locale } = useTranslation();
+  const numberLocale = locale === "en" ? "en-US" : "tr-TR";
+  const pct = "pct" in headline ? headline.pct.toLocaleString(numberLocale) : "";
+  const vars: Record<string, string> | undefined =
+    headline.kind === "fraction"
+      ? {
+          n: headline.n.toLocaleString(numberLocale),
+          k: headline.k.toLocaleString(numberLocale),
+          sfx: turkishPossessiveSuffix(headline.k),
+        }
+      : headline.kind === "few"
+        ? { pct, sfx: turkishPossessiveSuffix(headline.pct) }
+        : undefined;
+  const [prefix, suffix] = t(`dashboard.executiveHero.headline.${headline.kind}`, vars).split(
+    "{keyword}",
+  );
+
+  return (
+    <h2 className="mt-2 text-3xl leading-tight font-semibold tracking-tight md:text-5xl md:leading-[1.1]">
+      {prefix}
+      <span className={HEADLINE_COLOR[headline.band]}>
+        {t(
+          headline.kind === "none"
+            ? "dashboard.executiveHero.headline.noneKeyword"
+            : "dashboard.executiveHero.headline.keyword",
+        )}
+      </span>
+      {suffix}
+      {(headline.kind === "fraction" || headline.kind === "nearlyAll") && (
+        <span className="text-muted-foreground">
+          {" "}
+          {t("dashboard.executiveHero.headline.percent", { pct })}
+        </span>
+      )}
+      .
+    </h2>
+  );
 }
 
 interface Props {
@@ -122,9 +85,8 @@ interface Props {
   /** Tenant'ta (tüm zamanlar) hiç yorum var mı? Pencere-boş ile
    *  gerçekten-boş ayrımını bu yapar. */
   hasAnyData: boolean;
-  /** Yükleme (batch) filtresi seçiliyken boş-pencere metni "seçilen
-   *  dönem" değil "seçilen yükleme" der — dönemi genişletmek çare olmaz. */
-  batchFilterActive?: boolean;
+  emptyMessage: { title: string; desc: string };
+  escalationCount: number;
   /** Sayfadaki aktif dönem filtresi (YYYY-MM-DD) — SatisfactionBar
    *  segment tıklamasında /reviews URL'ine taşınır (WS5). */
   dateFrom?: string;
@@ -135,27 +97,6 @@ interface Props {
   /** Sayfanın UploadFirst bloğu zaten gösteriliyorsa true — hero kendi
    *  yükleme butonunu tekrarlamaz, "yukarıdaki kutuya bırakın" der. */
   hideOwnUpload: boolean;
-  /** reviews/summary'den (page.tsx'in tek useReviewSummary çağrısı,
-   *  W3/F1 "reuse by prop" deseni) — -1..+1 ortalama duygu skoru.
-   *  null/undefined ise (eski API ya da hiç veri yok) POZİTİF/NEGATİF
-   *  sayımından türetilen bir yedeğe düşülür (bkz. rawScore notu). */
-  avgSentimentScore?: number | null;
-  /** F (2026-09-02) — "düşük kaliteliyi dahil et" anahtarı. page.tsx'in
-   *  ayrı ayrı çağırdığı iki uç, kalite-bayraklı satırlar için ZIT
-   *  varsayılana sahip: /analytics/sentiment-distribution (`sentiment`
-   *  prop'unu — segmentli çubuğu — besler) `include_flagged=False`
-   *  varsayılanıyla çağrılır (tenant_analytics.py Query default'ları);
-   *  /reviews/summary (`avgSentimentScore`'u besler, page.tsx'in
-   *  useReviewSummary çağrısı hiç include_flagged göndermez) BİR ARŞİV
-   *  panelidir ve `include_flagged=True` varsayılanı taşır
-   *  (tenant_reviews.py review_summary route docstring: "this is an
-   *  archive panel, not an analytics report"). Yani anahtar KAPALIYKEN
-   *  (sayfanın varsayılan durumu) ikisi FARKLI popülasyon — çubuk
-   *  bayraklıları dışlar, skor dışlamaz; anahtar AÇIKKEN ikisi de
-   *  bayraklıları dahil eder, popülasyonlar EŞLEŞİR. Bu yüzden
-   *  scopeMismatch mantığı `!includeFlagged` üzerinden çalışır (aşağı
-   *  bakınız) — sezgiye ters ama backend'in gerçek varsayılanı bu. */
-  includeFlagged?: boolean;
 }
 
 export function ExecutiveHero({
@@ -163,21 +104,45 @@ export function ExecutiveHero({
   trend,
   isLoading,
   hasAnyData,
-  batchFilterActive = false,
+  emptyMessage,
+  escalationCount,
   dateFrom,
   dateTo,
   canWrite,
   hideOwnUpload,
-  avgSentimentScore,
-  includeFlagged = false,
 }: Props) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const numberLocale = locale === "en" ? "en-US" : "tr-TR";
   const router = useRouter();
   if (isLoading || !sentiment) {
     return <Skeleton className="h-72 w-full rounded-3xl" />;
   }
 
   const { POZITIF, NEGATIF, total } = sentiment;
+  const escalationParams = new URLSearchParams({ content_types: "escalation" });
+  if (dateFrom) escalationParams.set("date_from", dateFrom);
+  if (dateTo) escalationParams.set("date_to", dateTo);
+  const notice = escalationCount > 0 && (
+    <div className="text-sentiment-negative flex min-w-0 basis-full items-start gap-2 text-sm sm:flex-1 sm:basis-64">
+      <Scale className="mt-0.5 size-4 shrink-0" aria-hidden />
+      <div>
+        <p>
+          {t(
+            escalationCount === 1
+              ? "dashboard.executiveHero.escalationOne"
+              : "dashboard.executiveHero.escalation",
+            { n: escalationCount.toLocaleString(numberLocale) },
+          )}
+        </p>
+        <Link
+          href={`/reviews?${escalationParams}`}
+          className="font-semibold underline underline-offset-4 hover:opacity-80"
+        >
+          {t("dashboard.executiveHero.escalationCta")}
+        </Link>
+      </div>
+    </div>
+  );
 
   if (total === 0 && !hasAnyData) {
     // Üç durum: yazma yetkisi yoksa yükleme daveti anlamsız (403'e
@@ -204,25 +169,20 @@ export function ExecutiveHero({
             <Upload className="size-4" aria-hidden /> {t("dashboard.executiveHero.empty.upload")}
           </Link>
         )}
+        {notice && <div className="mt-4 flex justify-center text-left">{notice}</div>}
       </section>
     );
   }
 
-  if (total === 0) {
-    // Veri var ama seçili dönem penceresi boş — dev boş-CTA yerine
-    // sakin bir bilgilendirme (dönem filtresi hemen altta duruyor).
+  const headline = satisfactionHeadline(NEGATIF, total);
+  if (!headline) {
     return (
       <section className="rise-in shadow-soft bg-card ring-foreground/5 rounded-3xl p-8 ring-1 md:p-10">
-        <h2 className="text-xl font-semibold tracking-tight md:text-2xl">
-          {batchFilterActive
-            ? t("dashboard.executiveHero.batchEmpty.title")
-            : t("dashboard.executiveHero.windowEmpty.title")}
-        </h2>
+        <h2 className="text-xl font-semibold tracking-tight md:text-2xl">{emptyMessage.title}</h2>
         <p className="text-muted-foreground mt-2 max-w-xl text-sm leading-relaxed">
-          {batchFilterActive
-            ? t("dashboard.executiveHero.batchEmpty.desc")
-            : t("dashboard.executiveHero.windowEmpty.desc")}
+          {emptyMessage.desc}
         </p>
+        {notice && <div className="mt-4">{notice}</div>}
       </section>
     );
   }
@@ -230,26 +190,8 @@ export function ExecutiveHero({
   const posPct = Math.round((POZITIF / total) * 100);
   const negPct = Math.round((NEGATIF / total) * 100);
   const notrPct = Math.max(0, 100 - posPct - negPct);
-  const NOTR = sentiment["NÖTR"];
-  const headline = satisfactionHeadline(POZITIF, NOTR, NEGATIF);
-  const headlineColor = HEADLINE_COLOR[headline.band];
-  const parts = headlineParts(headline, t);
-
-  // Popülasyon uyuşmazlığı — bkz. Props.includeFlagged notu. Yükleme
-  // filtresi HER ZAMAN uyuşmazlık yaratır (avgSentimentScore hiçbir
-  // zaman batch_job_id almaz). "Düşük kaliteliyi dahil et" anahtarı
-  // KAPALIYKEN de uyuşmazlık var — sezgiye ters ama backend'in gerçek
-  // varsayılanı bu (dosya üstü not): kapalıyken çubuk bayraklıları
-  // dışlar, skor dışlamaz; anahtar AÇILINCA ikisi de dahil eder ve
-  // popülasyonlar eşleşir.
-  const scopeMismatch = batchFilterActive || !includeFlagged;
-  const rawScore =
-    !scopeMismatch && avgSentimentScore != null
-      ? avgSentimentScore
-      : pseudoSentimentScore(POZITIF, NEGATIF, total);
-  const experienceScore = Math.max(0, Math.min(100, experienceScoreFromAvg(rawScore)));
-  const scoreBucket = sentimentScoreBucket(rawScore);
-
+  const result = experienceScore(POZITIF, NEGATIF, total);
+  const scoreBucket = sentimentScoreBucket(result.x);
   // WS5 — segment tıklaması /reviews'e duyguya göre filtrelenmiş gider;
   // sayfanın aktif dönem filtresi varsa (dateFrom/dateTo) o da taşınır
   // (heatmap-tab.tsx handleCellClick ile aynı URLSearchParams deseni).
@@ -272,39 +214,34 @@ export function ExecutiveHero({
           <p className="text-muted-foreground text-sm font-medium">
             {t("dashboard.executiveHero.overallLabel")}
           </p>
-          <h2 className="mt-2 text-3xl leading-tight font-semibold tracking-tight md:text-5xl md:leading-[1.1]">
-            {parts.prefix}
-            <span className={headlineColor}>{parts.keyword}</span>.
-          </h2>
+          <Headline headline={headline} />
           <p className="text-muted-foreground mt-4 max-w-xl text-base leading-relaxed md:text-lg">
             {t("dashboard.executiveHero.summary.prefix")}{" "}
             <strong className="text-foreground font-semibold tabular-nums">
-              {total.toLocaleString("tr-TR")}
+              {total.toLocaleString(numberLocale)}
             </strong>{" "}
             {t("dashboard.executiveHero.summary.mid1")}{" "}
             <strong className="text-foreground font-semibold tabular-nums">
-              {POZITIF.toLocaleString("tr-TR")}
+              {POZITIF.toLocaleString(numberLocale)}
             </strong>{" "}
             {t("dashboard.executiveHero.summary.mid2")}{" "}
             <strong className="text-foreground font-semibold tabular-nums">
-              {NEGATIF.toLocaleString("tr-TR")}
+              {NEGATIF.toLocaleString(numberLocale)}
             </strong>{" "}
             {t("dashboard.executiveHero.summary.suffix")}
           </p>
           {trend && <TrendPill trend={trend} />}
         </div>
 
-        {/* Deneyim skoru — destekleyici tek rakam (0-100, ortalama
-            duygu skorunun haritalanmışı; bkz. dosya üstü not). */}
         <div className="flex shrink-0 flex-col items-start md:items-end">
-          <BigScore value={experienceScore} className={SCORE_BUCKET_COLOR[scoreBucket]} />
-          <p className="text-muted-foreground mt-0.5 inline-flex items-center gap-1.5 text-sm font-medium">
+          <BigScore value={result.score} className={SCORE_BUCKET_COLOR[scoreBucket]} />
+          <p className="text-muted-foreground mt-0.5 text-sm font-medium">
             {t("dashboard.executiveHero.satisfaction")}
-            <ScoreInfoTip />
           </p>
           <p className="text-muted-foreground mt-0.5 text-xs">
             {t(`dashboard.executiveHero.scoreBucket.${scoreBucket}`)}
           </p>
+          <ScoreExplanation sentiment={sentiment} result={result} />
         </div>
       </div>
 
@@ -329,29 +266,50 @@ export function ExecutiveHero({
             : t("dashboard.executiveHero.reviewNegative")}
           <ArrowRight className="size-4" aria-hidden />
         </Link>
+        {notice}
       </div>
     </section>
   );
 }
 
-/** Memnuniyet skorunun nasıl hesaplandığını açıklayan bilgi balonu.
- *  Ürün sahibi isteği: skor mantıklıysa açıklaması görünür olsun. */
-function ScoreInfoTip() {
-  const { t } = useTranslation();
+function ScoreExplanation({
+  sentiment,
+  result,
+}: {
+  sentiment: SentimentCounts;
+  result: ReturnType<typeof experienceScore>;
+}) {
+  const { t, locale } = useTranslation();
+  const numberLocale = locale === "en" ? "en-US" : "tr-TR";
+  const format = (value: number) => value.toLocaleString(numberLocale).replace("-", "−");
+  const values = {
+    positive: format(sentiment.POZITIF),
+    negative: format(sentiment.NEGATIF),
+    difference: format(result.difference),
+    total: format(sentiment.total),
+    x: format(result.x),
+    score: formatScoreScale(result, numberLocale),
+  };
+
   return (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger
-          aria-label={t("dashboard.executiveHero.scoreInfo.aria")}
-          className="text-muted-foreground/70 hover:text-foreground inline-flex cursor-help items-center transition-colors"
-        >
-          <Info className="size-3.5" aria-hidden />
-        </TooltipTrigger>
-        <TooltipContent className="max-w-72 leading-relaxed">
-          {t("dashboard.executiveHero.scoreInfo.text")}
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+    <Popover>
+      <PopoverTrigger className="text-primary mt-1 cursor-pointer rounded py-1 text-sm font-medium underline underline-offset-4">
+        {t("dashboard.executiveHero.scoreInfo.trigger")}
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        className="max-h-[var(--available-height)] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto p-4 leading-relaxed"
+      >
+        <PopoverTitle>{t("dashboard.executiveHero.scoreInfo.title")}</PopoverTitle>
+        <ol className="list-decimal space-y-1 pl-5 tabular-nums">
+          <li>{t("dashboard.executiveHero.scoreInfo.subtract", values)}</li>
+          <li>{t("dashboard.executiveHero.scoreInfo.divide", values)}</li>
+          <li>{t("dashboard.executiveHero.scoreInfo.scale", values)}</li>
+        </ol>
+        <p className="text-muted-foreground">{t("dashboard.executiveHero.scoreInfo.range")}</p>
+        <p>{t("dashboard.executiveHero.scoreInfo.neutral")}</p>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -384,9 +342,7 @@ function TrendPill({ trend }: { trend: ExecutiveSentimentTrend }) {
 }
 
 /** Büyük Deneyim Skoru (0-100) — açılışta sıfırdan sayar (sakin,
- *  reduced-motion'a saygılı). Glow/gösterge yok; sadece rakam. Yüzde
- *  işareti YOK kasıtlı: bu bir oran değil, -1..+1 ortalama duygu
- *  skorunun 0-100'e haritalanmış YOĞUNLUĞU (dosya üstü not). */
+ *  reduced-motion'a saygılı). */
 function BigScore({ value, className }: { value: number; className: string }) {
   const counted = useCountUp(Math.max(0, Math.min(100, value)), 900);
   return (
