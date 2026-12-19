@@ -71,6 +71,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
+from imga_core.models import AnalysisResult
 from imga_core.text_utils import normalize_turkish
 
 # ---------------------------------------------------------------------------
@@ -278,10 +279,7 @@ def classify_data_quality(text: str) -> str | None:
 # soru biçiminde yazılması ("Kargom nerede, ilgilenir misiniz?") hâlâ
 # 'question'dur VE analitikte KALMALIDIR; quality_flag'in aksine bu bir
 # "düşük kalite" işareti değil, metnin YAPISAL biçimidir.
-# classify_data_quality'nin ilk tasarımındaki LLM "q" alanı denemesi
-# ölçülüp reddedildiği (2026-08-18, gold4 kapı regresyonu) için burada
-# da aynı ilke geçerli: SAF yapısal Türkçe heuristik, LLM'e hiç
-# dokunmadan.
+# Soru için model kararı varsa Türkçe soru kuralının yerini alır.
 #
 # ÖNCELİK (2026-09-01, migration 0050) — bir satır birden çok kalıba
 # birden uyabilir (ör. "İade istiyorum, yoksa tüketici hakem heyetine
@@ -299,7 +297,7 @@ def classify_data_quality(text: str) -> str | None:
 # geri bildirimidir, aksiyon gerektirmez. thanks en düşük risk —
 # kaçırılsa bile operasyonel sonucu yoktur, yalnız memnuniyet sinyali.
 #
-# question kuralı (YÜKSEK-GÜVENİLİRLİK, değişmedi): (a) '?' VARSA VE bir
+# Model yanıtı yokken soru kuralı: (a) '?' VARSA VE bir
 # soru işareti taşıyorsa (soru zamiri/zarfı YA DA soru eki 'mi/mı/mu/mü'
 # herhangi bir token'da) YA DA metin '?' ile bitiyorsa; (b) '?' YOKSA
 # ama SON token çıplak soru eki ise ('mi'...'mısınız' gibi ekli
@@ -539,7 +537,9 @@ _THANKS_PHRASES: Final[tuple[tuple[str, ...], ...]] = (
 # tutuluyor, thanks onunla karıştırılmaz.
 
 
-def detect_content_type(text: str) -> str | None:
+def detect_content_type(
+    text: str, *, genuine_question: bool | None = None, analysis_profile: str = "tr"
+) -> str | None:
     """Tek satırlık yorum metninin YAPISAL biçimini tespit eder.
 
     Dönüş — RİSK-ÖNCELİKLİ sırayla denenir, ilk eşleşen kazanır (bkz.
@@ -556,8 +556,9 @@ def detect_content_type(text: str) -> str | None:
          BAŞINA asla tetiklemez ("memnun kalmak istiyorum" request
          DEĞİL) — yalnız somut bir eylem kökünden sonra gelen
          "istiyorum" sayılır.
-      3. ``"question"`` — metin bir soru olarak yazılmış (bkz.
-         ``_is_question`` — aşağıdaki iki kural, DEĞİŞMEDİ):
+      3. ``"question"`` — q=true ise soru, q=false ise sonraki kurala geç.
+         q eksik veya geçersizse, model yanıtı yokken olduğu gibi
+         ``_is_question`` kuralları uygulanır:
 
          (a) Metinde '?' VARSA VE (bir soru zamiri/zarfı — ``ne``,
              ``nasıl``, ``neden``, ``niye``, ``nerede``, ``nereden``,
@@ -584,11 +585,7 @@ def detect_content_type(text: str) -> str | None:
       * ``None`` — hiçbir kalıp eşleşmedi (şüphede varsayılan; boş
         metin de buraya düşer).
 
-    ORTOGONAL not: bu fonksiyon ``classify_data_quality``'den TAMAMEN
-    bağımsızdır ve onun sonucunu hiçbir şekilde etkilemez/etkilenmez —
-    bir şikayetin soru biçiminde yazılması onu 'question' yapar ama
-    'informational'/'meaningless' YAPMAZ; aynı ortogonallik dört yeni
-    değer için de geçerli.
+    İçerik türü veri kalitesinden bağımsızdır.
     """
     if not text:
         return None
@@ -596,6 +593,8 @@ def detect_content_type(text: str) -> str | None:
     if not normalized:
         return None
 
+    if analysis_profile == "mena":
+        return "question" if genuine_question is True else None
     tokens = _WORD_RE.findall(normalized)
 
     if _matches_any_phrase(tokens, _ESCALATION_PHRASES):
@@ -606,7 +605,9 @@ def detect_content_type(text: str) -> str | None:
     ):
         return "request"
 
-    if _is_question(normalized, tokens):
+    if genuine_question is True or (
+        genuine_question is not False and _is_question(normalized, tokens)
+    ):
         return "question"
 
     if _matches_any_phrase(tokens, _SUGGESTION_PHRASES) or _has_bence_suggestion(tokens):
@@ -618,4 +619,48 @@ def detect_content_type(text: str) -> str | None:
     return None
 
 
-__all__ = ["classify_data_quality", "detect_content_type"]
+def review_content_type(analysis: AnalysisResult) -> str | None:
+    return detect_content_type(
+        analysis.text,
+        genuine_question=analysis.genuine_question,
+        analysis_profile=analysis.analysis_profile,
+    )
+
+
+def review_quality_flag(
+    analysis: AnalysisResult, *, corrected: bool, existing: str | None = None
+) -> str | None:
+    return quality_flag_for_text(
+        analysis.text,
+        employee_voice=analysis.employee_voice,
+        analysis_profile=analysis.analysis_profile,
+        existing=existing,
+        corrected=corrected,
+    )
+
+
+def quality_flag_for_text(
+    text: str,
+    *,
+    employee_voice: bool | None,
+    analysis_profile: str | None,
+    existing: str | None,
+    corrected: bool = False,
+) -> str | None:
+    """Duplicate and empty precede employee, then informational and meaningless."""
+    if existing in ("duplicate", "empty"):
+        return existing
+    if employee_voice or (employee_voice is None and existing == "employee"):
+        return "employee"
+    if corrected or analysis_profile == "mena":
+        return None
+    return classify_data_quality(text)
+
+
+__all__ = [
+    "classify_data_quality",
+    "detect_content_type",
+    "quality_flag_for_text",
+    "review_content_type",
+    "review_quality_flag",
+]

@@ -77,8 +77,7 @@ const CohortTab = dynamic(
   { loading: () => <TabLoading />, ssr: false },
 );
 const DimensionsTab = dynamic(
-  () =>
-    import("./_components/dimensions-tab").then((m) => ({ default: m.DimensionsTab })),
+  () => import("./_components/dimensions-tab").then((m) => ({ default: m.DimensionsTab })),
   { loading: () => <TabLoading />, ssr: false },
 );
 const HeatmapTab = dynamic(
@@ -86,8 +85,7 @@ const HeatmapTab = dynamic(
   { loading: () => <TabLoading />, ssr: false },
 );
 const OperationsTab = dynamic(
-  () =>
-    import("./_components/operations-tab").then((m) => ({ default: m.OperationsTab })),
+  () => import("./_components/operations-tab").then((m) => ({ default: m.OperationsTab })),
   { loading: () => <TabLoading />, ssr: false },
 );
 const WordCloudTab = dynamic(
@@ -214,8 +212,7 @@ function InsightsContent() {
     () => (searchParams.get("cohort_period") as CohortPeriod) || "month",
   );
   const [cohortDimension, setCohortDimensionState] = useState<CohortDimensionExt>(
-    () =>
-      (searchParams.get("cohort_dimension") as CohortDimensionExt) || "taxonomy",
+    () => (searchParams.get("cohort_dimension") as CohortDimensionExt) || "taxonomy",
   );
   const [cohortLimit, setCohortLimitState] = useState<number>(
     () => Number(searchParams.get("cohort_limit") ?? "10") || 10,
@@ -282,48 +279,34 @@ function InsightsContent() {
     const urlIncludeFlagged = searchParams.get("include_flagged") === "1";
     setIncludeFlaggedState((prev) => (prev === urlIncludeFlagged ? prev : urlIncludeFlagged));
     // Sprint 8.3.9 mirrors.
-    const urlCohortPeriod =
-      (searchParams.get("cohort_period") as CohortPeriod) || "month";
-    setCohortPeriodState((prev) =>
-      prev === urlCohortPeriod ? prev : urlCohortPeriod,
-    );
+    const urlCohortPeriod = (searchParams.get("cohort_period") as CohortPeriod) || "month";
+    setCohortPeriodState((prev) => (prev === urlCohortPeriod ? prev : urlCohortPeriod));
     const urlCohortDimension =
       (searchParams.get("cohort_dimension") as CohortDimensionExt) || "taxonomy";
-    setCohortDimensionState((prev) =>
-      prev === urlCohortDimension ? prev : urlCohortDimension,
-    );
-    const urlCohortLimit =
-      Number(searchParams.get("cohort_limit") ?? "10") || 10;
-    setCohortLimitState((prev) =>
-      prev === urlCohortLimit ? prev : urlCohortLimit,
-    );
+    setCohortDimensionState((prev) => (prev === urlCohortDimension ? prev : urlCohortDimension));
+    const urlCohortLimit = Number(searchParams.get("cohort_limit") ?? "10") || 10;
+    setCohortLimitState((prev) => (prev === urlCohortLimit ? prev : urlCohortLimit));
     // 2026-08-20 — Boyutlar tab mirrors.
     const urlDim = (searchParams.get("dim") as BreakdownDimensionKey) || "channel";
     setDimState((prev) => (prev === urlDim ? prev : urlDim));
-    const urlDmetric =
-      (searchParams.get("dmetric") as DimensionMetricKey) || "review_volume";
+    const urlDmetric = (searchParams.get("dmetric") as DimensionMetricKey) || "review_volume";
     setDmetricState((prev) => (prev === urlDmetric ? prev : urlDmetric));
     // 2026-08-21 — Operasyon tab mirrors.
     const urlOdim = (searchParams.get("odim") as BreakdownDimensionKey) || "channel";
     setOdimState((prev) => (prev === urlOdim ? prev : urlOdim));
-    const urlOmetric =
-      (searchParams.get("ometric") as OperationsMetricKey) || "violation_rate";
+    const urlOmetric = (searchParams.get("ometric") as OperationsMetricKey) || "violation_rate";
     setOmetricState((prev) => (prev === urlOmetric ? prev : urlOmetric));
-    const urlWcSent =
-      (searchParams.get("wc_sentiment") as WordCloudSentiment) || "all";
+    const urlWcSent = (searchParams.get("wc_sentiment") as WordCloudSentiment) || "all";
     setWcSentimentState((prev) => (prev === urlWcSent ? prev : urlWcSent));
     const urlWcTax = searchParams.get("wc_taxonomy") ?? "";
     setWcTaxonomyState((prev) => (prev === urlWcTax ? prev : urlWcTax));
     const urlWcBg = searchParams.get("wc_bigrams") !== "false";
     setWcBigramsState((prev) => (prev === urlWcBg ? prev : urlWcBg));
-    const urlHmX =
-      (searchParams.get("hm_x") as HeatmapXAxis) || "hour_of_day";
+    const urlHmX = (searchParams.get("hm_x") as HeatmapXAxis) || "hour_of_day";
     setHmXState((prev) => (prev === urlHmX ? prev : urlHmX));
-    const urlHmY =
-      (searchParams.get("hm_y") as HeatmapYAxis) || "day_of_week";
+    const urlHmY = (searchParams.get("hm_y") as HeatmapYAxis) || "day_of_week";
     setHmYState((prev) => (prev === urlHmY ? prev : urlHmY));
-    const urlHmMetric =
-      (searchParams.get("hm_metric") as HeatmapMetric) || "count";
+    const urlHmMetric = (searchParams.get("hm_metric") as HeatmapMetric) || "count";
     setHmMetricState((prev) => (prev === urlHmMetric ? prev : urlHmMetric));
   }, [searchParams]);
   /* eslint-enable react-hooks/set-state-in-effect */
@@ -378,9 +361,7 @@ function InsightsContent() {
         <h1 className="text-2xl font-semibold tracking-tight md:text-3xl">
           {t("insights.page.title")}
         </h1>
-        <p className="text-muted-foreground text-sm">
-          {t("insights.page.subtitle")}
-        </p>
+        <p className="text-muted-foreground text-sm">{t("insights.page.subtitle")}</p>
       </header>
 
       <FilterBar
@@ -402,9 +383,7 @@ function InsightsContent() {
           <span className="bg-primary/15 text-primary inline-flex items-center rounded-full px-2 py-0.5 font-medium">
             {t("insights.filter.allTime")}
           </span>
-          <span className="text-muted-foreground">
-            {t("insights.filter.noFilterHint")}
-          </span>
+          <span className="text-muted-foreground">{t("insights.filter.noFilterHint")}</span>
         </div>
       )}
 
@@ -419,13 +398,9 @@ function InsightsContent() {
             kendi içinde sığma garantisi veriyor; mobile'da satır
             artıyor ama tab'lar overlap etmiyor. min-w-fit each
             trigger için yer açarken text-xs scroll'a düşmüyor. */}
-        <TabsList className="flex flex-wrap items-center justify-start gap-1 p-1 h-auto">
+        <TabsList className="flex h-auto flex-wrap items-center justify-start gap-1 p-1">
           {(Object.keys(TAB_LABEL_KEYS) as TabKey[]).map((k) => (
-            <TabsTrigger
-              key={k}
-              value={k}
-              className="px-3 whitespace-nowrap min-w-fit shrink-0"
-            >
+            <TabsTrigger key={k} value={k} className="min-w-fit shrink-0 px-3 whitespace-nowrap">
               {t(TAB_LABEL_KEYS[k])}
             </TabsTrigger>
           ))}
@@ -465,10 +440,7 @@ function InsightsContent() {
             }}
             onDimensionChange={(next) => {
               setCohortDimensionState(next);
-              pushParam(
-                "cohort_dimension",
-                next === "taxonomy" ? null : next,
-              );
+              pushParam("cohort_dimension", next === "taxonomy" ? null : next);
             }}
             onLimitChange={(next) => {
               setCohortLimitState(next);
@@ -681,9 +653,7 @@ function ChartFrame<T>({
   if (isEmpty(state.data)) {
     return (
       <div className={`${minH} flex items-center justify-center`}>
-        <p className="text-muted-foreground text-sm">
-          {t("insights.state.noData")}
-        </p>
+        <p className="text-muted-foreground text-sm">{t("insights.state.noData")}</p>
       </div>
     );
   }
@@ -702,9 +672,7 @@ function SentimentTab({ filters }: { filters: AnalyticsFilters }) {
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">
-              {t("insights.chart.sentimentDistribution")}
-            </CardTitle>
+            <CardTitle className="text-base">{t("insights.chart.sentimentDistribution")}</CardTitle>
           </CardHeader>
           <CardContent>
             <ChartFrame state={dist} isEmpty={(d) => d.total === 0}>
@@ -732,9 +700,7 @@ function SentimentTab({ filters }: { filters: AnalyticsFilters }) {
         </Card>
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">
-              {t("insights.chart.scoreHistogram")}
-            </CardTitle>
+            <CardTitle className="text-base">{t("insights.chart.scoreHistogram")}</CardTitle>
           </CardHeader>
           <CardContent>
             <ChartFrame state={sens} isEmpty={(d) => d.total === 0}>
@@ -759,9 +725,7 @@ function SentimentTab({ filters }: { filters: AnalyticsFilters }) {
       </div>
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">
-            {t("insights.chart.sentimentTrendDaily")}
-          </CardTitle>
+          <CardTitle className="text-base">{t("insights.chart.sentimentTrendDaily")}</CardTitle>
         </CardHeader>
         <CardContent>
           <ChartFrame state={tl} isEmpty={(d) => d.data.length === 0} height={260}>
@@ -791,9 +755,7 @@ function CategoryTab({ filters }: { filters: AnalyticsFilters }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">
-          {t("insights.chart.categoryTop10")}
-        </CardTitle>
+        <CardTitle className="text-base">{t("insights.chart.categoryTop10")}</CardTitle>
       </CardHeader>
       <CardContent>
         <ChartFrame state={cats} isEmpty={(d) => d.total === 0}>
@@ -826,22 +788,12 @@ function CrossAnalysisTab({
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">
-          {t("insights.chart.categorySentimentMatrix")}
-        </CardTitle>
+        <CardTitle className="text-base">{t("insights.chart.categorySentimentMatrix")}</CardTitle>
       </CardHeader>
       <CardContent>
         <ChartFrame state={matrix} isEmpty={(d) => d.categories.length === 0} height={300}>
           {(d) => {
-            // Sprint 9.8 — Madde 10 + 11 (UML): "Belirsiz" kategorisi
-            // sıralamada en üstte ve en büyük kümede görünüyordu —
-            // bu sınıflandırılamayan yorumların heatmap'in ana sinyalini
-            // bastırması demek. Belirsiz satırını listenin SONUNA
-            // gönderiyoruz; matrix + totals da paralel olarak yeniden
-            // sıralanıyor ki onCellClick doğru kategoriyi seçmeye
-            // devam etsin. Tüm dizilerde index aynı olduğu için tek
-            // bir permütasyon yetiyor.
-            const reordered = reorderBelirsizLast(
+            const reordered = reorderFallbacksLast(
               d.categories,
               d.category_labels_tr,
               d.matrix,
@@ -886,11 +838,8 @@ function CrossAnalysisTab({
   );
 }
 
-/** Sprint 9.8 — Madde 10+11: "belirsiz" satırını listenin sonuna
- *  it. Tüm paralel dizileri (codes, labels, matrix, totals) aynı
- *  permütasyonla yeniden sıralar; index-tabanlı consumer'lar
- *  (onCellClick, rowTotals) çalışmaya devam eder. */
-function reorderBelirsizLast(
+/** Keep the matrix and drill-down labels aligned when moving Diğer and Belirsiz last. */
+function reorderFallbacksLast(
   codes: ReadonlyArray<string>,
   labels: ReadonlyArray<string>,
   matrix: ReadonlyArray<ReadonlyArray<number>>,
@@ -901,18 +850,11 @@ function reorderBelirsizLast(
   matrix: number[][];
   rowTotals: number[];
 } {
-  const indices = codes.map((_, i) => i);
-  const belirsizIdx = codes.findIndex((c) => c?.toLowerCase() === "belirsiz");
-  if (belirsizIdx === -1) {
-    return {
-      codes: [...codes],
-      labels: [...labels],
-      matrix: matrix.map((r) => [...r]),
-      rowTotals: [...rowTotals],
-    };
-  }
-  const tail = indices.splice(belirsizIdx, 1);
-  const order = [...indices, ...tail];
+  const rank = (index: number) => {
+    const code = codes[index]?.toLowerCase();
+    return code === "belirsiz" ? 2 : code === "diger" ? 1 : 0;
+  };
+  const order = codes.map((_, index) => index).sort((a, b) => rank(a) - rank(b));
   return {
     codes: order.map((i) => codes[i] ?? ""),
     labels: order.map((i) => labels[i] ?? ""),
@@ -927,9 +869,7 @@ function OverridesTab({ filters }: { filters: AnalyticsFilters }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">
-          {t("insights.chart.ruleLayers")}
-        </CardTitle>
+        <CardTitle className="text-base">{t("insights.chart.ruleLayers")}</CardTitle>
       </CardHeader>
       <CardContent>
         {/* Backend 5 katmanı her zaman (0 sayaçla) döndürür — boş
@@ -953,8 +893,7 @@ function OverridesTab({ filters }: { filters: AnalyticsFilters }) {
         </ChartFrame>
         <p className="text-muted-foreground mt-2 text-xs">
           {t("insights.chart.ruleLayersNotePre")}
-          <code>overrides_applied</code>{" "}
-          {t("insights.chart.ruleLayersNotePost")}
+          <code>overrides_applied</code> {t("insights.chart.ruleLayersNotePost")}
         </p>
       </CardContent>
     </Card>
@@ -1008,9 +947,7 @@ function NpsTab({
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">
-              {t("insights.chart.npsScore")}
-            </CardTitle>
+            <CardTitle className="text-base">{t("insights.chart.npsScore")}</CardTitle>
           </CardHeader>
           <CardContent>
             <ChartFrame state={summary} isEmpty={(d) => d.total_count === 0} height={160}>
@@ -1032,9 +969,7 @@ function NpsTab({
         </Card>
         <Card className="md:col-span-2">
           <CardHeader>
-            <CardTitle className="text-base">
-              {t("insights.chart.bucketDistribution")}
-            </CardTitle>
+            <CardTitle className="text-base">{t("insights.chart.bucketDistribution")}</CardTitle>
           </CardHeader>
           <CardContent>
             <ChartFrame state={summary} isEmpty={(d) => d.total_count === 0} height={220}>
@@ -1064,9 +999,7 @@ function NpsTab({
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">
-            {t("insights.chart.monthlyTrend12")}
-          </CardTitle>
+          <CardTitle className="text-base">{t("insights.chart.monthlyTrend12")}</CardTitle>
         </CardHeader>
         <CardContent>
           <ChartFrame state={trend} isEmpty={(d) => d.length === 0} height={260}>
@@ -1115,9 +1048,7 @@ function PerspectiveTab({
     <div className="space-y-4">
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">
-            {t("insights.chart.companyPerspectiveTop10")}
-          </CardTitle>
+          <CardTitle className="text-base">{t("insights.chart.companyPerspectiveTop10")}</CardTitle>
         </CardHeader>
         <CardContent>
           <ChartFrame state={dist} isEmpty={(d) => d.total === 0}>

@@ -22,11 +22,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from imga_api.auth_deps import CurrentUser, bind_tenant, require_role
 from imga_api.db_deps import get_app_session
 from imga_api.dependencies import get_tenant_config_service
-from imga_api.services import (
+from imga_api.services.decision_audit_service import (
     DECISION_TENANT_SETTING_CHANGED,
+    DecisionAuditService,
+)
+from imga_api.services.tenant_config_service import (
     CategoryCodeConflictError,
     CategoryNotFoundError,
-    DecisionAuditService,
     TenantConfigError,
     TenantConfigService,
 )
@@ -112,11 +114,7 @@ def _categories_view(snapshot: dict[str, Any]) -> list[CategoryView]:
     # 'belirsiz' migration 0036'dan beri DB'de global satır (promote
     # fallback'i için); sınıflandırıcı fallback kovası olduğundan
     # ayarlardaki enable/disable listesinde anlamı yok — gizlenir.
-    return [
-        CategoryView(**c)
-        for c in snapshot["categories"]
-        if c["code"] != "belirsiz"
-    ]
+    return [CategoryView(**c) for c in snapshot["categories"] if c["code"] != "belirsiz"]
 
 
 # Role guard reused across mutations: tenant_admin (or super-admin via
@@ -139,11 +137,16 @@ _TenantAdmin = Depends(require_role(UserTenantRole.TENANT_ADMIN))
     ),
 )
 async def get_config(
-    current: Annotated[CurrentUser, Depends(require_role(
-        UserTenantRole.TENANT_ADMIN,
-        UserTenantRole.ANALYST,
-        UserTenantRole.VIEWER,
-    ))],
+    current: Annotated[
+        CurrentUser,
+        Depends(
+            require_role(
+                UserTenantRole.TENANT_ADMIN,
+                UserTenantRole.ANALYST,
+                UserTenantRole.VIEWER,
+            )
+        ),
+    ],
     app_session: Annotated[AsyncSession, Depends(get_app_session)],
     config: Annotated[TenantConfigService, Depends(get_tenant_config_service)],
 ) -> TenantConfigResponse:
@@ -168,11 +171,16 @@ async def get_config(
     summary="List visible categories (globals + this tenant's customs).",
 )
 async def list_categories(
-    current: Annotated[CurrentUser, Depends(require_role(
-        UserTenantRole.TENANT_ADMIN,
-        UserTenantRole.ANALYST,
-        UserTenantRole.VIEWER,
-    ))],
+    current: Annotated[
+        CurrentUser,
+        Depends(
+            require_role(
+                UserTenantRole.TENANT_ADMIN,
+                UserTenantRole.ANALYST,
+                UserTenantRole.VIEWER,
+            )
+        ),
+    ],
     app_session: Annotated[AsyncSession, Depends(get_app_session)],
     config: Annotated[TenantConfigService, Depends(get_tenant_config_service)],
 ) -> CategoriesResponse:
@@ -209,9 +217,7 @@ async def update_automation_mode(
                 tenant_id, body.automation_mode, actor_user_id=current.user_id
             )
         except TenantConfigError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         # Sprint 9.3 C — operator decision audit. Automation mode
         # gates whether complaint reviews auto-spawn tickets, so the
         # toggle is a load-bearing tenant policy decision; record it
@@ -254,9 +260,9 @@ async def toggle_category(
                 actor_user_id=current.user_id,
             )
         except CategoryNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except TenantConfigError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.post(
@@ -292,13 +298,9 @@ async def create_custom_category(
                 actor_user_id=current.user_id,
             )
         except CategoryCodeConflictError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except TenantConfigError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return CategoryView(
         id=cat.id,
         code=cat.code,
@@ -336,9 +338,7 @@ async def update_custom_category(
                 actor_user_id=current.user_id,
             )
         except CategoryNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return CategoryView(
         id=cat.id,
         code=cat.code,
@@ -380,10 +380,6 @@ async def archive_custom_category(
                 tenant_id, category_id, actor_user_id=current.user_id
             )
         except CategoryNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except TenantConfigError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

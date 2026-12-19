@@ -21,6 +21,7 @@ export interface QualityFlagCounts {
   empty: number;
   informational: number;
   meaningless: number;
+  employee?: number;
 }
 
 export interface RepeatedText {
@@ -66,8 +67,7 @@ export function useQualityReport(jobId: string | null) {
   return useQuery<QualityReport>({
     queryKey: queryKey(jobId ?? ""),
     enabled: jobId !== null,
-    queryFn: () =>
-      apiRequest<QualityReport>(`/tenants/me/analyze/batch/${jobId}/quality-report`),
+    queryFn: () => apiRequest<QualityReport>(`/tenants/me/analyze/batch/${jobId}/quality-report`),
   });
 }
 
@@ -75,10 +75,9 @@ export function useGenerateQualityReport() {
   const qc = useQueryClient();
   return useMutation<QualityReport, Error, string>({
     mutationFn: (jobId) =>
-      apiRequest<QualityReport>(
-        `/tenants/me/analyze/batch/${jobId}/quality-report/generate`,
-        { method: "POST" },
-      ),
+      apiRequest<QualityReport>(`/tenants/me/analyze/batch/${jobId}/quality-report/generate`, {
+        method: "POST",
+      }),
     onSuccess: (data, jobId) => {
       qc.setQueryData(queryKey(jobId), data);
     },

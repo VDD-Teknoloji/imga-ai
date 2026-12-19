@@ -1,7 +1,6 @@
 """Kurumun kategori kurulum durumu ve ilk analiz beklemesi.
 
-Sınıflandırıcı her kurumu dokuz genel (e-ticaret biçimli) kategoriyle
-başlatır. Kurulum ``pending`` iken kurumun batch'leri işlenmez; bir
+Kurulum ``pending`` iken kurumun batch'leri işlenmez; bir
 kurum yöneticisi öneriyi uygular ya da varsayılanla devam eder, karar
 ``tenants.settings["category_setup"]`` içine yazılır ve bekleyen
 batch'ler serbest kalır.
@@ -17,7 +16,8 @@ from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import UUID
 
-from imga_db.models import AnalyzeBatchJob, BatchJobStatus, Tenant
+from imga_db.models import AnalyzeBatchJob, BatchJobStatus, CategoryTaxonomy, Tenant
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +31,47 @@ CategorySetupStatus = Literal["pending", "applied", "skipped", "not_required"]
 CategorySetupOutcome = Literal["applied", "skipped"]
 
 _DECIDED: frozenset[str] = frozenset({"applied", "skipped"})
+_MAIN_LIMIT = 50
+_SUBCATEGORY_LIMIT = 200
+
+
+class SetupTopCategory(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    code: str = Field(pattern=r"^[a-z][a-z0-9_]*$", max_length=64)
+    label_tr: str = Field(min_length=1, max_length=255)
+    description: str | None = None
+
+
+class SetupSubcategory(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    code: str = Field(pattern=r"^[a-z][a-z0-9_]*$", max_length=64)
+    label_tr: str = Field(min_length=1, max_length=128)
+    primary_category_code: str = Field(min_length=1, max_length=64)
+
+
+class CategorySetupSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled_category_codes: list[str] = Field(max_length=_MAIN_LIMIT)
+    active_subcategory_codes: list[str] = Field(max_length=_SUBCATEGORY_LIMIT)
+    top_categories: list[SetupTopCategory] = Field(default_factory=list, max_length=_MAIN_LIMIT)
+    subcategories: list[SetupSubcategory] = Field(
+        default_factory=list, max_length=_SUBCATEGORY_LIMIT
+    )
+
+
+class SetupAlreadyDecidedError(Exception):
+    """Another administrator has already decided for this Kurum."""
+
+
+async def setup_taxonomies(session: AsyncSession, tenant_id: UUID) -> list[CategoryTaxonomy]:
+    # Include retired rows so operators can re-enable a default.
+    return list(
+        await session.scalars(
+            select(CategoryTaxonomy)
+            .where(CategoryTaxonomy.tenant_id == tenant_id)
+            .order_by(CategoryTaxonomy.priority, CategoryTaxonomy.code)
+        )
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,19 +157,33 @@ async def record_category_setup_decision(
     *,
     outcome: CategorySetupOutcome,
     actor_user_id: UUID | None,
-) -> None:
+    selection_key: str | None = None,
+) -> bool:
     tenant = await session.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
     if tenant is None:
         raise LookupError("tenant not found")
+    # Serialize simultaneous submissions, including retries after a lost response.
+    previous = _marker_status(tenant.settings)
+    if previous:
+        if (
+            previous == outcome
+            and tenant.settings[SETTINGS_KEY].get("selection_key") == selection_key
+        ):
+            return False
+        raise SetupAlreadyDecidedError
+    if selection_key is not None and not await category_setup_pending(session, tenant_id):
+        raise SetupAlreadyDecidedError
     tenant.settings = {
         **(tenant.settings or {}),
         SETTINGS_KEY: {
             "status": outcome,
             "decided_at": datetime.now(UTC).isoformat(),
             "decided_by": str(actor_user_id) if actor_user_id else None,
+            "selection_key": selection_key,
         },
     }
     await session.flush()
+    return True
 
 
 def _iter_texts(batch: PendingBatch) -> Iterator[str]:

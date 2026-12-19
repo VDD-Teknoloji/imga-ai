@@ -30,6 +30,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
 
 from imga_api.services.date_bounds import day_ceil, day_floor
+from imga_api.services.review_scope import customer_reviews
 
 _logger = logging.getLogger(__name__)
 
@@ -85,12 +86,17 @@ class DimensionError(Exception):
     """Service-layer failure that maps to a 4xx in the route handler."""
 
 
-class UnknownDimension(DimensionError):
+class UnknownDimensionError(DimensionError):
     """``dimension`` arg is not one of the six valid keys."""
 
 
-class DimensionConfigNotFound(DimensionError):
+class DimensionConfigNotFoundError(DimensionError):
     """The config row doesn't exist in the active tenant scope."""
+
+
+# Keep the existing route and service imports stable.
+UnknownDimension = UnknownDimensionError
+DimensionConfigNotFound = DimensionConfigNotFoundError
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,8 +137,7 @@ class DimensionService:
         same key twice updates rather than inserts."""
         if dimension not in VALID_DIMENSIONS:
             raise UnknownDimension(
-                f"unknown dimension {dimension!r}; "
-                f"valid={list(VALID_DIMENSIONS)}"
+                f"unknown dimension {dimension!r}; valid={list(VALID_DIMENSIONS)}"
             )
         existing = (
             await self._session.execute(
@@ -164,20 +169,14 @@ class DimensionService:
     async def list_for_tenant(
         self, *, tenant_id: UUID, enabled_only: bool = False
     ) -> list[TenantBusinessDimension]:
-        stmt = select(TenantBusinessDimension).where(
-            TenantBusinessDimension.tenant_id == tenant_id
-        )
+        stmt = select(TenantBusinessDimension).where(TenantBusinessDimension.tenant_id == tenant_id)
         if enabled_only:
             stmt = stmt.where(TenantBusinessDimension.enabled.is_(True))
         return list((await self._session.execute(stmt)).scalars().all())
 
-    async def delete(
-        self, *, tenant_id: UUID, dimension: str
-    ) -> None:
+    async def delete(self, *, tenant_id: UUID, dimension: str) -> None:
         if dimension not in VALID_DIMENSIONS:
-            raise UnknownDimension(
-                f"unknown dimension {dimension!r}"
-            )
+            raise UnknownDimension(f"unknown dimension {dimension!r}")
         row = (
             await self._session.execute(
                 select(TenantBusinessDimension).where(
@@ -187,26 +186,16 @@ class DimensionService:
             )
         ).scalar_one_or_none()
         if row is None:
-            raise DimensionConfigNotFound(
-                f"no config for {dimension} in tenant {tenant_id}"
-            )
+            raise DimensionConfigNotFound(f"no config for {dimension} in tenant {tenant_id}")
         await self._session.delete(row)
         await self._session.flush()
 
-    async def csv_column_map(
-        self, *, tenant_id: UUID
-    ) -> dict[str, str]:
+    async def csv_column_map(self, *, tenant_id: UUID) -> dict[str, str]:
         """Return ``{csv_header: dimension_key}`` for the tenant's
         enabled dimensions. The batch worker reads this and looks up
         each row's value at upload time."""
-        rows = await self.list_for_tenant(
-            tenant_id=tenant_id, enabled_only=True
-        )
-        return {
-            r.csv_column_mapping: r.dimension
-            for r in rows
-            if r.csv_column_mapping
-        }
+        rows = await self.list_for_tenant(tenant_id=tenant_id, enabled_only=True)
+        return {r.csv_column_mapping: r.dimension for r in rows if r.csv_column_mapping}
 
 
 # ---------------------------------------------------------------------
@@ -271,25 +260,18 @@ async def compute_metric_by_dimension(
         base_conditions.append(Review.review_date >= day_floor(date_from))
     if date_to is not None:
         base_conditions.append(Review.review_date <= day_ceil(date_to))
-    if not include_flagged:
-        base_conditions.append(Review.quality_flag.is_(None))
+    base_conditions.append(customer_reviews(include_flagged=include_flagged))
 
     # Total + coverage count once (re-used as denominator for
     # percentage metrics).
-    total_stmt = (
-        select(func.count()).select_from(Review).where(*base_conditions)
-    )
-    total_count = (
-        (await session.execute(total_stmt)).scalar_one() or 0
-    )
+    total_stmt = select(func.count()).select_from(Review).where(*base_conditions)
+    total_count = (await session.execute(total_stmt)).scalar_one() or 0
     coverage_stmt = (
         select(func.count())
         .select_from(Review)
         .where(*base_conditions, dimension_value_present(column))
     )
-    coverage_count = (
-        (await session.execute(coverage_stmt)).scalar_one() or 0
-    )
+    coverage_count = (await session.execute(coverage_stmt)).scalar_one() or 0
 
     if metric_key == "review_volume":
         stmt = (
@@ -313,9 +295,7 @@ async def compute_metric_by_dimension(
             select(
                 value_label,
                 func.count().label("cnt"),
-                func.sum(
-                    case((Review.sentiment_label == "POZITIF", 1), else_=0)
-                ).label("pos_cnt"),
+                func.sum(case((Review.sentiment_label == "POZITIF", 1), else_=0)).label("pos_cnt"),
             )
             .where(*base_conditions, dimension_value_present(column))
             .group_by(folded)
@@ -342,9 +322,7 @@ async def compute_metric_by_dimension(
             select(
                 value_label,
                 func.count().label("cnt"),
-                func.sum(
-                    case((Review.sentiment_label == "NEGATIF", 1), else_=0)
-                ).label("neg_cnt"),
+                func.sum(case((Review.sentiment_label == "NEGATIF", 1), else_=0)).label("neg_cnt"),
             )
             .where(*base_conditions, dimension_value_present(column))
             .group_by(folded)
@@ -378,9 +356,7 @@ async def compute_metric_by_dimension(
         buckets = []
         for r in rows:
             cnt = int(r.cnt or 0)
-            avg_sent = (
-                round(float(r.avg_sent), 3) if r.avg_sent is not None else 0.0
-            )
+            avg_sent = round(float(r.avg_sent), 3) if r.avg_sent is not None else 0.0
             buckets.append(
                 {
                     "value": r.bucket,
@@ -394,12 +370,8 @@ async def compute_metric_by_dimension(
             select(
                 value_label,
                 func.count().label("cnt"),
-                func.sum(
-                    case((Review.nps_category == "promoter", 1), else_=0)
-                ).label("promoter"),
-                func.sum(
-                    case((Review.nps_category == "detractor", 1), else_=0)
-                ).label("detractor"),
+                func.sum(case((Review.nps_category == "promoter", 1), else_=0)).label("promoter"),
+                func.sum(case((Review.nps_category == "detractor", 1), else_=0)).label("detractor"),
             )
             .where(
                 *base_conditions,
@@ -415,9 +387,7 @@ async def compute_metric_by_dimension(
             cnt = int(r.cnt or 0)
             promoter = int(r.promoter or 0)
             detractor = int(r.detractor or 0)
-            score = (
-                round(((promoter - detractor) / cnt) * 100.0, 2) if cnt else 0.0
-            )
+            score = round(((promoter - detractor) / cnt) * 100.0, 2) if cnt else 0.0
             buckets.append(
                 {
                     "value": r.bucket,

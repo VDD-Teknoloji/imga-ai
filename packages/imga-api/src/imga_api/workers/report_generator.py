@@ -55,6 +55,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from imga_api.services.audit_service import AuditService
 from imga_api.services.report_service import ReportFilters, ReportService
+from imga_api.services.review_scope import category_label_scope
 from imga_api.settings import ReportSettings
 
 log = logging.getLogger("imga-api.workers.report")
@@ -184,7 +185,8 @@ async def _run_report(
         if job.status != "generating":
             log.info(
                 "report worker: job %s in terminal state %s; skipping",
-                job_id, job.status,
+                job_id,
+                job.status,
             )
             return
         report_type = ReportType(job.report_type)
@@ -205,9 +207,7 @@ async def _run_report(
         )
 
     # Step 3 — render outside any DB transaction.
-    file_path = (
-        context.settings.reports_dir / str(tenant_id) / f"{job_id}.{format_.value}"
-    )
+    file_path = context.settings.reports_dir / str(tenant_id) / f"{job_id}.{format_.value}"
     file_path.parent.mkdir(parents=True, exist_ok=True)
     if format_ == ReportFormat.XLSX:
         _render_xlsx(
@@ -281,7 +281,7 @@ async def _fetch_rows(
         )
         ticket_rows = list((await session.execute(ticket_stmt)).scalars())
 
-    cat_stmt = select(Category.code, Category.label_tr).where(Category.deleted_at.is_(None))
+    cat_stmt = select(Category.code, Category.label_tr).where(category_label_scope(tenant_id))
     cat_rows = (await session.execute(cat_stmt)).all()
     category_lookup: dict[str, str] = {row[0]: row[1] for row in cat_rows}
     return review_rows, ticket_rows, category_lookup
@@ -302,44 +302,62 @@ def _render_xlsx(
 ) -> None:
     workbook = xlsxwriter.Workbook(str(path))
     try:
-        header_fmt = workbook.add_format({
-            "bold": True,
-            "bg_color": _HEADER_FILL,
-            "font_color": _HEADER_FONT,
-            "align": "center",
-            "valign": "vcenter",
-            "border": 1,
-        })
+        header_fmt = workbook.add_format(
+            {
+                "bold": True,
+                "bg_color": _HEADER_FILL,
+                "font_color": _HEADER_FONT,
+                "align": "center",
+                "valign": "vcenter",
+                "border": 1,
+            }
+        )
         date_fmt = workbook.add_format({"num_format": "DD.MM.YYYY HH:MM"})
         pct_fmt = workbook.add_format({"num_format": "0.00%"})
         num_fmt = workbook.add_format({"num_format": "0.00"})
 
         if report_type in (ReportType.COMPREHENSIVE, ReportType.REVIEWS_ONLY):
             _sheet_reviews(
-                workbook, review_rows, category_lookup,
-                header_fmt=header_fmt, date_fmt=date_fmt, num_fmt=num_fmt,
+                workbook,
+                review_rows,
+                category_lookup,
+                header_fmt=header_fmt,
+                date_fmt=date_fmt,
+                num_fmt=num_fmt,
             )
             _sheet_sentiment_summary(
-                workbook, review_rows,
-                header_fmt=header_fmt, pct_fmt=pct_fmt, num_fmt=num_fmt,
+                workbook,
+                review_rows,
+                header_fmt=header_fmt,
+                pct_fmt=pct_fmt,
+                num_fmt=num_fmt,
             )
             _sheet_category_summary(
-                workbook, review_rows, category_lookup,
-                header_fmt=header_fmt, pct_fmt=pct_fmt,
+                workbook,
+                review_rows,
+                category_lookup,
+                header_fmt=header_fmt,
+                pct_fmt=pct_fmt,
             )
             _sheet_override_layers(
-                workbook, review_rows,
-                header_fmt=header_fmt, num_fmt=num_fmt,
+                workbook,
+                review_rows,
+                header_fmt=header_fmt,
+                num_fmt=num_fmt,
             )
             _sheet_cross_analysis(
-                workbook, review_rows, category_lookup,
+                workbook,
+                review_rows,
+                category_lookup,
                 header_fmt=header_fmt,
             )
 
         if report_type in (ReportType.COMPREHENSIVE, ReportType.TICKETS_ONLY):
             _sheet_tickets(
-                workbook, ticket_rows,
-                header_fmt=header_fmt, date_fmt=date_fmt,
+                workbook,
+                ticket_rows,
+                header_fmt=header_fmt,
+                date_fmt=date_fmt,
             )
     finally:
         workbook.close()
@@ -358,9 +376,17 @@ def _sheet_reviews(
     # İki tarih ayrı kolonda: "Yorum Tarihi" analizin ekseni (yüklenen
     # ``tarih`` kolonu), "Analiz Tarihi" ise yorumun ne zaman işlendiği.
     headers = [
-        "Yorum Tarihi", "Analiz Tarihi", "Metin", "Duygu", "Skor (raw)",
-        "Skor (final)", "Kategori", "Güven", "Override Katmanları",
-        "Bilet #", "Kaynak",
+        "Yorum Tarihi",
+        "Analiz Tarihi",
+        "Metin",
+        "Duygu",
+        "Skor (raw)",
+        "Skor (final)",
+        "Kategori",
+        "Güven",
+        "Override Katmanları",
+        "Bilet #",
+        "Kaynak",
     ]
     widths = [18, 18, 60, 12, 12, 12, 18, 10, 24, 16, 12]
     for col, label in enumerate(headers):
@@ -382,7 +408,9 @@ def _sheet_reviews(
         sheet.write_number(r, 4, score, num_fmt)
         sheet.write_number(r, 5, score, num_fmt)
         sheet.write_string(
-            r, 6, category_lookup.get(review.primary_category, review.primary_category),
+            r,
+            6,
+            category_lookup.get(review.primary_category, review.primary_category),
         )
         sheet.write_number(r, 7, float(review.primary_confidence), num_fmt)
         sheet.write_string(r, 8, _rule_layer_labels(review.overrides_applied))
@@ -500,11 +528,7 @@ def _sheet_override_layers(
                 continue
             layer = entry.get("layer")
             score = entry.get("score")
-            if (
-                isinstance(layer, str)
-                and layer in per_layer
-                and isinstance(score, (int, float))
-            ):
+            if isinstance(layer, str) and layer in per_layer and isinstance(score, (int, float)):
                 per_layer[layer].append(float(score))
 
     for i, (code, label) in enumerate(_OVERRIDE_LABEL_TR.items(), start=1):
@@ -540,15 +564,11 @@ def _sheet_cross_analysis(
         sheet.write(0, col, s, header_fmt)
     sheet.freeze_panes(1, 1)
 
-    cat_breakdown: dict[str, dict[str, int]] = defaultdict(
-        lambda: dict.fromkeys(sentiments, 0)
-    )
+    cat_breakdown: dict[str, dict[str, int]] = defaultdict(lambda: dict.fromkeys(sentiments, 0))
     for r in rows:
         if r.sentiment_label in cat_breakdown[r.primary_category]:
             cat_breakdown[r.primary_category][r.sentiment_label] += 1
-    sorted_cats = sorted(
-        cat_breakdown.items(), key=lambda kv: -sum(kv[1].values())
-    )
+    sorted_cats = sorted(cat_breakdown.items(), key=lambda kv: -sum(kv[1].values()))
     for i, (code, breakdown) in enumerate(sorted_cats, start=1):
         sheet.write_string(i, 0, category_lookup.get(code, code))
         for col, s in enumerate(sentiments, start=1):
@@ -578,24 +598,27 @@ def _sheet_tickets(
     for t in rows:
         by_state[str(t.state)].append(t)
     now = datetime.now(UTC)
-    for i, state in enumerate(
-        [str(s) for s in TicketState], start=1
-    ):
+    for i, state in enumerate([str(s) for s in TicketState], start=1):
         bucket = by_state.get(state, [])
         sheet.write_string(i, 0, state)
         sheet.write_number(i, 1, len(bucket))
         # Ortalama çözüm: resolved_at - opened_at, sadece resolve edilenler
         resolved = [t for t in bucket if t.resolved_at is not None]
         avg_resolution = (
-            sum((t.resolved_at - t.opened_at).total_seconds() for t in resolved if t.resolved_at)
-            / len(resolved) / 86400
-        ) if resolved else 0
+            (
+                sum(
+                    (t.resolved_at - t.opened_at).total_seconds() for t in resolved if t.resolved_at
+                )
+                / len(resolved)
+                / 86400
+            )
+            if resolved
+            else 0
+        )
         sheet.write_number(i, 2, avg_resolution)
         # En eski açık (open + in_progress + pending_customer)
         if state in ("open", "in_progress", "pending_customer") and bucket:
-            oldest_age_days = max(
-                (now - t.opened_at).total_seconds() / 86400 for t in bucket
-            )
+            oldest_age_days = max((now - t.opened_at).total_seconds() / 86400 for t in bucket)
         else:
             oldest_age_days = 0
         sheet.write_number(i, 3, round(oldest_age_days, 1))
@@ -632,22 +655,33 @@ def _csv_reviews(rows: list[Review], category_lookup: Mapping[str, str]) -> byte
     buf = io.StringIO()
     buf.write("﻿")  # UTF-8 BOM
     writer = csv.writer(buf)
-    writer.writerow([
-        "Yorum Tarihi", "Analiz Tarihi", "Metin", "Duygu", "Skor",
-        "Kategori", "Güven", "Bilet #", "Kaynak",
-    ])
+    writer.writerow(
+        [
+            "Yorum Tarihi",
+            "Analiz Tarihi",
+            "Metin",
+            "Duygu",
+            "Skor",
+            "Kategori",
+            "Güven",
+            "Bilet #",
+            "Kaynak",
+        ]
+    )
     for r in rows:
-        writer.writerow([
-            r.review_date.strftime("%d.%m.%Y %H:%M"),
-            r.analyzed_at.strftime("%d.%m.%Y %H:%M"),
-            r.text,
-            r.sentiment_label,
-            f"{r.sentiment_score:.2f}",
-            category_lookup.get(r.primary_category, r.primary_category),
-            f"{r.primary_confidence:.2f}",
-            str(r.ticket_id) if r.ticket_id else "",
-            "Toplu" if r.batch_job_id else "Manuel",
-        ])
+        writer.writerow(
+            [
+                r.review_date.strftime("%d.%m.%Y %H:%M"),
+                r.analyzed_at.strftime("%d.%m.%Y %H:%M"),
+                r.text,
+                r.sentiment_label,
+                f"{r.sentiment_score:.2f}",
+                category_lookup.get(r.primary_category, r.primary_category),
+                f"{r.primary_confidence:.2f}",
+                str(r.ticket_id) if r.ticket_id else "",
+                "Toplu" if r.batch_job_id else "Manuel",
+            ]
+        )
     return buf.getvalue().encode("utf-8")
 
 
@@ -666,9 +700,7 @@ def _csv_sentiment_summary(rows: list[Review]) -> bytes:
     return buf.getvalue().encode("utf-8")
 
 
-def _csv_category_summary(
-    rows: list[Review], category_lookup: Mapping[str, str]
-) -> bytes:
+def _csv_category_summary(rows: list[Review], category_lookup: Mapping[str, str]) -> bytes:
     buf = io.StringIO()
     buf.write("﻿")
     writer = csv.writer(buf)
@@ -678,11 +710,13 @@ def _csv_category_summary(
         counts[r.primary_category] += 1
     total = len(rows) or 1
     for code, count in sorted(counts.items(), key=lambda kv: -kv[1]):
-        writer.writerow([
-            category_lookup.get(code, code),
-            count,
-            f"{count / total:.2%}",
-        ])
+        writer.writerow(
+            [
+                category_lookup.get(code, code),
+                count,
+                f"{count / total:.2%}",
+            ]
+        )
     return buf.getvalue().encode("utf-8")
 
 
@@ -709,13 +743,13 @@ async def recover_report_orphans(context: ReportContext) -> int:
     worker holds the in-memory tenant lock). Mark those FAILED so the
     UI shows an actionable state."""
     async with context.admin_session_factory() as session, session.begin():
-        stmt = select(ReportJob.id, ReportJob.tenant_id).where(
-            ReportJob.status == "generating"
-        )
+        stmt = select(ReportJob.id, ReportJob.tenant_id).where(ReportJob.status == "generating")
         rows = list((await session.execute(stmt)).all())
     for job_id, tenant_id in rows:
         await _mark_failed(
-            job_id, tenant_id, context,
+            job_id,
+            tenant_id,
+            context,
             reason="worker process restarted before this report finished",
         )
     return len(rows)

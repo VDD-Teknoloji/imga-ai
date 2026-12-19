@@ -85,6 +85,30 @@ export function useManualPromoteReview() {
 
 // --- Sprint 11.0 — kullanıcı düzeltmesi (düzeltme-geri-besleme) ------
 
+export function useMarkCustomerReview() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (reviewId: string) =>
+      apiRequest<{ review_id: string; quality_flag: string | null }>(
+        `/tenants/me/reviews/${reviewId}/mark-customer`,
+        { method: "POST" },
+      ),
+    onSuccess: (_data, reviewId) =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["review-detail", reviewId] }),
+        queryClient.invalidateQueries({ queryKey: ["reviews"] }),
+        queryClient.invalidateQueries({ queryKey: ["reviews-summary"] }),
+        queryClient.invalidateQueries({ queryKey: ["batch-quality-report"] }),
+        queryClient.invalidateQueries({ queryKey: ["executive-overview"] }),
+        queryClient.invalidateQueries({
+          predicate: ({ queryKey: [key] }) =>
+            typeof key === "string" &&
+            (key.startsWith("analytics-") || key.startsWith("root-cause")),
+        }),
+      ]),
+  });
+}
+
 export interface CorrectReviewPayload {
   reviewId: string;
   sentiment_label?: "POZITIF" | "NEGATIF" | "NÖTR";

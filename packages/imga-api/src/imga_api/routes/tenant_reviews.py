@@ -25,11 +25,11 @@ from imga_api.db_deps import get_app_session
 from imga_api.dependencies import get_review_service
 from imga_api.routes.tenant_batch import BatchJobResponse, dispatch_reanalysis
 from imga_api.services import (
-    AuditService,
     CategoryNotConfiguredError,
     ReviewAlreadyTicketedError,
     ReviewNotFoundError,
     ReviewService,
+    reanalysis_service,
 )
 from imga_api.services.correction_service import (
     CorrectionError,
@@ -45,11 +45,11 @@ from imga_api.services.review_list_service import (
     ReviewSummary,
     leading_mentions,
 )
+from imga_api.services.review_scope import customer_reviews
+from imga_api.services.top_questions import QuestionGroup
 from imga_api.services.x_reviews import XPostState, x_post_state
-from imga_api.workers.reanalyzer import (
-    NoReanalysisCandidatesError,
-    create_reanalysis_job,
-)
+from imga_api.workers import reanalyzer
+from imga_api.workers.reanalyzer import NoReanalysisCandidatesError
 
 router = APIRouter(prefix="/tenants/me/reviews", tags=["Analyze"])
 
@@ -84,6 +84,17 @@ def _split_csv(raw: str | None) -> tuple[str, ...]:
     return tuple(part.strip() for part in raw.split(",") if part.strip())
 
 
+def _employee_access(current: CurrentUser) -> bool:
+    return current.is_super_admin or current.active_role == UserTenantRole.TENANT_ADMIN
+
+
+def _quality_flags(raw: str | None, current: CurrentUser) -> tuple[str, ...]:
+    flags = _split_csv(raw)
+    if "employee" in flags and not _employee_access(current):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="admin role required")
+    return flags
+
+
 def _cast_source_meta(raw: dict[str, object] | None) -> dict[str, int] | None:
     """Keep the counter-only API contract. Author fields are projected separately."""
     if not raw:
@@ -102,6 +113,7 @@ def _cast_source_meta(raw: dict[str, object] | None) -> dict[str, int] | None:
 
 class ReviewItemResponse(BaseModel):
     id: UUID
+    is_employee: bool
     text: str
     author_handle: str | None
     customer_external_id: str | None
@@ -195,11 +207,6 @@ class DailyCountItem(BaseModel):
     negative: int
 
 
-class TopQuestionItem(BaseModel):
-    text: str
-    count: int
-
-
 class ReviewSummaryResponse(BaseModel):
     total: int
     sentiment: dict[str, int]
@@ -213,7 +220,7 @@ class ReviewSummaryResponse(BaseModel):
     # 0-defaulted. question_count above is kept for backward
     # compatibility and always equals content_types["question"].
     content_types: dict[str, int]
-    top_questions: list[TopQuestionItem]
+    top_questions: list[QuestionGroup]
     entered_by: list[EnteredByCountItem]
     daily: list[DailyCountItem]
     ticket_linked: int
@@ -409,7 +416,7 @@ async def list_reviews(
     quality_flags: str | None = Query(
         default=None,
         description=(
-            "CSV: duplicate,empty,informational,meaningless. Verilirse "
+            "CSV: duplicate,empty,informational,meaningless,employee (yalnız yöneticiler). Verilirse "
             "yalnız bu bayraklara sahip satırlar döner (ör. 'sadece "
             "bilgilendirmeleri göster')."
         ),
@@ -418,8 +425,8 @@ async def list_reviews(
         default=True,
         description=(
             "Düşük kaliteli (bayraklı) yorumları listeye dahil et. "
-            "Liste bir arşivdir; varsayılan HEPSİ (analitik "
-            "varsayılanından farklı). quality_flags verilmişse bu "
+            "Çalışan geri bildirimi yalnız yöneticinin açık employee isteğiyle görünür. "
+            "quality_flags verilmişse bu "
             "alan devre dışı kalır."
         ),
     ),
@@ -463,7 +470,7 @@ async def list_reviews(
         week_of_year=week_of_year,
         month=month,
         search=search,
-        quality_flags=_split_csv(quality_flags),
+        quality_flags=_quality_flags(quality_flags, current),
         include_flagged=include_flagged,
         content_types=_split_csv(content_types),
         journey_stages=_split_csv(journey_stages),
@@ -479,6 +486,7 @@ async def list_reviews(
             filters=filters,
             limit=limit,
             offset=offset,
+            employee_archive=_employee_access(current),
         )
     return ReviewListResponse(
         items=[_to_item_response(i) for i in items],
@@ -661,8 +669,8 @@ async def review_summary(
         default=True,
         description=(
             "Düşük kaliteli (bayraklı) yorumları özete dahil et. "
-            "Liste bir arşivdir; varsayılan HEPSİ (analitik "
-            "varsayılanından farklı). quality_flags verilmişse bu "
+            "Çalışan geri bildirimi her zaman özetin dışında kalır. "
+            "quality_flags verilmişse bu "
             "alan devre dışı kalır."
         ),
     ),
@@ -707,7 +715,7 @@ async def review_summary(
         week_of_year=week_of_year,
         month=month,
         search=search,
-        quality_flags=_split_csv(quality_flags),
+        quality_flags=_quality_flags(quality_flags, current),
         include_flagged=include_flagged,
         content_types=_split_csv(content_types),
         journey_stages=_split_csv(journey_stages),
@@ -735,7 +743,9 @@ async def get_review(
     async with app_session.begin():
         await bind_tenant(app_session, current)
         service = ReviewListService(app_session)
-        result = await service.get_review(tenant_id=tenant_id, review_id=review_id)
+        result = await service.get_review(
+            tenant_id=tenant_id, review_id=review_id, employee_archive=_employee_access(current)
+        )
         if result is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="review not found")
         review, perspective_label_tr, same_customer_count = result
@@ -944,6 +954,7 @@ async def correct_review(
                 .where(Review.id == review_id)
                 .where(Review.tenant_id == tenant_id)
                 .where(Review.deleted_at.is_(None))
+                .where(customer_reviews(include_flagged=True))
             )
         ).scalar_one_or_none()
         if text_value is not None:
@@ -997,6 +1008,38 @@ async def correct_review(
         )
 
 
+class MarkCustomerResponse(BaseModel):
+    review_id: UUID
+    quality_flag: str | None
+
+
+@router.post("/{review_id}/mark-customer", summary="Müşteri yorumu olarak işaretle.")
+async def mark_customer(
+    review_id: UUID,
+    request: Request,
+    current: Annotated[CurrentUser, _TenantAdmin],
+    app_session: Annotated[AsyncSession, Depends(get_app_session)],
+    reviews: Annotated[ReviewService, Depends(get_review_service)],
+) -> MarkCustomerResponse:
+    tenant_id = _require_active_tenant(current)
+    async with app_session.begin():
+        await bind_tenant(app_session, current)
+        try:
+            quality_flag = await reviews.mark_customer(
+                tenant_id=tenant_id,
+                review_id=review_id,
+                actor_user_id=current.user_id,
+                ip_address=request.client.host if request.client else None,
+            )
+        except ReviewNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="review not found"
+            ) from exc
+        await reanalyzer._bust_snapshot_cache(app_session, tenant_id)
+    await reanalyzer._bust_redis_caches(tenant_id)
+    return MarkCustomerResponse(review_id=review_id, quality_flag=quality_flag)
+
+
 # --- 2026-08-10 — kurum geneli yeniden analiz -----------------------
 
 
@@ -1018,6 +1061,7 @@ async def correct_review(
     responses={
         400: {"description": "Yeniden analiz edilecek yorum yok."},
         403: {"description": "Kurum yöneticisi olmayan rol."},
+        409: {"description": "Kurumun etkin bir yeniden analiz işi var."},
     },
 )
 async def reanalyze_all_reviews(
@@ -1028,48 +1072,18 @@ async def reanalyze_all_reviews(
     tenant_id = _require_active_tenant(current)
     async with app_session.begin():
         await bind_tenant(app_session, current)
-        audit = AuditService(app_session)
         try:
-            job = await create_reanalysis_job(
+            job_id = await reanalysis_service.create_run(
                 app_session,
-                audit,
-                tenant_id=tenant_id,
-                triggered_by_user_id=current.user_id,
-                source_batch_job_id=None,
+                tenant_id,
+                current.user_id,
                 ip_address=(request.client.host if request.client is not None else None),
+                request_id=getattr(request.state, "request_id", None),
             )
+        except reanalysis_service.ReanalysisActiveError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except NoReanalysisCandidatesError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        job_id = job.id
-        # ORM attribute'ları transaction KAPANMADAN (aşağıdaki commit'ten
-        # önce) okunur — flush sonrası expire olabilirler, blok dışında
-        # erişim MissingGreenlet'e çarpar (root_cause_service.py'deki
-        # aynı gerekçeyle).
-        candidate_row_count = job.total_rows
-
-        # B3b — süper-admin denetim raporu: Karar Geçmişi'ne 'reanalysis
-        # started' eylemi. tenant_kpi_goals.py:195'teki DecisionAudit
-        # Service çağrı deseniyle aynı; ``create_reanalysis_job``'ın
-        # AuditService.log çağrısı genel audit_logs izini bırakır, bu
-        # ayrı bir kayıttır. ``source_batch_job_id=None`` her zaman
-        # geçildiği için kapsam sabit "all" (tüm kurum) — bu route'ta
-        # tek-batch kapsamlı yeniden analiz yok. ``DECISION_REANALYSIS_
-        # STARTED`` migration 0045 ile decision_audit_service.py'ye
-        # ekleniyor (SA1); henüz diskte yoksa bu import başarısız olur.
-        from imga_api.services.decision_audit_service import (
-            DECISION_REANALYSIS_STARTED,
-            DecisionAuditService,
-        )
-
-        await DecisionAuditService(app_session).record_decision(
-            tenant_id=tenant_id,
-            decision_type=DECISION_REANALYSIS_STARTED,
-            related_entity_type="batch_job",
-            related_entity_id=job_id,
-            actor_user_id=current.user_id,
-            payload={"scope": "all", "row_count": candidate_row_count},
-            request_id=getattr(request.state, "request_id", None),
-        )
 
     return await dispatch_reanalysis(
         request, current, app_session, job_id=job_id, tenant_id=tenant_id
@@ -1095,7 +1109,7 @@ async def reanalyze_all_reviews(
     responses={
         403: {"description": "Kurum yöneticisi olmayan rol."},
         404: {"description": "Yorum bulunamadı / RLS gizledi."},
-        409: {"description": "Yorum yeniden analiz adayı değil."},
+        409: {"description": "Yorum uygun değil veya kurumda etkin yeniden analiz var."},
     },
 )
 async def reanalyze_review(
@@ -1107,28 +1121,34 @@ async def reanalyze_review(
     tenant_id = _require_active_tenant(current)
     async with app_session.begin():
         await bind_tenant(app_session, current)
-        exists = (
+        customer = (
             await app_session.execute(
-                select(Review.id)
+                select(customer_reviews(include_flagged=True))
                 .where(Review.id == review_id)
                 .where(Review.tenant_id == tenant_id)
                 .where(Review.deleted_at.is_(None))
             )
         ).scalar_one_or_none()
-        if exists is None:
+        if customer is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="review not found")
+        if not customer:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Çalışan geri bildirimi yeniden analiz edilemez. "
+                "Hatalıysa önce müşteri yorumu olarak işaretleyin.",
+            )
 
-        audit = AuditService(app_session)
         try:
-            job = await create_reanalysis_job(
+            job_id = await reanalysis_service.create_run(
                 app_session,
-                audit,
-                tenant_id=tenant_id,
-                triggered_by_user_id=current.user_id,
-                source_batch_job_id=None,
+                tenant_id,
+                current.user_id,
                 review_id=review_id,
                 ip_address=(request.client.host if request.client is not None else None),
+                request_id=getattr(request.state, "request_id", None),
             )
+        except reanalysis_service.ReanalysisActiveError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except NoReanalysisCandidatesError as exc:
             # Bu kapsamda (tek satır) aday YOK == satırın kendisi aday
             # değil: insan düzeltmeli ya da quality_flag='empty'. Genel
@@ -1141,32 +1161,6 @@ async def reanalyze_review(
                     "edilmez."
                 ),
             ) from exc
-        job_id = job.id
-        # ORM attribute'ları transaction KAPANMADAN okunur — flush
-        # sonrası expire olabilirler (reanalyze_all_reviews ile aynı
-        # gerekçe, yukarıda).
-        candidate_row_count = job.total_rows
-
-        # B3b ile aynı desen — Karar Geçmişi'ne 'reanalysis started'
-        # eylemi, kapsam bu kez tek bir review.
-        from imga_api.services.decision_audit_service import (
-            DECISION_REANALYSIS_STARTED,
-            DecisionAuditService,
-        )
-
-        await DecisionAuditService(app_session).record_decision(
-            tenant_id=tenant_id,
-            decision_type=DECISION_REANALYSIS_STARTED,
-            related_entity_type="batch_job",
-            related_entity_id=job_id,
-            actor_user_id=current.user_id,
-            payload={
-                "scope": "review",
-                "review_id": str(review_id),
-                "row_count": candidate_row_count,
-            },
-            request_id=getattr(request.state, "request_id", None),
-        )
 
     return await dispatch_reanalysis(
         request, current, app_session, job_id=job_id, tenant_id=tenant_id
@@ -1176,6 +1170,7 @@ async def reanalyze_review(
 def _to_item_response(item: ReviewListItem) -> ReviewItemResponse:
     return ReviewItemResponse(
         id=item.id,
+        is_employee=item.is_employee,
         text=item.text,
         author_handle=item.author_handle,
         customer_external_id=item.customer_external_id,
@@ -1231,7 +1226,7 @@ def _to_summary_response(summary: ReviewSummary) -> ReviewSummaryResponse:
         question_count=summary.question_count,
         content_types=summary.content_types,
         journey_stages=summary.journey_stages,
-        top_questions=[TopQuestionItem(text=q.text, count=q.count) for q in summary.top_questions],
+        top_questions=summary.top_questions,
         entered_by=[
             EnteredByCountItem(
                 value=e.value,

@@ -31,10 +31,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import {
-  useGenerateQualityReport,
-  useQualityReport,
-} from "@/hooks/use-quality-report";
+import { useGenerateQualityReport, useQualityReport } from "@/hooks/use-quality-report";
 import { useRoleFlags } from "@/hooks/use-role-flags";
 import { ApiError } from "@/lib/api-client";
 import { useTranslation } from "@/lib/i18n/use-translation";
@@ -54,7 +51,7 @@ function truncate(text: string, max = SAMPLE_TEXT_MAX): string {
 export function QualityReportDialog({ jobId, open, onClose }: Props) {
   const { t, locale } = useTranslation();
   const numberLocale = locale === "en" ? "en-US" : "tr-TR";
-  const { canWrite } = useRoleFlags();
+  const { canWrite, isAdmin } = useRoleFlags();
   const report = useQualityReport(open ? jobId : null);
   const generate = useGenerateQualityReport();
 
@@ -81,9 +78,7 @@ export function QualityReportDialog({ jobId, open, onClose }: Props) {
             <ClipboardList className="size-5" aria-hidden />
             {t("analyze.history.qualityReport.title")}
           </DialogTitle>
-          <DialogDescription>
-            {t("analyze.history.qualityReport.subtitle")}
-          </DialogDescription>
+          <DialogDescription>{t("analyze.history.qualityReport.subtitle")}</DialogDescription>
         </DialogHeader>
 
         {report.isLoading ? (
@@ -115,6 +110,14 @@ export function QualityReportDialog({ jobId, open, onClose }: Props) {
                 label={t("analyze.history.qualityReport.meaningless")}
                 value={data.counts.meaningless}
               />
+              {isAdmin && data.counts.employee !== undefined && (
+                <div className="col-span-full">
+                  <QualityStat
+                    label={t("reviews.qualityFilter.employee")}
+                    value={data.counts.employee}
+                  />
+                </div>
+              )}
             </dl>
 
             {/* en çok tekrarlanan metinler */}
@@ -136,10 +139,7 @@ export function QualityReportDialog({ jobId, open, onClose }: Props) {
                     <TableBody>
                       {data.top_repeated_texts.map((row) => (
                         <TableRow key={row.text_hash}>
-                          <TableCell
-                            className="max-w-xs truncate text-xs"
-                            title={row.sample_text}
-                          >
+                          <TableCell className="max-w-xs truncate text-xs" title={row.sample_text}>
                             {truncate(row.sample_text)}
                           </TableCell>
                           <TableCell className="text-right text-xs tabular-nums">
@@ -238,7 +238,12 @@ export function QualityReportDialog({ jobId, open, onClose }: Props) {
                   <p className="text-muted-foreground text-sm">
                     {t("analyze.history.qualityReport.notGeneratedYet")}
                   </p>
-                  <Button size="sm" onClick={onGenerate} disabled={generate.isPending} className="gap-2">
+                  <Button
+                    size="sm"
+                    onClick={onGenerate}
+                    disabled={generate.isPending}
+                    className="gap-2"
+                  >
                     {t("analyze.history.qualityReport.generateButton")}
                   </Button>
                 </div>

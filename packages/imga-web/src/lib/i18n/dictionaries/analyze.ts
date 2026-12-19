@@ -147,12 +147,12 @@ export const analyze: Bundle = {
     "analyze.manual.decision.threshold.title": "Eşik altı — Ticket açılmadı",
     "analyze.manual.decision.threshold.message":
       "Kurum otomasyon eşiği bu yorumu otomatik Ticket açmak için yeterli bulmadı; metni manuel inceleyebilirsin.",
-    "analyze.manual.decision.belirsiz.title": "Kategori belirsiz — manuel sınıflandırma gerekli",
+    "analyze.manual.decision.belirsiz.title": "Otomatik Ticket açılmadı",
     "analyze.manual.decision.belirsiz.message":
-      "Sınıflandırıcı bu metni emin bir kategoriye yerleştiremedi. Hangi modda olursan ol, belirsiz yorumlardan otomatik Ticket açılmaz.",
-    "analyze.manual.decision.quality.title": "Düşük kaliteli veri — Ticket açılmadı",
+      "Diğer ve Belirsiz kategorilerindeki yorumlar için otomatik Ticket açılmaz.",
+    "analyze.manual.decision.quality.title": "Analiz dışında tutuldu",
     "analyze.manual.decision.quality.message":
-      "Bu metin gerçek bir müşteri yorumu olarak değerlendirilmedi (boş/anlamsız veya otomatik bilgilendirme). Analiz kaydı tutuldu; varsayılan grafiklerde hariç tutulur.",
+      "Bu kayıt için Ticket açılmadı. Çalışan geri bildirimleri ayrı saklanır ve müşteri analizine katılmaz.",
 
     // --- Toplu Yükleme (analyze/upload/page.tsx) ---
     "analyze.upload.backManual": "Manuel Analiz",
@@ -608,12 +608,12 @@ export const analyze: Bundle = {
     "analyze.manual.decision.threshold.title": "Below threshold — no Ticket opened",
     "analyze.manual.decision.threshold.message":
       "The organization's automation threshold didn't find this comment sufficient to open a Ticket automatically; you can review the text manually.",
-    "analyze.manual.decision.belirsiz.title": "Category unclear — manual classification required",
+    "analyze.manual.decision.belirsiz.title": "No automatic Ticket opened",
     "analyze.manual.decision.belirsiz.message":
-      "The classifier couldn't confidently place this text in a category. Regardless of mode, unclear comments don't open Tickets automatically.",
-    "analyze.manual.decision.quality.title": "Low-quality data — no Ticket opened",
+      "Reviews in Other and Unclear do not automatically open Tickets.",
+    "analyze.manual.decision.quality.title": "Excluded from analysis",
     "analyze.manual.decision.quality.message":
-      "This text wasn't treated as a genuine customer review (empty/meaningless or an automated notification). The analysis row is kept and excluded from default charts.",
+      "No Ticket was opened for this record. Employee feedback is stored separately and excluded from customer analysis.",
 
     // --- Bulk Upload (analyze/upload/page.tsx) ---
     "analyze.upload.backManual": "Manual Analysis",

@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Layers, Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
+import { AddCategories, DefaultCategories } from "@/components/onboarding/category-setup-editor";
 import {
   CategorySuggestionList,
   useCategorySuggestionSelection,
@@ -27,11 +28,12 @@ import {
 } from "@/components/ui/dialog";
 import {
   apiErrorMessage,
-  useApplyCategories,
+  type DecideCategorySetupRequest,
   useCategorySetup,
   useDecideCategorySetup,
   useSuggestCategories,
 } from "@/hooks/use-onboarding";
+import { buildSetupSelection, type SetupDraft } from "@/lib/category-setup";
 import { ApiError } from "@/lib/api-client";
 import { useTranslation } from "@/lib/i18n/use-translation";
 
@@ -47,18 +49,20 @@ export function CategorySetupGate({ onDecided }: { onDecided?: () => void }) {
   const { t } = useTranslation();
   const setup = useCategorySetup();
   const suggest = useSuggestCategories();
-  const apply = useApplyCategories();
   const decide = useDecideCategorySetup();
   const selection = useCategorySuggestionSelection();
   const { load, reset } = selection;
 
   const [suggestError, setSuggestError] = useState<string | null>(null);
   const [decideError, setDecideError] = useState<string | null>(null);
-  // Öneriler yazıldı ama karar isteği düştüyse ikinci denemede yeniden
-  // uygulanmaz (aynı kodlar "zaten var" hatası verirdi).
-  const [applied, setApplied] = useState(false);
+  const [draft, setDraft] = useState<SetupDraft>({
+    enabled: new Map(),
+    active: new Map(),
+    top_categories: [],
+    subcategories: [],
+  });
 
-  const canDecide = setup.data?.can_decide === true;
+  const canDecide = setup.data?.status === "pending" && setup.data.can_decide;
   const { mutateAsync: requestSuggestion } = suggest;
   // Bekleme durumu burada tutulur: useMutation gözlemcisi yeniden
   // bağlanınca (StrictMode'un çift mount'u) hem mutate()'e verilen
@@ -101,34 +105,15 @@ export function CategorySetupGate({ onDecided }: { onDecided?: () => void }) {
     runSuggest();
   }, [canDecide, runSuggest]);
 
-  function finish(outcome: "applied" | "skipped") {
+  function finish(request: DecideCategorySetupRequest) {
     setDecideError(null);
-    decide.mutate(
-      { outcome },
-      {
-        onSuccess: () => {
-          toast.success(t("settings.categorySetup.started"));
-          onDecided?.();
-        },
-        onError: (err) =>
-          setDecideError(apiErrorMessage(err, t("settings.categorySetup.decideFailed"))),
-      },
-    );
-  }
-
-  function onApplyAndStart() {
-    if (applied) {
-      finish("applied");
-      return;
-    }
-    const body = selection.buildApplyBody();
-    if (!body) return;
-    apply.mutate(body, {
+    decide.mutate(request, {
       onSuccess: () => {
-        setApplied(true);
-        finish("applied");
+        toast.success(t("settings.categorySetup.started"));
+        onDecided?.();
       },
-      onError: selection.handleApplyError,
+      onError: (err) =>
+        setDecideError(apiErrorMessage(err, t("settings.categorySetup.decideFailed"))),
     });
   }
 
@@ -141,7 +126,7 @@ export function CategorySetupGate({ onDecided }: { onDecided?: () => void }) {
     );
   }
 
-  if (!canDecide) {
+  if (!canDecide || !setup.data) {
     return (
       <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
         <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600" aria-hidden />
@@ -153,69 +138,48 @@ export function CategorySetupGate({ onDecided }: { onDecided?: () => void }) {
     );
   }
 
-  const busy = apply.isPending || decide.isPending;
-  const { suggestion, hasAnySuggestion, selectionCount, bannerError } = selection;
+  const busy = decide.isPending;
+  const { suggestion, hasAnySuggestion } = selection;
+  const selected = buildSetupSelection(setup.data, draft, selection);
+  const editor = { setup: setup.data, draft, onChange: setDraft, suggestion, selected };
 
   return (
-    <div className="space-y-4">
+    <fieldset disabled={busy} className="min-w-0 space-y-5 [overflow-wrap:anywhere]">
       <p className="text-muted-foreground text-sm leading-relaxed">
         {t("settings.categorySetup.intro")}
       </p>
-
-      {suggesting && (
-        <div className="text-muted-foreground flex items-center gap-2 py-4 text-sm">
-          <Loader2 className="size-4 animate-spin" aria-hidden />
-          {t("settings.categorySetup.suggesting")}
-        </div>
-      )}
-
-      {suggestError && (
-        <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
-          <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600" aria-hidden />
-          <div className="space-y-1 text-sm text-amber-900 dark:text-amber-100">
-            <p>{suggestError}</p>
-            <p>{t("settings.categorySetup.suggestFailedHint")}</p>
+      <DefaultCategories {...editor} />
+      <section className="space-y-3">
+        <h3 className="text-base font-semibold">{t("settings.categorySetup.suggestions")}</h3>
+        {suggesting && (
+          <div className="text-muted-foreground flex items-center gap-2 py-4 text-sm">
+            <Loader2 className="size-4 animate-spin" aria-hidden />
+            {t("settings.categorySetup.suggesting")}
           </div>
-        </div>
-      )}
+        )}
 
-      {(bannerError || decideError) && (
-        <div className="border-destructive/30 bg-destructive/5 text-destructive rounded-lg border p-3 text-sm">
-          {bannerError ?? decideError}
-        </div>
-      )}
+        {suggestError && (
+          <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
+            <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600" aria-hidden />
+            <div className="space-y-1 text-sm text-amber-900 dark:text-amber-100">
+              <p>{suggestError}</p>
+              <p>{t("settings.categorySetup.suggestFailedHint")}</p>
+            </div>
+          </div>
+        )}
 
-      {suggestion && !hasAnySuggestion && (
-        <p className="text-muted-foreground text-sm">{t("settings.categorySetup.noChange")}</p>
-      )}
+        {suggestion && !hasAnySuggestion && (
+          <p className="text-muted-foreground text-sm">{t("settings.categorySetup.noChange")}</p>
+        )}
 
-      {suggestion && hasAnySuggestion && (
-        <CategorySuggestionList selection={selection} showSample />
-      )}
-
-      <div className="flex flex-wrap items-center gap-2 pt-1">
         {suggestion && hasAnySuggestion && (
-          <Button
-            onClick={onApplyAndStart}
-            disabled={busy || (!applied && selectionCount === 0)}
-            className="gap-2"
-          >
-            {busy && <Loader2 className="size-4 animate-spin" aria-hidden />}
-            {applied
-              ? t("settings.categorySetup.startAnalysis")
-              : t("settings.categorySetup.applyAndStart", { n: selectionCount })}
-          </Button>
+          <CategorySuggestionList
+            selection={selection}
+            selectedParents={selected.parentCodes}
+            showSample
+          />
         )}
-        {!applied && (
-          <Button
-            variant={suggestion && hasAnySuggestion ? "outline" : "default"}
-            onClick={() => finish("skipped")}
-            disabled={busy || suggesting}
-          >
-            {t("settings.categorySetup.continueDefault")}
-          </Button>
-        )}
-        {!applied && !suggesting && (
+        {!suggesting && (
           <Button variant="ghost" onClick={runSuggest} disabled={busy} className="gap-2">
             <RefreshCw className="size-4" aria-hidden />
             {suggestion
@@ -223,9 +187,41 @@ export function CategorySetupGate({ onDecided }: { onDecided?: () => void }) {
               : t("settings.categorySetup.retry")}
           </Button>
         )}
+      </section>
+      <AddCategories {...editor} />
+      <div className="space-y-3 border-t pt-4">
+        <p className="text-sm font-semibold" aria-live="polite">
+          {t("settings.categorySetup.counts", { main: selected.mainCount, sub: selected.subCount })}
+        </p>
+        {!selected.valid && (
+          <p className="text-destructive text-sm">{t("settings.categorySetup.required")}</p>
+        )}
+        {decideError && (
+          <p role="alert" className="text-destructive text-sm">
+            {decideError}
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <Button
+            onClick={() => finish({ outcome: "applied", selection: selected.selection })}
+            disabled={busy || suggesting || !selected.valid}
+            className="h-auto max-w-full gap-2 py-2 whitespace-normal"
+          >
+            {busy && <Loader2 className="size-4 animate-spin" aria-hidden />}
+            {t("settings.categorySetup.applyAndStart")}
+          </Button>
+          <Button
+            variant="outline"
+            className="h-auto max-w-full py-2 whitespace-normal"
+            onClick={() => finish({ outcome: "skipped" })}
+            disabled={busy || suggesting}
+          >
+            {t("settings.categorySetup.continueDefault")}
+          </Button>
+        </div>
+        <p className="text-muted-foreground text-xs">{t("settings.categorySetup.editLater")}</p>
       </div>
-      <p className="text-muted-foreground text-xs">{t("settings.categorySetup.editLater")}</p>
-    </div>
+    </fieldset>
   );
 }
 

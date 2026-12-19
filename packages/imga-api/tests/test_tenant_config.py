@@ -2,7 +2,7 @@
 
 Covers nine scenarios approved during 7.4 design review:
 
-  1. Tenant create seeds the 8 globals as enabled rows in tenant_categories
+  1. Tenant create seeds the globals as enabled rows in tenant_categories
   2. PATCH /automation-mode updates tenants.automation_mode + audit log row
   3. PATCH /categories/{id} cache invalidates so subsequent GET is fresh
   4. POST /custom-categories with a global code → 409 conflict
@@ -90,17 +90,13 @@ async def _seed_user(
     async with admin_session.begin():
         tenant = await tsvc.create(name="Cfg Co", slug=f"cfg-{uuid4().hex[:8]}")
         user = await usvc.create(email=email, password=plain, full_name="Cfg User")
-        await usvc.attach_to_tenant(
-            user_id=user.id, tenant_id=tenant.id, role=role
-        )
+        await usvc.attach_to_tenant(user_id=user.id, tenant_id=tenant.id, role=role)
         return user, tenant.id, plain
 
 
 async def _cleanup(admin_session: AsyncSession, user_id: UUID, tenant_id: UUID) -> None:
     async with admin_session.begin():
-        await admin_session.execute(
-            text("DELETE FROM users WHERE id = :id"), {"id": str(user_id)}
-        )
+        await admin_session.execute(text("DELETE FROM users WHERE id = :id"), {"id": str(user_id)})
         await admin_session.execute(
             text("DELETE FROM tenants WHERE id = :id"), {"id": str(tenant_id)}
         )
@@ -127,6 +123,7 @@ async def analyst_user(
 @pytest.fixture
 def client() -> Iterator[TestClient]:
     """TestClient with a no-op lifespan that seeds settings + cache."""
+
     @asynccontextmanager
     async def _test_lifespan(application: object) -> AsyncIterator[None]:
         application.state.settings = Settings.from_env()  # type: ignore[attr-defined]
@@ -138,8 +135,12 @@ def client() -> Iterator[TestClient]:
     original_lifespan = app.router.lifespan_context
     app.router.lifespan_context = _test_lifespan
 
-    for attr in ("admin_db_engine", "app_db_engine",
-                 "admin_db_engine_factory", "app_db_engine_factory"):
+    for attr in (
+        "admin_db_engine",
+        "app_db_engine",
+        "admin_db_engine_factory",
+        "app_db_engine_factory",
+    ):
         if hasattr(app.state, attr):
             delattr(app.state, attr)
 
@@ -148,9 +149,13 @@ def client() -> Iterator[TestClient]:
             yield c
     finally:
         app.router.lifespan_context = original_lifespan
-        for attr in ("admin_db_engine", "app_db_engine",
-                     "admin_db_engine_factory", "app_db_engine_factory",
-                     "tenant_config_cache"):
+        for attr in (
+            "admin_db_engine",
+            "app_db_engine",
+            "admin_db_engine_factory",
+            "app_db_engine_factory",
+            "tenant_config_cache",
+        ):
             if hasattr(app.state, attr):
                 delattr(app.state, attr)
 
@@ -164,11 +169,11 @@ def _login(client: TestClient, email: str, password: str, tenant_id: UUID) -> st
     return str(r.json()["access_token"])
 
 
-# --- 1. Tenant create seeds the 8 globals as enabled rows ----------------
+# --- 1. Tenant create seeds the globals as enabled rows ----------------
 
 
 @pytest.mark.asyncio
-async def test_tenant_create_seeds_eight_globals_enabled(
+async def test_tenant_create_seeds_globals_enabled(
     admin_session: AsyncSession,
     tenant_admin: tuple[User, UUID, str],
 ) -> None:
@@ -176,14 +181,11 @@ async def test_tenant_create_seeds_eight_globals_enabled(
     async with admin_session.begin():
         rows = (
             await admin_session.execute(
-                text(
-                    "SELECT category_id, is_enabled FROM tenant_categories "
-                    "WHERE tenant_id = :t"
-                ),
+                text("SELECT category_id, is_enabled FROM tenant_categories WHERE tenant_id = :t"),
                 {"t": str(tenant_id)},
             )
         ).all()
-    assert len(rows) == 8
+    assert len(rows) == 10
     assert all(r[1] is True for r in rows)
 
 
@@ -224,12 +226,16 @@ async def test_automation_mode_persisted_and_audited(
         assert tenant is not None
         assert str(tenant.automation_mode) == "full_auto"
         audit_rows = (
-            await admin_session.execute(
-                select(AuditLog)
-                .where(AuditLog.action == "tenant.automation_mode.update")
-                .where(AuditLog.tenant_id == tid)
+            (
+                await admin_session.execute(
+                    select(AuditLog)
+                    .where(AuditLog.action == "tenant.automation_mode.update")
+                    .where(AuditLog.tenant_id == tid)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     assert len(audit_rows) >= 1
     detail = audit_rows[-1].details
     assert detail.get("to") == "full_auto"
@@ -441,8 +447,8 @@ def test_cache_invalidates_on_mutation_then_repopulates(
     tenant_admin: tuple[User, UUID, str],
 ) -> None:
     """Stage 1: first GET populates the cache.
-       Stage 2: a mutation calls _invalidate; cache is empty.
-       Stage 3: a second GET re-populates the cache from DB."""
+    Stage 2: a mutation calls _invalidate; cache is empty.
+    Stage 3: a second GET re-populates the cache from DB."""
     user, tid, pw = tenant_admin
     token = _login(client, user.email, pw, tid)
     headers = {"Authorization": f"Bearer {token}"}

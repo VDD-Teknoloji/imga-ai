@@ -212,7 +212,35 @@ export interface CategorySetupResponse {
   status: CategorySetupStatus;
   can_decide: boolean;
   pending_batches: PendingBatchView[];
+  categories?: SetupCategory[];
+  subcategories?: SetupSubcategory[];
 }
+
+export interface SetupCategory {
+  code: string;
+  label_tr: string;
+  label_en: string | null;
+  is_global: boolean;
+  is_enabled: boolean;
+}
+
+export interface SetupSubcategory {
+  code: string;
+  label_tr: string;
+  primary_category_code: string | null;
+  is_active: boolean;
+}
+
+export interface SetupSelection {
+  enabled_category_codes: string[];
+  active_subcategory_codes: string[];
+  top_categories: ApplyTopCategoryInput[];
+  subcategories: SuggestedTaxonomyView[];
+}
+
+export type DecideCategorySetupRequest =
+  | { outcome: "applied"; selection: SetupSelection }
+  | { outcome: "skipped" };
 
 export const CATEGORY_SETUP_QUERY_KEY = ["category-setup"] as const;
 
@@ -236,7 +264,7 @@ export interface DecideCategorySetupResponse {
 
 export function useDecideCategorySetup() {
   const qc = useQueryClient();
-  return useMutation<DecideCategorySetupResponse, Error, { outcome: "applied" | "skipped" }>({
+  return useMutation<DecideCategorySetupResponse, Error, DecideCategorySetupRequest>({
     mutationFn: (body) =>
       apiRequest<DecideCategorySetupResponse>("/tenants/me/onboarding/category-setup/decide", {
         method: "POST",
@@ -244,6 +272,10 @@ export function useDecideCategorySetup() {
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: CATEGORY_SETUP_QUERY_KEY });
+      qc.invalidateQueries({ queryKey: ["tenant", "config"] });
+      qc.invalidateQueries({ queryKey: ["tenant", "categories"] });
+      qc.invalidateQueries({ queryKey: ["taxonomies"] });
+      qc.invalidateQueries({ queryKey: ["company-taxonomies"] });
       qc.invalidateQueries({ queryKey: ["batch-job"] });
       qc.invalidateQueries({ queryKey: ["batch-active"] });
       qc.invalidateQueries({ queryKey: ["batch-history"] });

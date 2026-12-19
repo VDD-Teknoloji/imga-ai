@@ -48,7 +48,7 @@ except ImportError:  # pragma: no cover — exercised only when the
     _genai_errors = None
     _genai_types = None
 
-from imga_core.llm.base import LLMProvider, LLMProviderError
+from imga_core.llm.base import LLMProvider, LLMProviderError, parse_question
 from imga_core.llm.errors import (
     InvalidKeyError,
     LLMResponseBlockedError,
@@ -219,7 +219,7 @@ class GeminiProvider(LLMProvider):
 
         clamped_confidence = max(0.0, min(1.0, float(confidence)))
 
-        if primary not in available_categories:
+        if primary not in available_categories and primary != "diger":
             _logger.warning(
                 "Gemini returned unknown category %r; coercing to 'belirsiz'",
                 primary,
@@ -229,6 +229,8 @@ class GeminiProvider(LLMProvider):
         return LLMClassificationResult(
             primary=primary,
             confidence=clamped_confidence,
+            employee_voice=data.get("w") is True,
+            genuine_question=parse_question(data.get("q")),
             reasoning=cast(str, reasoning),
             provider=self.PROVIDER_NAME,
             model=self._model_name,

@@ -35,7 +35,7 @@ async def test_default_seed_rows_carry_primary_category_code(
     batch_client: TestClient,
     semi_auto_tenant: tuple[User, UUID, str],
 ) -> None:
-    """Yeni kurum ``TenantService.create`` üzerinden açılıyor; 21
+    """Yeni kurum ``TenantService.create`` üzerinden açılıyor. 22
     varsayılan satırın hepsi bir ana kategoriye eşlenmiş olmalı ve
     her kod global listede bulunmalı."""
     user, tid, pw = semi_auto_tenant
@@ -44,7 +44,7 @@ async def test_default_seed_rows_carry_primary_category_code(
     r = batch_client.get("/tenants/me/taxonomies", headers=_auth(token))
     assert r.status_code == 200, r.text
     rows = r.json()
-    assert len(rows) == 21
+    assert len(rows) == 22
     for row in rows:
         assert row["primary_category_code"] in GLOBAL_CATEGORY_CODES, row
 
@@ -54,6 +54,8 @@ async def test_default_seed_rows_carry_primary_category_code(
     assert by_code["order_status_wrong"] == "siparis_sureci"
     assert by_code["invoice_request"] == "faturalama"
     assert by_code["how_to_return"] == "iade"
+    assert by_code["genel_yorum"] == "diger"
+    assert by_code["baska_marka_konu_disi"] == "diger"
 
 
 @pytest.mark.asyncio
@@ -140,9 +142,7 @@ async def test_patch_updates_clears_and_preserves_mapping(
     token = login_token(batch_client, user.email, pw, tid)
 
     listed = batch_client.get("/tenants/me/taxonomies", headers=_auth(token))
-    row = next(
-        x for x in listed.json() if x["code"] == "shipment_not_arrived"
-    )
+    row = next(x for x in listed.json() if x["code"] == "shipment_not_arrived")
     tax_id = row["id"]
 
     r = batch_client.patch(

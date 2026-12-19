@@ -468,6 +468,7 @@ export interface ReviewCustomer {
 
 export interface ReviewListItem extends ReviewCustomer {
   id: string;
+  is_employee: boolean;
   text: string;
   sentiment_label: string;
   sentiment_score: number;

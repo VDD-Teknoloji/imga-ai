@@ -54,6 +54,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.services.audit_service import AuditService
 
+FIXED_GLOBAL_CODES = frozenset({"diger", "belirsiz"})
+
 
 class TenantConfigError(Exception):
     """Generic tenant-config failure (lookup, validation, etc.)."""
@@ -94,7 +96,7 @@ class TenantConfigService:
 
     # --- read path ------------------------------------------------------
 
-    async def get_config(self, tenant_id: UUID) -> dict[str, Any]:
+    async def get_config(self, tenant_id: UUID, *, fresh: bool = False) -> dict[str, Any]:
         """Return the tenant's full config snapshot. Cached per tenant
         for ttl seconds; mutations call ``_invalidate`` to drop the entry.
 
@@ -103,7 +105,7 @@ class TenantConfigService:
         ``app`` role, so categories.RLS will hide other tenants' customs
         and tenant_categories.RLS will hide other tenants' settings.
         """
-        cached = self._cache.get(tenant_id)
+        cached = None if fresh else self._cache.get(tenant_id)
         if cached is not None:
             return cast(dict[str, Any], cached)
 
@@ -111,22 +113,30 @@ class TenantConfigService:
         if tenant is None or tenant.deleted_at is not None:
             raise TenantConfigError(f"tenant {tenant_id} not found")
 
-        # Visible categories: globals + this tenant's customs (RLS does
-        # the hide-other-tenants work). Archived customs included so the
-        # UI can render them with is_archived=true.
+        # A legacy custom may predate a reserved code. Preserve its row but
+        # present the global definition only once in code-based selectors.
         cat_rows = (
-            await self._session.execute(
-                select(Category).order_by(Category.tenant_id.nulls_first(), Category.code)
+            (
+                await self._session.execute(
+                    select(Category)
+                    .where(
+                        Category.tenant_id.is_(None)
+                        | (
+                            (Category.tenant_id == tenant_id)
+                            & Category.code.not_in(FIXED_GLOBAL_CODES)
+                        )
+                    )
+                    .order_by(Category.tenant_id.nulls_first(), Category.code)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
-        # Settings only exist for this tenant after RLS.
-        setting_rows = (
-            await self._session.execute(select(TenantCategory))
-        ).scalars().all()
-        enabled_by_id: dict[UUID, bool] = {
-            s.category_id: s.is_enabled for s in setting_rows
-        }
+        setting_rows = await self._session.scalars(
+            select(TenantCategory).where(TenantCategory.tenant_id == tenant_id)
+        )
+        enabled_by_id: dict[UUID, bool] = {s.category_id: s.is_enabled for s in setting_rows}
 
         categories: list[dict[str, Any]] = []
         for cat in cat_rows:
@@ -135,7 +145,9 @@ class TenantConfigService:
             # tenant_categories for a global, treat it as disabled.
             # TenantService.create seeds rows for the globals that exist
             # at creation time; later globals don't auto-enable.
-            is_enabled = enabled_by_id.get(cat.id, False)
+            is_enabled = (is_global and cat.code in FIXED_GLOBAL_CODES) or enabled_by_id.get(
+                cat.id, False
+            )
             categories.append(
                 {
                     "id": cat.id,
@@ -154,7 +166,8 @@ class TenantConfigService:
             "automation_mode": str(tenant.automation_mode),
             "categories": categories,
         }
-        self._cache[tenant_id] = snapshot
+        if not fresh:
+            self._cache[tenant_id] = snapshot
         return snapshot
 
     # --- mutations ------------------------------------------------------
@@ -206,6 +219,8 @@ class TenantConfigService:
         # been bypassed (e.g. test code using admin session).
         if cat.tenant_id is not None and cat.tenant_id != tenant_id:
             raise CategoryNotFoundError("category belongs to another tenant")
+        if cat.tenant_id is None and cat.code in FIXED_GLOBAL_CODES and not is_enabled:
+            raise TenantConfigError("Sabit kategoriler kapatılamaz.")
 
         existing = await self._session.get(TenantCategory, (tenant_id, category_id))
         if existing is None:
@@ -273,9 +288,7 @@ class TenantConfigService:
             )
         )
         if global_clash.scalar_one_or_none() is not None:
-            raise CategoryCodeConflictError(
-                f"code {normalized!r} is a reserved global category"
-            )
+            raise CategoryCodeConflictError(f"code {normalized!r} is a reserved global category")
 
         own_clash_row = (
             await self._session.execute(
@@ -292,8 +305,7 @@ class TenantConfigService:
                     f"code {normalized!r} already exists for this tenant"
                 )
             raise CategoryCodeArchivedError(
-                f"kod {normalized!r} arşivde mevcut; ayarlardan geri "
-                "yükleyin veya farklı kod seçin"
+                f"kod {normalized!r} arşivde mevcut; ayarlardan geri yükleyin veya farklı kod seçin"
             )
 
         cat = Category(
@@ -308,13 +320,10 @@ class TenantConfigService:
             await self._session.flush()
         except IntegrityError as exc:
             raise CategoryCodeArchivedError(
-                f"kod {normalized!r} arşivde mevcut; ayarlardan geri "
-                "yükleyin veya farklı kod seçin"
+                f"kod {normalized!r} arşivde mevcut; ayarlardan geri yükleyin veya farklı kod seçin"
             ) from exc
         # New custom categories are enabled by default.
-        self._session.add(
-            TenantCategory(tenant_id=tenant_id, category_id=cat.id, is_enabled=True)
-        )
+        self._session.add(TenantCategory(tenant_id=tenant_id, category_id=cat.id, is_enabled=True))
         await self._session.flush()
         await self._audit.log(
             action="tenant.category.create",
@@ -413,6 +422,20 @@ class TenantConfigService:
         self._cache.pop(tenant_id, None)
 
 
+def taxonomy_state(row: CategoryTaxonomy) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "code": row.code,
+        "label_tr": row.label_tr,
+        "keywords": list(row.keywords),
+        "priority": row.priority,
+        "parent_code": row.parent_code,
+        "primary_category_code": row.primary_category_code,
+        "is_default_seed": row.is_default_seed,
+        "is_active": row.is_active,
+    }
+
+
 async def create_taxonomy_entry(
     session: AsyncSession,
     *,
@@ -426,21 +449,7 @@ async def create_taxonomy_entry(
     primary_category_code: str | None = None,
     is_default_seed: bool = False,
 ) -> CategoryTaxonomy:
-    """Tek satır ``CategoryTaxonomy`` oluşturma + audit — ortak
-    yardımcı (2026-08-18, WS1). İki tüketicisi var:
-
-      1. ``routes/tenant_taxonomies.py`` POST /tenants/me/taxonomies
-         (mevcut CRUD — bu fonksiyon oradaki satır-içi kod bloğunun
-         çıkarılmış hali, davranış AYNI).
-      2. ``routes/tenant_onboarding.py`` POST .../apply-categories —
-         AI önerisinden seçilen alt-taksonomi satırları.
-
-    Kod tekilliği / ``parent_code`` / ``primary_category_code``
-    doğrulaması bilerek burada YAPILMAZ — iki tüketicinin izin
-    verilen kod kümesi farklı (taxonomies route yalnız
-    ``GLOBAL_CATEGORY_CODES``'a izin verir; onboarding apply globaller
-    + aynı payload'da oluşan tenant customlarına da izin verir).
-    Çağıran kendi kuralına göre önceden doğrulamalı."""
+    """Create and audit a taxonomy after the caller validates its code and parent."""
     row = CategoryTaxonomy(
         tenant_id=tenant_id,
         code=code,
@@ -461,17 +470,7 @@ async def create_taxonomy_entry(
             taxonomy_id=row.id,
             action="create",
             before_state=None,
-            after_state={
-                "id": str(row.id),
-                "code": row.code,
-                "label_tr": row.label_tr,
-                "keywords": list(row.keywords),
-                "priority": row.priority,
-                "parent_code": row.parent_code,
-                "primary_category_code": row.primary_category_code,
-                "is_default_seed": row.is_default_seed,
-                "is_active": row.is_active,
-            },
+            after_state=taxonomy_state(row),
         )
     )
     return row

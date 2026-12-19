@@ -168,7 +168,7 @@ async def pick_top_categories(
     """Top-``limit`` negative categories in the window, each paired
     with its worst company-perspective bucket.
 
-    'belirsiz' is excluded from the candidates for the same reason
+    'belirsiz' and 'diger' are excluded from the candidates for the same reason
     ``tenant_executive._top_problems`` excludes it: a card titled "En
     büyük sorun: Belirsiz" is a trust-losing narrative, not a root
     cause to drill into.
@@ -194,7 +194,7 @@ async def pick_top_categories(
                 _scoped(
                     select(Review.primary_category, negatives, func.count()).select_from(Review)
                 )
-                .where(Review.primary_category != "belirsiz")
+                .where(Review.primary_category.not_in(("diger", "belirsiz")))
                 .group_by(Review.primary_category)
                 .having(negatives > 0)
                 .order_by(negatives.desc(), Review.primary_category.asc())

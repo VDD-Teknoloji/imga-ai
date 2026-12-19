@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from imga_core.categorizers.company_heuristic import resolve_perspective
 from imga_core.journey import normalize_journey_stage
 from imga_db import set_current_tenant
 from imga_db.models import BatchJobStatus, Review
@@ -62,15 +63,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.services.audit_service import AuditService
 from imga_api.services.batch_service import BatchAnalyzeService, BatchProgress
-from imga_api.services.data_quality import classify_data_quality, detect_content_type
+from imga_api.services.data_quality import review_content_type, review_quality_flag
+from imga_api.services.review_scope import CUSTOMER_VOICE_OVERRIDE, customer_reviews
 from imga_api.workers.batch_analyzer import (
+    UnifiedJobContext,
     WorkerContext,
     _apply_corrections,
     _build_unified_context,
     _commit_progress,
     _few_shot_for_chunk,
     _is_cancelled,
-    _load_taxonomy_payload,
     _publish_terminal,
     _read_tenant_id,
     _record_catastrophic_failure,
@@ -234,6 +236,7 @@ def candidate_stmt(
         .where(Review.deleted_at.is_(None))
         .where(_not_human_corrected())
         .where(_not_empty_quality())
+        .where(customer_reviews(include_flagged=True))
         .order_by(Review.id)
     )
     if review_id is not None:
@@ -343,6 +346,13 @@ async def process_reanalysis_job(job_id: UUID, context: WorkerContext) -> None:
             await _bust_stale_caches(tenant_id, context)
 
 
+def _resume_offset(*, checkpoint: int, total_rows: int, candidates: int) -> int:
+    # Employees and human corrections discovered in a committed chunk
+    # drop out of the next candidate query. Do not skip their replacements.
+    removed = max(0, total_rows - candidates)
+    return max(0, checkpoint - removed)
+
+
 async def _run_reanalysis(job_id: UUID, tenant_id: UUID, context: WorkerContext) -> None:
     job_started_at = time.monotonic()
 
@@ -359,6 +369,7 @@ async def _run_reanalysis(job_id: UUID, tenant_id: UUID, context: WorkerContext)
             return
         scope = parse_reanalysis_scope(job.file_path)
         resume_from_index = int(job.last_checkpoint_row or 0)
+        total_rows = job.total_rows
 
     # Birleşik motor + düzeltme deposu + kategori tanımları. Yeniden
     # analizde klasik yol YOK: motor kurulamıyorsa iş burada, aksiyon
@@ -380,7 +391,6 @@ async def _run_reanalysis(job_id: UUID, tenant_id: UUID, context: WorkerContext)
 
     async with context.admin_session_factory() as admin_session, admin_session.begin():
         await set_current_tenant(admin_session, tenant_id)
-        taxonomy_snapshot = await _load_taxonomy_payload(admin_session, tenant_id)
         candidate_ids = list(
             (
                 await admin_session.execute(
@@ -395,12 +405,10 @@ async def _run_reanalysis(job_id: UUID, tenant_id: UUID, context: WorkerContext)
             .all()
         )
 
-    # Retry: baştaki ``resume_from_index`` aday zaten işlenmiş.
-    # Sıralama id'ye göre sabit olduğundan indeks güvenilir; tek
-    # kayma kaynağı, önceki koşuda anlamsal düzeltme damgası yiyen
-    # bir satırın aday listesinden düşmesidir (o durumda en fazla
-    # bir satır ikinci kez işlenir — idempotent).
-    pending_ids = candidate_ids[resume_from_index:]
+    start = _resume_offset(
+        checkpoint=resume_from_index, total_rows=total_rows, candidates=len(candidate_ids)
+    )
+    pending_ids = candidate_ids[start:]
     processed_index = resume_from_index
 
     for offset in range(0, len(pending_ids), REANALYSIS_CHUNK_SIZE):
@@ -421,7 +429,6 @@ async def _run_reanalysis(job_id: UUID, tenant_id: UUID, context: WorkerContext)
                 chunk_ids=chunk_ids,
                 context=context,
                 unified_ctx=unified_ctx,
-                taxonomy_labels=taxonomy_snapshot.labels,
             )
         except Exception as exc:
             # LLM kalıcı olarak çöktü. Chunk-başı "satırları failed
@@ -478,8 +485,7 @@ async def _process_reanalysis_chunk(
     tenant_id: UUID,
     chunk_ids: list[UUID],
     context: WorkerContext,
-    unified_ctx: Any,
-    taxonomy_labels: dict[str, str],
+    unified_ctx: UnifiedJobContext,
 ) -> tuple[int, int]:
     """Bir parçayı sınıflandır ve satırları YERİNDE güncelle.
 
@@ -534,7 +540,13 @@ async def _process_reanalysis_chunk(
     succeeded = 0
     async with context.app_session_factory() as session, session.begin():
         await set_current_tenant(session, tenant_id)
-        objects = (await session.execute(select(Review).where(Review.id.in_(ids)))).scalars().all()
+        # Read the latest human decisions under the same lock as mark-customer.
+        objects = await session.scalars(
+            select(Review)
+            .where(Review.tenant_id == tenant_id, Review.id.in_(ids), Review.deleted_at.is_(None))
+            .order_by(Review.id)
+            .with_for_update()
+        )
         by_id = {obj.id: obj for obj in objects}
         for index, review_id in enumerate(ids):
             review = by_id.get(review_id)
@@ -543,6 +555,11 @@ async def _process_reanalysis_chunk(
                 # failed sayımına düşer).
                 continue
             analysis = analyses[index]
+            if any(
+                isinstance(entry, dict) and entry.get("layer") == CUSTOMER_VOICE_OVERRIDE
+                for entry in review.overrides_applied or []
+            ):
+                analysis = analysis.model_copy(update={"employee_voice": False})
             review.sentiment_label = analysis.sentiment_label
             review.analysis_profile = analysis.analysis_profile
             review.analysis_language = analysis.analysis_language
@@ -550,12 +567,6 @@ async def _process_reanalysis_chunk(
             if analysis.categorization is not None:
                 review.primary_category = analysis.categorization.primary
                 review.primary_confidence = float(analysis.categorization.primary_confidence)
-            # 2026-08-18 adversarial inceleme FX1 (b) — insan kararı
-            # (düzeltme KB eşleşmesi) LLM'in kendi tahmininin ÖNÜNE
-            # geçer; batch_analyzer._process_chunk (satır ~1154-1197)
-            # ile birebir parite. Perspektifte, LLM yolunun aksine,
-            # taksonomi üyeliği KONTROL EDİLMEZ — insan kararı koşulsuz
-            # güvenilir (batch_analyzer'daki aynı asimetri).
             correction_override = (
                 correction_overrides[index] if index < len(correction_overrides) else None
             )
@@ -563,12 +574,13 @@ async def _process_reanalysis_chunk(
             correction_perspective = (
                 correction_override.perspective_code if correction_override is not None else None
             )
-            if correction_perspective is not None:
-                review.company_perspective_code = correction_perspective
-            elif llm_perspective is not None and llm_perspective in taxonomy_labels:
-                review.company_perspective_code = llm_perspective
-            elif analysis.analysis_profile == "mena":
-                review.company_perspective_code = None
+            selected = resolve_perspective(
+                dict(unified_ctx.perspective_options.get(review.primary_category, [])),
+                correction_perspective,
+                llm_perspective,
+                review.company_perspective_code if analysis.analysis_profile != "mena" else None,
+            )
+            review.company_perspective_code = selected[0] if selected else None
             review.experience_type = normalize_experience_type(
                 correction_override.experience_type
                 if correction_override is not None
@@ -586,12 +598,11 @@ async def _process_reanalysis_chunk(
             # chunk). Diğer tüm satırlarda heuristik YENİDEN koşar
             # (None dahil — ilk tasarımın yanlış pozitiflerini taşıyan
             # eski bayrağı temizler).
-            if review.quality_flag != "duplicate":
-                review.quality_flag = (
-                    None
-                    if correction_override is not None or analysis.analysis_profile == "mena"
-                    else classify_data_quality(review.text)
-                )
+            if analysis.employee_voice is not None:
+                review.employee_voice = analysis.employee_voice
+            review.quality_flag = review_quality_flag(
+                analysis, corrected=correction_override is not None, existing=review.quality_flag
+            )
             # Migration 0049 — content_type quality_flag'in İKİ guard'ına
             # (yukarıdaki 'duplicate' korunumu VE düzeltme eşleşen
             # satırlarda None'a sabitleme) TABİ DEĞİLDİR: tanımlayıcı bir
@@ -599,9 +610,7 @@ async def _process_reanalysis_chunk(
             # bir satır da, insan tarafından düzeltilmiş bir satır da
             # hâlâ soru biçiminde yazılmış olabilir — her iki durumda da
             # koşulsuz yeniden hesaplanır.
-            review.content_type = (
-                None if analysis.analysis_profile == "mena" else detect_content_type(review.text)
-            )
+            review.content_type = review_content_type(analysis)
             # JSONB listesi MutableList değil — yerinde append ORM'e
             # görünmez, satır kirli sayılmaz ve UPDATE hiç çıkmaz.
             # Yeni liste ATANIR.
@@ -631,12 +640,16 @@ def _rewritten_overrides(
     """İz TAMAMEN yeniden yazılır: skoru yeni analiz belirledi, eski
     kural-katmanı izleri ve eski reanalysis işaretleri artık onu tarif
     etmiyor — atılırlar (tekrar koşularda dedupe'suz şişmeyi de keser).
-    user_correction* girdileri savunma amaçlı korunur; aday sorgusu bu
-    satırları normalde zaten dışlar."""
+    Müşteri kararı kalıcıdır. user_correction* girdileri savunma amaçlı
+    korunur; aday sorgusu bu satırları normalde zaten dışlar."""
     kept: list[dict[str, object]] = [
         entry
         for entry in (existing or [])
-        if isinstance(entry, dict) and str(entry.get("layer", "")).startswith("user_correction")
+        if isinstance(entry, dict)
+        and (
+            entry.get("layer") == CUSTOMER_VOICE_OVERRIDE
+            or str(entry.get("layer", "")).startswith("user_correction")
+        )
     ]
     return [
         *kept,

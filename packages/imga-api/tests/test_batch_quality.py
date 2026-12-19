@@ -44,10 +44,11 @@ from imga_db.models import (
     ReviewDecision,
     ReviewFact,
     TenantBusinessDimension,
+    TenantCategory,
     TenantFactMapping,
     User,
 )
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.services.audit_service import AuditService
@@ -105,11 +106,7 @@ async def test_empty_rows_persist_with_quality_flag_not_failed(
     async with admin_session.begin():
         await _bind(admin_session, tid)
         rows = (
-            (
-                await admin_session.execute(
-                    select(Review).where(Review.batch_job_id == job_id)
-                )
-            )
+            (await admin_session.execute(select(Review).where(Review.batch_job_id == job_id)))
             .scalars()
             .all()
         )
@@ -160,11 +157,7 @@ async def test_second_empty_row_is_not_marked_duplicate(
     async with admin_session.begin():
         await _bind(admin_session, tid)
         rows = (
-            (
-                await admin_session.execute(
-                    select(Review).where(Review.batch_job_id == job_id)
-                )
-            )
+            (await admin_session.execute(select(Review).where(Review.batch_job_id == job_id)))
             .scalars()
             .all()
         )
@@ -208,11 +201,7 @@ async def test_intra_batch_duplicate_gets_quality_flag(
     async with admin_session.begin():
         await _bind(admin_session, tid)
         rows = (
-            (
-                await admin_session.execute(
-                    select(Review).where(Review.batch_job_id == job_id)
-                )
-            )
+            (await admin_session.execute(select(Review).where(Review.batch_job_id == job_id)))
             .scalars()
             .all()
         )
@@ -238,14 +227,14 @@ async def test_cross_batch_dedup_quality_flag_beats_content_heuristic(
 
     # 4+ kargo keyword hit'i semi_auto eşiğini (confidence > 0.7) geçsin
     # diye — test_batch_dedup.py'deki aynı kalıp.
-    repeat_text = (
-        "kargom kargocu gelmedi, teslimat ulaşmadı, "
-        "takip kodu yanlış, çok kötü hizmet"
-    )
+    repeat_text = "kargom kargocu gelmedi, teslimat ulaşmadı, takip kodu yanlış, çok kötü hizmet"
 
     csv1 = write_csv(tmp_path / "first.csv", ["yorum"], [[repeat_text]])
     r1 = upload_csv(
-        batch_client, token=token, path=csv1, text_column="yorum",
+        batch_client,
+        token=token,
+        path=csv1,
+        text_column="yorum",
         auto_create_tickets=True,
     )
     job1 = UUID(r1.json()["job_id"])
@@ -255,7 +244,10 @@ async def test_cross_batch_dedup_quality_flag_beats_content_heuristic(
 
     csv2 = write_csv(tmp_path / "second.csv", ["yorum"], [[repeat_text]])
     r2 = upload_csv(
-        batch_client, token=token, path=csv2, text_column="yorum",
+        batch_client,
+        token=token,
+        path=csv2,
+        text_column="yorum",
         auto_create_tickets=True,
     )
     job2 = UUID(r2.json()["job_id"])
@@ -329,9 +321,7 @@ async def test_entered_by_and_source_persist_opt_out_path(
     async with admin_session.begin():
         await _bind(admin_session, tid)
         row = (
-            await admin_session.execute(
-                select(Review).where(Review.batch_job_id == job_id)
-            )
+            await admin_session.execute(select(Review).where(Review.batch_job_id == job_id))
         ).scalar_one()
     assert row.entered_by == "Ahmet Yılmaz"
     assert row.source == "web"
@@ -382,9 +372,7 @@ async def test_entered_by_and_source_persist_auto_create_backfill_path(
     async with admin_session.begin():
         await _bind(admin_session, tid)
         row = (
-            await admin_session.execute(
-                select(Review).where(Review.batch_job_id == job_id)
-            )
+            await admin_session.execute(select(Review).where(Review.batch_job_id == job_id))
         ).scalar_one()
     assert row.entered_by == "Ayşe Demir"
     assert row.source == "mobil"
@@ -444,9 +432,7 @@ async def test_facts_persist_via_opt_out_path(
     async with admin_session.begin():
         await _bind(admin_session, tid)
         review_row = (
-            await admin_session.execute(
-                select(Review).where(Review.batch_job_id == job_id)
-            )
+            await admin_session.execute(select(Review).where(Review.batch_job_id == job_id))
         ).scalar_one()
         fact_row = (
             await admin_session.execute(
@@ -498,9 +484,7 @@ async def test_facts_persist_via_auto_create_path(
     async with admin_session.begin():
         await _bind(admin_session, tid)
         review_row = (
-            await admin_session.execute(
-                select(Review).where(Review.batch_job_id == job_id)
-            )
+            await admin_session.execute(select(Review).where(Review.batch_job_id == job_id))
         ).scalar_one()
         fact_row = (
             await admin_session.execute(
@@ -601,9 +585,7 @@ async def test_no_fact_mapping_means_no_review_facts_row(
     async with admin_session.begin():
         await _bind(admin_session, tid)
         review_row = (
-            await admin_session.execute(
-                select(Review).where(Review.batch_job_id == job_id)
-            )
+            await admin_session.execute(select(Review).where(Review.batch_job_id == job_id))
         ).scalar_one()
         fact_row = (
             await admin_session.execute(
@@ -635,9 +617,7 @@ async def test_informational_and_meaningless_flags_set_via_auto_create_path(
 
     informational_text = "Değerli müşterimiz, siparişiniz kargoya verildi."
     meaningless_text = "Tamam"
-    normal_text = (
-        "Kargom bugün gelmedi, çok mağdur oldum, yardım rica ediyorum."
-    )
+    normal_text = "Kargom bugün gelmedi, çok mağdur oldum, yardım rica ediyorum."
 
     csv_path = write_csv(
         tmp_path / "quality.csv",
@@ -645,7 +625,10 @@ async def test_informational_and_meaningless_flags_set_via_auto_create_path(
         [[informational_text], [meaningless_text], [normal_text]],
     )
     r = upload_csv(
-        batch_client, token=token, path=csv_path, text_column="yorum",
+        batch_client,
+        token=token,
+        path=csv_path,
+        text_column="yorum",
         auto_create_tickets=True,
     )
     job_id = UUID(r.json()["job_id"])
@@ -660,9 +643,7 @@ async def test_informational_and_meaningless_flags_set_via_auto_create_path(
         await _bind(admin_session, tid)
         rows = (
             await admin_session.execute(
-                select(Review.text, Review.quality_flag).where(
-                    Review.batch_job_id == job_id
-                )
+                select(Review.text, Review.quality_flag).where(Review.batch_job_id == job_id)
             )
         ).all()
     by_text = {row.text: row.quality_flag for row in rows}
@@ -696,9 +677,7 @@ async def test_category_snapshot_excludes_disabled_global_includes_custom(
             )
         ).scalar_one()
         audit = AuditService(admin_session)
-        config_service = TenantConfigService(
-            admin_session, audit, TTLCache(maxsize=100, ttl=300)
-        )
+        config_service = TenantConfigService(admin_session, audit, TTLCache(maxsize=100, ttl=300))
         await config_service.toggle_category(
             tid, pazarlama_id, is_enabled=False, actor_user_id=user.id
         )
@@ -714,7 +693,7 @@ async def test_category_snapshot_excludes_disabled_global_includes_custom(
 
     assert "pazarlama" not in snapshot.codes
     assert "ozel_kategori" in snapshot.codes
-    assert "belirsiz" in snapshot.codes
+    assert snapshot.codes[-2:] == ["diger", "belirsiz"]
     assert "kargo" in snapshot.codes  # still-enabled global stays
     assert set(snapshot.descriptions.keys()).issubset(set(snapshot.codes))
 
@@ -728,27 +707,11 @@ async def test_category_snapshot_falls_back_to_all_globals_when_none_enabled(
     custom toplamı) kalmamışsa TÜM globallere düşülür — aksi halde
     prompt'a giden kod kümesi boşalır ve her satır zorunlu 'belirsiz'
     sınıflandırılırdı."""
-    user, tid, _pw = manual_tenant
-
+    _, tid, _ = manual_tenant
     async with admin_session.begin():
         await _bind(admin_session, tid)
-        global_ids = (
-            (
-                await admin_session.execute(
-                    select(Category.id).where(Category.tenant_id.is_(None))
-                )
-            )
-            .scalars()
-            .all()
-        )
-        audit = AuditService(admin_session)
-        config_service = TenantConfigService(
-            admin_session, audit, TTLCache(maxsize=100, ttl=300)
-        )
-        for cat_id in global_ids:
-            await config_service.toggle_category(
-                tid, cat_id, is_enabled=False, actor_user_id=user.id
-            )
+        # Simulate legacy missing links. The settings API protects both fixed codes.
+        await admin_session.execute(delete(TenantCategory).where(TenantCategory.tenant_id == tid))
 
     async with admin_session.begin():
         snapshot = await _load_tenant_category_snapshot(admin_session, tid)
@@ -772,16 +735,17 @@ async def test_category_snapshot_custom_only_does_not_trigger_fallback(
         global_ids = (
             (
                 await admin_session.execute(
-                    select(Category.id).where(Category.tenant_id.is_(None))
+                    select(Category.id).where(
+                        Category.tenant_id.is_(None),
+                        Category.code.not_in(("diger", "belirsiz")),
+                    )
                 )
             )
             .scalars()
             .all()
         )
         audit = AuditService(admin_session)
-        config_service = TenantConfigService(
-            admin_session, audit, TTLCache(maxsize=100, ttl=300)
-        )
+        config_service = TenantConfigService(admin_session, audit, TTLCache(maxsize=100, ttl=300))
         for cat_id in global_ids:
             await config_service.toggle_category(
                 tid, cat_id, is_enabled=False, actor_user_id=user.id
@@ -796,4 +760,4 @@ async def test_category_snapshot_custom_only_does_not_trigger_fallback(
     async with admin_session.begin():
         snapshot = await _load_tenant_category_snapshot(admin_session, tid)
 
-    assert snapshot.codes == ["tek_kategori", "belirsiz"]
+    assert snapshot.codes == ["tek_kategori", "diger", "belirsiz"]

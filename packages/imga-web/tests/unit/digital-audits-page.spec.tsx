@@ -3,6 +3,7 @@ import "./digital-audits-form.cases";
 import "./digital-audits-detail.cases";
 // Tek Next geliştirme sunucusu: tarayıcı senaryoları aynı işçide koşar.
 import "./category-setup-flow.cases";
+import "./top-questions.cases";
 import "./home-page.cases";
 import "./profile-draft.cases";
 import "./review-pages.cases";

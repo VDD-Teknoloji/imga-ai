@@ -41,7 +41,7 @@ import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from uuid import UUID, uuid4
 
 from imga_core import AnalysisPipeline
@@ -122,10 +122,8 @@ async def gc_expired(session: AsyncSession) -> int:
     number of rows deleted (mostly for the structured log line)."""
     now = datetime.now(UTC)
     # DML returns a CursorResult at runtime; newer SQLAlchemy stubs type execute() as Result.
-    result = cast(
-        "CursorResult[Any]",
-        await session.execute(delete(TrialAnalysis).where(TrialAnalysis.expires_at <= now)),
-    )
+    result = await session.execute(delete(TrialAnalysis).where(TrialAnalysis.expires_at <= now))
+    assert isinstance(result, CursorResult)
     return result.rowcount or 0
 
 
@@ -188,7 +186,8 @@ async def run_trial_analysis(
     results = await pipeline.analyze_batch_async(texts)
 
     # Step 4: aggregate.
-    payload = _build_response_payload(results)
+    customer_results = [result for result in results if not result.employee_voice]
+    payload = _build_response_payload(customer_results)
 
     # Step 5: persist. The route already cleared any expired row +
     # checked for an idempotent hit, so a straight INSERT here is
@@ -199,7 +198,7 @@ async def run_trial_analysis(
         email=email.lower().strip(),
         request_id=request_id if request_id is not None else uuid4(),
         file_name=file_name,
-        total_rows=len(texts),
+        total_rows=len(customer_results),
         sentiment_distribution=payload["sentiment_distribution"],
         top_categories=payload["top_categories"],
         sample_reviews=payload["sample_reviews"],
@@ -367,7 +366,7 @@ def _build_response_payload(
         if cat is None:
             continue
         code = cat.primary
-        if not code or code == "belirsiz":
+        if not code or code in ("diger", "belirsiz"):
             continue
         cat_counts[code] += 1
     top_categories: list[dict[str, Any]] = [

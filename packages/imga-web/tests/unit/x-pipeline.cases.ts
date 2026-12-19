@@ -31,6 +31,7 @@ function review(number: number, handle: string, text: string): ReviewListItem {
     text,
     author_handle: handle,
     customer_external_id: `x-@${handle.toLowerCase()}`,
+    is_employee: false,
     leading_mentions: number === 1 ? mentions : [],
     same_customer_count: handle === author ? 2 : 1,
     sentiment_label: "NEGATIF",
@@ -246,6 +247,18 @@ function batchApi(route: Route, path: string) {
   const basePath = `${tenant}/analyze/batch`;
   if (path === basePath) return route.fulfill({ json: { jobs: [batch], total: 1 } });
   if (path === `${basePath}/${batchId}`) return route.fulfill({ json: batch });
+  if (path === `${basePath}/${batchId}/quality-report`)
+    return route.fulfill({
+      json: {
+        job_id: batchId,
+        total_rows: 90,
+        succeeded_rows: 90,
+        counts: { duplicate: 0, empty: 0, informational: 0, meaningless: 0 },
+        top_repeated_texts: [],
+        entered_by_breakdown: [],
+        summary: null,
+      },
+    });
   if (path === `${basePath}/${batchId}/progress`)
     return route.fulfill({
       contentType: "text/event-stream",

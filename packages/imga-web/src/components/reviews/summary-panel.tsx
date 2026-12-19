@@ -26,7 +26,7 @@ import {
   type ReviewSummaryNps,
   type ReviewSummaryQuality,
   type ReviewSummaryResponse,
-  type ReviewSummaryTopQuestion,
+  type ReviewSummaryQuestionGroup,
   type ReviewSummaryValueCount,
 } from "@/hooks/use-review-summary";
 import type { ReviewListFiltersExt } from "@/hooks/use-reviews";
@@ -90,10 +90,6 @@ const ENTERED_BY_WARN_MIN_TOTAL = 20;
 const ENTERED_BY_WARN_MIN_RATE = 0.05;
 const DAILY_TREND_MAX_DAYS = 90;
 
-function truncate(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-}
-
 /** Backend yalnız veri olan günleri döner (Query H); aradaki sessiz
  *  günler burada count:0/negative:0 ile doldurulur ki seyrek bir aralık
  *  yanıltıcı biçimde yoğun görünmesin. UTC ile ilerlenir (tarihler zaten
@@ -112,7 +108,13 @@ function fillDailyGaps(daily: ReviewSummaryDaily[]): ReviewSummaryDaily[] {
   return filled.slice(-DAILY_TREND_MAX_DAYS);
 }
 
-export function SummaryPanel({ filters }: { filters: ReviewListFiltersExt }) {
+export function SummaryPanel({
+  filters,
+  onQuestionCategory,
+}: {
+  filters: ReviewListFiltersExt;
+  onQuestionCategory: (code: string) => void;
+}) {
   const { t } = useTranslation();
   const summary = useReviewSummary(filters);
   const categories = useCategories();
@@ -133,7 +135,11 @@ export function SummaryPanel({ filters }: { filters: ReviewListFiltersExt }) {
           <p className="text-muted-foreground text-sm">{t("reviews.summary.emptyTitle")}</p>
         </div>
       ) : (
-        <SummaryBlocks data={summary.data} categoryLabels={categories.data} />
+        <SummaryBlocks
+          data={summary.data}
+          categoryLabels={categories.data}
+          onQuestionCategory={onQuestionCategory}
+        />
       )}
     </aside>
   );
@@ -154,7 +160,9 @@ function SummarySkeleton() {
 function SummaryBlocks({
   data,
   categoryLabels,
+  onQuestionCategory,
 }: {
+  onQuestionCategory: (code: string) => void;
   data: ReviewSummaryResponse;
   categoryLabels?: CategoryView[];
 }) {
@@ -166,7 +174,11 @@ function SummaryBlocks({
       <JourneyStagesBlock journeyStages={data.journey_stages} />
       <EnteredByBlock rows={data.entered_by} />
       <QualityLineBlock quality={data.quality} />
-      <TopQuestionsBlock topQuestions={data.top_questions} questionCount={data.question_count} />
+      <TopQuestionsBlock
+        topQuestions={data.top_questions}
+        questionCount={data.question_count}
+        onSelect={onQuestionCategory}
+      />
       <NpsBlock nps={data.nps} />
       <DailyTrendBlock daily={data.daily} />
       <CategoriesBlock categories={data.categories} categoryLabels={categoryLabels} />
@@ -569,38 +581,58 @@ function EnteredByBlock({ rows }: { rows: ReviewSummaryEnteredBy[] }) {
 function TopQuestionsBlock({
   topQuestions,
   questionCount,
+  onSelect,
 }: {
-  topQuestions: ReviewSummaryTopQuestion[];
+  topQuestions: ReviewSummaryQuestionGroup[];
   questionCount: number;
+  onSelect: (code: string) => void;
 }) {
-  const { t } = useTranslation();
-  if (questionCount === 0) return null;
+  const { t, locale } = useTranslation();
+  if (questionCount === 0 || !topQuestions[0]?.questions) return null;
   return (
-    <div className={CARD_CLASS}>
+    <section className={CARD_CLASS} aria-label={t("reviews.summary.questions.title")}>
       <div className="flex items-baseline justify-between gap-2">
         <h3 className="text-sm font-medium">{t("reviews.summary.questions.title")}</h3>
         <span className="text-muted-foreground shrink-0 text-xs">
           {t("reviews.summary.questions.totalCount", {
-            count: questionCount.toLocaleString("tr-TR"),
+            count: questionCount.toLocaleString(locale),
           })}
         </span>
       </div>
-      <ul className="mt-2 space-y-1.5">
-        {topQuestions.map((q) => (
-          <li
-            key={`${q.text}-${q.count}`}
-            className="flex items-start justify-between gap-2 text-xs"
-          >
-            <span className="text-foreground/90 min-w-0 [overflow-wrap:anywhere]">
-              {truncate(q.text, 80)}
-            </span>
-            <Badge variant="secondary" className="shrink-0 tabular-nums">
-              {q.count}×
-            </Badge>
-          </li>
-        ))}
-      </ul>
-    </div>
+      {topQuestions.map((group) => (
+        <div key={group.category_code} className="mt-3 space-y-2">
+          <h4>
+            <button
+              type="button"
+              onClick={() => onSelect(group.category_code)}
+              className="bg-primary/5 text-primary hover:bg-primary/10 flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-semibold"
+              aria-label={t("reviews.summary.questions.filter", {
+                label: group.category_label,
+                count: group.count,
+              })}
+            >
+              <span className="[overflow-wrap:anywhere]">{group.category_label}</span>
+              <span className="shrink-0 tabular-nums">{group.count.toLocaleString(locale)} ›</span>
+            </button>
+          </h4>
+          <ul className="space-y-2 px-1">
+            {group.questions.map((q) => (
+              <li key={q.text} className="flex items-start justify-between gap-2 text-xs">
+                <div className="text-foreground/90 min-w-0 [overflow-wrap:anywhere]">
+                  <p>{q.text}</p>
+                  {q.subcategory_label && (
+                    <p className="text-muted-foreground mt-0.5">{q.subcategory_label}</p>
+                  )}
+                </div>
+                <Badge variant="secondary" className="shrink-0 tabular-nums">
+                  {q.count}×
+                </Badge>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </section>
   );
 }
 

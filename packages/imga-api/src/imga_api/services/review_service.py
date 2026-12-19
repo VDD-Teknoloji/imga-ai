@@ -1,11 +1,12 @@
-"""ReviewService — analyze→ticket bridge with five decision branches.
+"""ReviewService — analyze→ticket bridge.
 
 Sprint 7.5.5 / Alt-Faz 3. ``record_and_decide`` is the only entry
 point: it persists one ``reviews`` row per call and (on the CREATE
-branch) mints one ticket. The five decision branches are evaluated
+branch) mints one ticket. The decision branches are evaluated
 in this fixed order so audit traces stay deterministic:
 
-  1. ``skipped_belirsiz``  — primary category is "belirsiz". No mode
+  0. ``skipped_quality``   — employee feedback stays outside customer workflows.
+  1. ``skipped_belirsiz``  — primary category is "belirsiz" or "diger". No mode
      auto-creates from this; user must triage manually if they want.
   2. ``skipped_mode``      — tenant is in ``manual`` automation_mode.
   3. ``skipped_threshold`` — ``decide_auto_create_state`` returned
@@ -41,6 +42,7 @@ from uuid import UUID
 from imga_core import AnalysisResult, review_text_hash
 from imga_core.categorizers import TaxonomyEntry, apply_company_heuristic
 from imga_db.models import (
+    AnalyzeBatchJob,
     AutomationMode,
     Category,
     CategoryTaxonomy,
@@ -50,11 +52,13 @@ from imga_db.models import (
     Ticket,
     TicketPriority,
 )
-from sqlalchemy import select
+from sqlalchemy import null, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.services.audit_service import AuditService
-from imga_api.services.tenant_config_service import TenantConfigService
+from imga_api.services.data_quality import quality_flag_for_text, review_content_type
+from imga_api.services.review_scope import CUSTOMER_VOICE_OVERRIDE, customer_reviews, is_employee
+from imga_api.services.tenant_config_service import FIXED_GLOBAL_CODES, TenantConfigService
 from imga_api.services.ticket_routing_service import (
     apply_routing,
     resolve_rule,
@@ -65,6 +69,7 @@ from imga_api.services.ticket_service import (
 )
 
 _logger = logging.getLogger(__name__)
+
 
 # 24-hour dedup window. Same text submitted twice in this window
 # collapses to a single ticket; outside the window it's a fresh ticket
@@ -205,7 +210,7 @@ class ReviewService:
             perspective_code, perspective_label_tr = None, None
         else:
             perspective_code, perspective_label_tr = await self._compute_company_perspective(
-                tenant_id=tenant_id, text=text
+                tenant_id=tenant_id, text=text, primary_category=primary_code
             )
 
         # --- decision tree (order matters; see module docstring) ---
@@ -213,9 +218,12 @@ class ReviewService:
         decision_reason: str | None
         ticket_id: UUID | None = None
 
-        if primary_code == "belirsiz":
+        if analysis.employee_voice:
+            decision = ReviewDecision.SKIPPED_QUALITY
+            decision_reason = "employee"
+        elif primary_code in ("belirsiz", "diger"):
             decision = ReviewDecision.SKIPPED_BELIRSIZ
-            decision_reason = "primary_category_belirsiz"
+            decision_reason = f"primary_category_{primary_code}"
         elif (
             analysis.analysis_profile == "mena"
             and analysis.categorization is not None
@@ -276,6 +284,9 @@ class ReviewService:
             text=text,
             analysis_profile=analysis.analysis_profile,
             analysis_language=analysis.analysis_language,
+            employee_voice=bool(analysis.employee_voice),
+            quality_flag="employee" if analysis.employee_voice else None,
+            content_type=review_content_type(analysis),
             text_hash=text_hash,
             sentiment_label=analysis.sentiment_label,
             sentiment_score=float(analysis.sentiment_score),
@@ -336,7 +347,61 @@ class ReviewService:
             company_perspective_label_tr=perspective_label_tr,
         )
 
-    # --- manual promotion ---------------------------------------------
+    # --- manual review decisions --------------------------------------
+
+    async def mark_customer(
+        self, *, tenant_id: UUID, review_id: UUID, actor_user_id: UUID, ip_address: str | None
+    ) -> str | None:
+        """Persist a row-specific speaker decision without locking its analysis."""
+        review = await self._session.scalar(
+            select(Review)
+            .where(
+                Review.tenant_id == tenant_id,
+                Review.id == review_id,
+                Review.deleted_at.is_(None),
+                ~customer_reviews(include_flagged=True),
+            )
+            .with_for_update()
+        )
+        if review is None:
+            raise ReviewNotFoundError(f"review {review_id} not found")
+
+        old_flag = review.quality_flag
+        review.employee_voice = False
+        review.quality_flag = quality_flag_for_text(
+            review.text,
+            employee_voice=False,
+            analysis_profile=review.analysis_profile,
+            existing=old_flag,
+        )
+        review.overrides_applied = [
+            *(review.overrides_applied or []),
+            {
+                "layer": CUSTOMER_VOICE_OVERRIDE,
+                "actor_user_id": str(actor_user_id),
+                "detail": "Müşteri yorumu olarak işaretlendi.",
+            },
+        ]
+        await self._audit.log(
+            action="review.mark_customer",
+            resource_type="review",
+            resource_id=review_id,
+            tenant_id=tenant_id,
+            actor_user_id=actor_user_id,
+            details={"old_quality_flag": old_flag, "quality_flag": review.quality_flag},
+            ip_address=ip_address,
+        )
+        if review.batch_job_id is not None:
+            await self._session.execute(
+                update(AnalyzeBatchJob)
+                .where(
+                    AnalyzeBatchJob.id == review.batch_job_id,
+                    AnalyzeBatchJob.tenant_id == tenant_id,
+                    AnalyzeBatchJob.quality_summary.is_not(None),
+                )
+                .values(quality_summary=null())
+            )
+        return review.quality_flag
 
     async def promote_to_ticket(
         self,
@@ -360,7 +425,12 @@ class ReviewService:
         """
         moment = now or datetime.now(UTC)
         review = await self._session.get(Review, review_id)
-        if review is None or review.tenant_id != tenant_id or review.deleted_at is not None:
+        if (
+            review is None
+            or review.tenant_id != tenant_id
+            or review.deleted_at is not None
+            or is_employee(review)
+        ):
             raise ReviewNotFoundError(f"review {review_id} not found")
         if review.ticket_id is not None:
             raise ReviewAlreadyTicketedError(
@@ -464,6 +534,7 @@ class ReviewService:
             select(Review.ticket_id)
             .where(Review.tenant_id == tenant_id)
             .where(Review.text_hash == text_hash)
+            .where(customer_reviews(include_flagged=True))
             .where(Review.ticket_id.is_not(None))
             .where(Review.analyzed_at >= cutoff)
             .order_by(Review.analyzed_at.desc())
@@ -472,7 +543,7 @@ class ReviewService:
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
     async def _compute_company_perspective(
-        self, *, tenant_id: UUID, text: str
+        self, *, tenant_id: UUID, text: str, primary_category: str
     ) -> tuple[str | None, str | None]:
         """Load the tenant's CategoryTaxonomy rows and run the heuristic
         reranker. Returns ``(code, label_tr)`` for the match, or
@@ -489,7 +560,11 @@ class ReviewService:
             CategoryTaxonomy.label_tr,
             CategoryTaxonomy.keywords,
             CategoryTaxonomy.priority,
-        ).where(CategoryTaxonomy.tenant_id == tenant_id)
+        ).where(
+            CategoryTaxonomy.tenant_id == tenant_id,
+            CategoryTaxonomy.is_active.is_(True),
+            CategoryTaxonomy.primary_category_code == primary_category,
+        )
         rows = (await self._session.execute(stmt)).all()
         if not rows:
             return None, None
@@ -499,10 +574,14 @@ class ReviewService:
                 label_tr=r.label_tr,
                 keywords=list(r.keywords),
                 priority=r.priority,
+                primary_category_code=primary_category,
+                is_active=True,
             )
             for r in rows
         ]
-        hit = apply_company_heuristic(review_text=text, taxonomy=taxonomy)
+        hit = apply_company_heuristic(
+            review_text=text, taxonomy=taxonomy, primary_category=primary_category
+        )
         if hit is None:
             return None, None
         return hit.code, hit.label_tr
@@ -511,9 +590,7 @@ class ReviewService:
         """Find the category id for a code visible to the bound tenant.
 
         RLS already restricts the result set to globals + own customs.
-        Tenant custom codes are forbidden from clashing with globals
-        (TenantConfigService.create_custom_category guards that), so
-        any code returned by the classifier resolves to a single row.
+        A custom code created before migration 0059 may also be named diger.
         """
         stmt = (
             select(Category.id)
@@ -521,6 +598,8 @@ class ReviewService:
             .where(Category.deleted_at.is_(None))
             .limit(1)
         )
+        if code in FIXED_GLOBAL_CODES:
+            stmt = stmt.where(Category.tenant_id.is_(None))
         cat_id = (await self._session.execute(stmt)).scalar_one_or_none()
         if cat_id is None:
             raise CategoryNotConfiguredError(f"category {code!r} is not configured for this tenant")

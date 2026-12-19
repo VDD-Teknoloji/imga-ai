@@ -185,7 +185,9 @@ function sharePercent(value: number | null | undefined): number | null {
 export function CategorySuggestionList({
   selection,
   showSample = false,
+  selectedParents,
 }: {
+  selectedParents?: ReadonlySet<string>;
   selection: CategorySuggestionSelection;
   /** Örneklemin kaynağını ve boyutunu göster (ilk analiz kapısı). */
   showSample?: boolean;
@@ -201,8 +203,10 @@ export function CategorySuggestionList({
   const { suggestion, rowError } = selection;
   if (!suggestion) return null;
 
-  const usage = (suggestion.global_usage ?? []).filter(
-    (u) => !suggestion.disable_global_codes.includes(u.code),
+  const usage = (suggestion.global_usage ?? []).filter((u) =>
+    selectedParents
+      ? selectedParents.has(u.code)
+      : !suggestion.disable_global_codes.includes(u.code),
   );
   const sampleSource = suggestion.sample_source ?? "none";
   const sampleCount = suggestion.sample_count ?? 0;
@@ -238,7 +242,7 @@ export function CategorySuggestionList({
                       type="checkbox"
                       checked={selection.selectedTop.has(c.code)}
                       onChange={(e) => selection.toggleTop(c.code, e.target.checked)}
-                      className="mt-0.5 size-4"
+                      className="accent-primary mt-0.5 size-4 shrink-0"
                     />
                     <span className="flex-1">
                       <span className="font-medium">{c.label_tr}</span>{" "}
@@ -274,9 +278,13 @@ export function CategorySuggestionList({
                 <label className="flex items-start gap-2 text-sm">
                   <input
                     type="checkbox"
-                    checked={selection.selectedSub.has(s.code)}
+                    disabled={selectedParents && !selectedParents.has(s.primary_category_code)}
+                    checked={
+                      selection.selectedSub.has(s.code) &&
+                      (!selectedParents || selectedParents.has(s.primary_category_code))
+                    }
                     onChange={(e) => selection.toggleSub(s.code, e.target.checked)}
-                    className="mt-0.5 size-4"
+                    className="accent-primary mt-0.5 size-4 shrink-0"
                   />
                   <span className="flex-1">
                     <span className="font-medium">{s.label_tr}</span>{" "}
@@ -301,7 +309,7 @@ export function CategorySuggestionList({
         </section>
       )}
 
-      {suggestion.disable_global_codes.length > 0 && (
+      {!selectedParents && suggestion.disable_global_codes.length > 0 && (
         <section className="space-y-2">
           <h4 className="text-sm font-medium">{t("settings.taxonomies.aiSuggest.disableTitle")}</h4>
           <ul className="space-y-1.5">
@@ -312,7 +320,7 @@ export function CategorySuggestionList({
                     type="checkbox"
                     checked={selection.selectedDisable.has(code)}
                     onChange={(e) => selection.toggleDisable(code, e.target.checked)}
-                    className="mt-0.5 size-4"
+                    className="accent-primary mt-0.5 size-4 shrink-0"
                   />
                   <span className="flex-1">
                     <span className="font-medium">{globalLabelByCode.get(code) ?? code}</span>{" "}

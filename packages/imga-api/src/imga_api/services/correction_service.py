@@ -15,10 +15,11 @@ satır kilidi tutulmasın diye).
 
 2026-08-18 (migration 0042) — üç yeni ops. alan: ``new_score``
 (-1..1), ``new_experience`` ('dijital'|'operasyonel'),
-``new_perspective`` (tenant'ın aktif CategoryTaxonomy kodu). Üçü de
+``new_perspective`` (kurumda etkin ve ana kategoriye bağlı alt kategori). Üçü de
 sentiment/kategoriden BAĞIMSIZ düzeltilebilir (yalnız skor ya da
-yalnız perspektif düzeltmesi geçerli bir istek). Ham (None-else-
-değer) haliyle ``review_corrections``'a yazılır — böylece
+yalnız perspektif düzeltmesi geçerli bir istek). Ana kategori değiştiğinde
+yalnız yeni kategoriye bağlı etkin alt kategori korunur. Diğer alanlar
+ham haliyle ``review_corrections``'a yazılır — böylece
 ``patch_analysis_with_decision`` tekrar karşılaşmada "kayıtlı değer
 varsa uygula, yoksa SCORE_FOR_LABEL fallback'ine düş" sözleşmesini
 kurabilir (bkz. correction_store.py).
@@ -45,6 +46,8 @@ from imga_core.config import (
 from imga_db.models import Category, CategoryTaxonomy, Review, ReviewCorrection
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from imga_api.services.review_scope import customer_reviews
 
 VALID_SENTIMENTS = ("POZITIF", "NEGATIF", "NÖTR")
 VALID_EXPERIENCE_TYPES = ("dijital", "operasyonel")
@@ -89,18 +92,12 @@ class CorrectionService:
                 "Düzeltme için en az bir alan gerekli: duygu, kategori, "
                 "skor, deneyim türü veya perspektif."
             )
-        if (
-            new_sentiment_label is not None
-            and new_sentiment_label not in VALID_SENTIMENTS
-        ):
+        if new_sentiment_label is not None and new_sentiment_label not in VALID_SENTIMENTS:
             raise CorrectionError(
                 f"Geçersiz duygu etiketi: {new_sentiment_label!r}. "
                 f"Geçerli değerler: {', '.join(VALID_SENTIMENTS)}."
             )
-        if (
-            new_experience is not None
-            and new_experience not in VALID_EXPERIENCE_TYPES
-        ):
+        if new_experience is not None and new_experience not in VALID_EXPERIENCE_TYPES:
             raise CorrectionError(
                 f"Geçersiz deneyim türü: {new_experience!r}. "
                 f"Geçerli değerler: {', '.join(VALID_EXPERIENCE_TYPES)}."
@@ -112,6 +109,7 @@ class CorrectionService:
                 .where(Review.id == review_id)
                 .where(Review.tenant_id == tenant_id)
                 .where(Review.deleted_at.is_(None))
+                .where(customer_reviews(include_flagged=True))
                 .with_for_update()
             )
         ).scalar_one_or_none()
@@ -120,8 +118,6 @@ class CorrectionService:
 
         if new_category is not None:
             await self._validate_category(tenant_id, new_category)
-        if new_perspective is not None:
-            await self._validate_perspective(tenant_id, new_perspective)
 
         old_sentiment = review.sentiment_label
         old_category = review.primary_category
@@ -130,6 +126,21 @@ class CorrectionService:
         old_perspective = review.company_perspective_code
         effective_sentiment = new_sentiment_label or old_sentiment
         effective_category = new_category or old_category
+        effective_perspective = old_perspective
+        if new_perspective is not None:
+            if not await self._is_active_perspective(
+                tenant_id, effective_category, new_perspective
+            ):
+                raise CorrectionError(f"Bilinmeyen perspektif kodu: {new_perspective!r}.")
+            effective_perspective = new_perspective
+        elif (
+            effective_category != old_category
+            and old_perspective is not None
+            and not await self._is_active_perspective(
+                tenant_id, effective_category, old_perspective
+            )
+        ):
+            effective_perspective = None
         # 2026-08-18 (bulgu) — skor SADECE iki durumda yeniden
         # hesaplanır: (a) new_score verildiyse AYNEN kullanılır; (b)
         # duygu etiketi FİİLEN değiştiyse (yeni etiket eskisinden
@@ -162,12 +173,10 @@ class CorrectionService:
             changed_fields.append("sentiment_score")
         if new_experience is not None and new_experience != old_experience:
             changed_fields.append("experience_type")
-        if new_perspective is not None and new_perspective != old_perspective:
+        if effective_perspective != old_perspective:
             changed_fields.append("company_perspective_code")
         if not changed_fields:
-            raise CorrectionError(
-                "Düzeltme mevcut karardan farksız — değişiklik yok."
-            )
+            raise CorrectionError("Düzeltme mevcut karardan farksız — değişiklik yok.")
 
         correction = ReviewCorrection(
             tenant_id=tenant_id,
@@ -183,7 +192,9 @@ class CorrectionService:
             embedding=embedding,
             new_score=new_score,
             new_experience=new_experience,
-            new_perspective=new_perspective,
+            new_perspective=effective_perspective
+            if effective_category != old_category
+            else new_perspective,
         )
         self._session.add(correction)
 
@@ -194,8 +205,7 @@ class CorrectionService:
         review.primary_confidence = 1.0
         if new_experience is not None:
             review.experience_type = new_experience
-        if new_perspective is not None:
-            review.company_perspective_code = new_perspective
+        review.company_perspective_code = effective_perspective
 
         detail = (
             f"Kullanıcı düzeltmesi: {old_sentiment}/{old_category}"
@@ -205,8 +215,8 @@ class CorrectionService:
             detail += f", skor->{new_score:.2f}"
         if new_experience is not None:
             detail += f", deneyim->{new_experience}"
-        if new_perspective is not None:
-            detail += f", perspektif->{new_perspective}"
+        if effective_perspective != old_perspective:
+            detail += f", perspektif->{effective_perspective or 'kaldırıldı'}"
 
         trace: list[dict[str, Any]] = list(review.overrides_applied or [])
         trace.append(
@@ -274,15 +284,15 @@ class CorrectionService:
         if exists is None:
             raise CorrectionError(f"Bilinmeyen kategori kodu: {code!r}.")
 
-    async def _validate_perspective(self, tenant_id: UUID, code: str) -> None:
+    async def _is_active_perspective(self, tenant_id: UUID, category: str, code: str) -> bool:
         exists = (
             await self._session.execute(
                 select(CategoryTaxonomy.id)
                 .where(CategoryTaxonomy.tenant_id == tenant_id)
                 .where(CategoryTaxonomy.code == code)
+                .where(CategoryTaxonomy.primary_category_code == category)
                 .where(CategoryTaxonomy.is_active.is_(True))
                 .limit(1)
             )
         ).scalar_one_or_none()
-        if exists is None:
-            raise CorrectionError(f"Bilinmeyen perspektif kodu: {code!r}.")
+        return exists is not None

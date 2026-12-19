@@ -45,6 +45,7 @@ from imga_api.services import (
     BatchJobNotFoundError,
     QualityReportResponseInvalidError,
     QualityReportService,
+    reanalysis_service,
 )
 from imga_api.services.batch_template import (
     TEMPLATE_REQUIRED_COLUMNS,
@@ -64,10 +65,9 @@ from imga_api.workers.file_parser import (
 )
 from imga_api.workers.reanalyzer import (
     NoReanalysisCandidatesError,
-    create_reanalysis_job,
     is_reanalysis_job,
 )
-from imga_api.workers.scheduler import enqueue_batch_job, enqueue_reanalysis_job
+from imga_api.workers.scheduler import enqueue_batch_job, submit_reanalysis_job
 from imga_api.workers.upload_validation import (
     _effective_text_column,
     validate_upload,
@@ -201,6 +201,7 @@ class QualityFlagCountsResponse(BaseModel):
     empty: int
     informational: int
     meaningless: int
+    employee: int | None = None
 
 
 class RepeatedTextResponse(BaseModel):
@@ -236,13 +237,16 @@ class QualityReportResponse(BaseModel):
     summary: QualitySummaryResponse | None = None
 
 
-def _quality_report_view(report: dict[str, Any]) -> QualityReportResponse:
+def _quality_report_view(report: dict[str, Any], current: CurrentUser) -> QualityReportResponse:
     summary_payload = report.get("summary")
+    counts = dict(report["counts"])
+    if not current.is_super_admin and current.active_role != UserTenantRole.TENANT_ADMIN:
+        counts.pop("employee", None)
     return QualityReportResponse(
         job_id=UUID(report["job_id"]),
         total_rows=report["total_rows"],
         succeeded_rows=report["succeeded_rows"],
-        counts=QualityFlagCountsResponse(**report["counts"]),
+        counts=QualityFlagCountsResponse(**counts),
         top_repeated_texts=[RepeatedTextResponse(**r) for r in report["top_repeated_texts"]],
         entered_by_breakdown=[
             EnteredByBreakdownResponse(**e) for e in report["entered_by_breakdown"]
@@ -853,11 +857,14 @@ async def retry_batch(
         audit = AuditService(app_session)
         service = BatchAnalyzeService(app_session, audit)
         try:
-            job = await service.get_job(job_id)
+            job = await service.get_job(job_id, lock=True)
             if job.connection_id is not None:
                 return JSONResponse(
                     {"code": "connector_batch_not_retryable"}, status_code=status.HTTP_409_CONFLICT
                 )
+            reanalysis = is_reanalysis_job(job.file_path)
+            if reanalysis:
+                await reanalysis_service.lock_for_start(app_session, job.tenant_id)
             job = await service.retry_job(
                 job_id=job_id,
                 actor_user_id=current.user_id,
@@ -868,21 +875,25 @@ async def retry_batch(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="batch job not found",
             ) from exc
-        except BatchJobNotCancellableError as exc:
+        except (BatchJobNotCancellableError, reanalysis_service.ReanalysisActiveError) as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         tenant_id_for_dispatch = job.tenant_id
         retry_attempt = job.retry_count
-        # 2026-08-10 — yeniden analiz işleri de bu endpoint'ten
-        # sürdürülür (checkpoint = aday listesindeki indeks). Dosya
-        # işçisine yollanırsa "upload file missing" ile ölürdü.
-        dispatch_reanalysis = is_reanalysis_job(job.file_path)
 
+    if reanalysis:
+        return await dispatch_reanalysis(
+            request,
+            current,
+            app_session,
+            job_id=job_id,
+            tenant_id=tenant_id_for_dispatch,
+            attempt=retry_attempt,
+        )
     # Re-submit via the same dispatch path as create — arq if wired,
     # else in-process scheduler. Sprint 9.0.5-A. attempt: çöken önceki
     # denemenin Redis'te kalan arq kaydıyla kimlik çakışmasın (bkz.
     # enqueue_batch_job docstring).
-    dispatch = enqueue_reanalysis_job if dispatch_reanalysis else enqueue_batch_job
-    worker_job_id, queued_at = await dispatch(
+    worker_job_id, queued_at = await enqueue_batch_job(
         request.app,
         job_id=job.id,
         tenant_id=tenant_id_for_dispatch,
@@ -929,7 +940,7 @@ async def retry_batch(
         400: {"description": "Kapsamda yeniden analiz edilecek yorum yok."},
         403: {"description": "Kurum yöneticisi olmayan rol."},
         404: {"description": "Kaynak iş bulunamadı / RLS gizledi."},
-        409: {"description": "Kaynak iş zaten bir yeniden analiz işi."},
+        409: {"description": "Kaynak iş yeniden analiz işi veya kurumda etkin yeniden analiz var."},
     },
 )
 async def reanalyze_batch(
@@ -958,17 +969,17 @@ async def reanalyze_batch(
                 ),
             )
         try:
-            new_job = await create_reanalysis_job(
+            new_job_id = await reanalysis_service.create_run(
                 app_session,
-                audit,
-                tenant_id=tenant_id,
-                triggered_by_user_id=current.user_id,
+                tenant_id,
+                current.user_id,
                 source_batch_job_id=job_id,
                 ip_address=_client_ip(request),
             )
+        except reanalysis_service.ReanalysisActiveError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except NoReanalysisCandidatesError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        new_job_id = new_job.id
 
     return await dispatch_reanalysis(
         request, current, app_session, job_id=new_job_id, tenant_id=tenant_id
@@ -982,22 +993,25 @@ async def dispatch_reanalysis(
     *,
     job_id: UUID,
     tenant_id: UUID,
+    attempt: int = 0,
 ) -> BatchJobResponse:
-    """Yeniden analiz işini kuyruğa ver + arq tutamacını satıra yaz.
+    """Adapt HTTP scheduler state and project the freshly dispatched job."""
 
-    İki route (``/batch/{id}/reanalyze`` ve ``/reviews/reanalyze-all``)
-    aynı kuyruklama + tazeleme adımını paylaşır."""
-    worker_job_id, queued_at = await enqueue_reanalysis_job(
-        request.app, job_id=job_id, tenant_id=tenant_id
+    def schedule_local(run_id: UUID) -> None:
+        submit_reanalysis_job(
+            request.app.state.batch_scheduler,
+            job_id=run_id,
+            context=request.app.state.batch_worker_context,
+        )
+
+    await reanalysis_service.dispatch(
+        app_session,
+        tenant_id,
+        job_id,
+        getattr(request.app.state, "arq_pool", None),
+        schedule_local,
+        attempt=attempt,
     )
-    if worker_job_id is not None or queued_at is not None:
-        async with app_session.begin():
-            await bind_tenant(app_session, current)
-            await app_session.execute(
-                update(AnalyzeBatchJob)
-                .where(AnalyzeBatchJob.id == job_id)
-                .values(worker_job_id=worker_job_id, queued_at=queued_at)
-            )
     async with app_session.begin():
         await bind_tenant(app_session, current)
         refreshed = await app_session.get(AnalyzeBatchJob, job_id)
@@ -1015,6 +1029,7 @@ async def dispatch_reanalysis(
 @router.get(
     "/{job_id}/quality-report",
     response_model=QualityReportResponse,
+    response_model_exclude_unset=True,
     summary="2026-08-18 — bu yüklemenin veri kalitesi raporu.",
     description=(
         "Bayrak sayaçları (job kolonlarından), bu job'un satırlarından "
@@ -1042,12 +1057,13 @@ async def get_quality_report(
                 detail="batch job not found",
             ) from exc
         report = await QualityReportService(app_session).build_report(job)
-    return _quality_report_view(report)
+    return _quality_report_view(report, current)
 
 
 @router.post(
     "/{job_id}/quality-report/generate",
     response_model=QualityReportResponse,
+    response_model_exclude_unset=True,
     summary="2026-08-18 — TEK LLM çağrısıyla kalite raporu özeti üretir.",
     description=(
         "``quality_summary`` NULL ise tenant'ın mevcut kazanan LLM "
@@ -1115,7 +1131,7 @@ async def generate_quality_report(
     if deferred is not None:
         raise deferred
     assert report is not None  # deferred is None => generate_summary returned
-    return _quality_report_view(report)
+    return _quality_report_view(report, current)
 
 
 def _client_ip(request: Request) -> str | None:

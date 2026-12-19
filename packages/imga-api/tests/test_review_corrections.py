@@ -32,6 +32,7 @@ from imga_core.models import (
     CategoryClassification,
 )
 from imga_db.models import (
+    CategoryTaxonomy,
     Review,
     ReviewCorrection,
     ReviewDecision,
@@ -50,6 +51,7 @@ async def _seed_review(
     text_value: str,
     sentiment_label: str = "POZITIF",
     primary_category: str = "kargo",
+    perspective: str | None = None,
 ) -> UUID:
     async with admin_session.begin():
         await admin_session.execute(
@@ -63,6 +65,7 @@ async def _seed_review(
             sentiment_label=sentiment_label,
             sentiment_score=0.8,
             primary_category=primary_category,
+            company_perspective_code=perspective,
             primary_confidence=0.7,
             automation_mode="semi_auto",
             decision=ReviewDecision.SKIPPED_THRESHOLD,
@@ -404,6 +407,79 @@ async def test_correct_review_experience_and_perspective(
         assert row is not None
         assert row.experience_type == "operasyonel"
         assert row.company_perspective_code == "shipment_not_arrived"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("new_category", "active", "expected"),
+    [
+        ("diger", True, None),
+        ("kargo", True, "shipment_not_arrived"),
+        ("kargo", False, None),
+    ],
+)
+async def test_category_correction_keeps_only_an_active_child_of_the_new_parent(
+    batch_client: TestClient,
+    semi_auto_tenant: tuple[User, UUID, str],
+    admin_session: AsyncSession,
+    new_category: str,
+    active: bool,
+    expected: str | None,
+) -> None:
+    user, tid, pw = semi_auto_tenant
+    review_id = await _seed_review(
+        admin_session,
+        tenant_id=tid,
+        text_value="Kargom henüz ulaşmadı.",
+        primary_category="kargo" if new_category == "diger" else "diger",
+        perspective="shipment_not_arrived",
+    )
+    if not active:
+        async with admin_session.begin():
+            child = (
+                await admin_session.scalars(
+                    select(CategoryTaxonomy).where(
+                        CategoryTaxonomy.tenant_id == tid,
+                        CategoryTaxonomy.code == "shipment_not_arrived",
+                    )
+                )
+            ).one()
+            child.is_active = False
+    token = login_token(batch_client, user.email, pw, tid)
+    response = batch_client.post(
+        f"/tenants/me/reviews/{review_id}/correct",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"primary_category": new_category},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["perspective_code"] == expected
+    async with admin_session.begin():
+        row = await admin_session.get(Review, review_id)
+        assert row is not None and row.primary_category == new_category
+        assert row.company_perspective_code == expected
+
+
+@pytest.mark.asyncio
+async def test_explicit_perspective_requires_the_effective_parent(
+    batch_client: TestClient,
+    semi_auto_tenant: tuple[User, UUID, str],
+    admin_session: AsyncSession,
+) -> None:
+    user, tid, pw = semi_auto_tenant
+    review_id = await _seed_review(
+        admin_session, tenant_id=tid, text_value="Kargom nerede?", primary_category="diger"
+    )
+    token = login_token(batch_client, user.email, pw, tid)
+    headers = {"Authorization": f"Bearer {token}"}
+    url = f"/tenants/me/reviews/{review_id}/correct"
+    child = {"perspective_code": "shipment_not_arrived"}
+    for payload in (child, {**child, "primary_category": "iade"}):
+        response = batch_client.post(url, headers=headers, json=payload)
+        assert response.status_code == 400
+        assert "Bilinmeyen perspektif kodu" in response.json()["detail"]
+    response = batch_client.post(url, headers=headers, json={**child, "primary_category": "kargo"})
+    assert response.status_code == 200, response.text
+    assert response.json()["perspective_code"] == "shipment_not_arrived"
 
 
 @pytest.mark.asyncio

@@ -63,6 +63,14 @@ export interface ReviewSummaryDaily {
 export interface ReviewSummaryTopQuestion {
   text: string;
   count: number;
+  subcategory_label: string | null;
+}
+
+export interface ReviewSummaryQuestionGroup {
+  category_code: string;
+  category_label: string;
+  count: number;
+  questions: ReviewSummaryTopQuestion[];
 }
 
 export interface ReviewSummaryResponse {
@@ -84,7 +92,7 @@ export interface ReviewSummaryResponse {
   /** 2026-10-14 (migration 0052) — yolculuk aşaması kovaları (her kod +
    *  "atanmamis"); rollout penceresinde eski yanıtta bulunmayabilir. */
   journey_stages?: Record<string, number>;
-  top_questions: ReviewSummaryTopQuestion[];
+  top_questions: ReviewSummaryQuestionGroup[];
   entered_by: ReviewSummaryEnteredBy[];
   daily: ReviewSummaryDaily[];
   ticket_linked: number;

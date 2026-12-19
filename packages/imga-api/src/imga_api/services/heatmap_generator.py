@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.services.date_bounds import day_ceil
 from imga_api.services.insights_cache import cache_get_or_compute
+from imga_api.services.review_scope import customer_reviews
 
 
 @dataclass(frozen=True)
@@ -35,35 +36,43 @@ class _AxisResolution:
     raw_values: list[Any]
     labels: list[str]
 
+
 _logger = logging.getLogger(__name__)
 
 CACHE_TTL_SECONDS = 3600
 
-HeatmapAxis = Literal[
-    "hour_of_day", "day_of_week", "week_of_year", "month", "taxonomy_code"
-]
+HeatmapAxis = Literal["hour_of_day", "day_of_week", "week_of_year", "month", "taxonomy_code"]
 HeatmapMetric = Literal["count", "avg_sentiment", "avg_nps"]
 
-ALLOWED_X_AXES: frozenset[str] = frozenset(
-    {"hour_of_day", "day_of_week", "week_of_year"}
-)
-ALLOWED_Y_AXES: frozenset[str] = frozenset(
-    {"day_of_week", "month", "taxonomy_code"}
-)
-ALLOWED_METRICS: frozenset[str] = frozenset(
-    {"count", "avg_sentiment", "avg_nps"}
-)
+ALLOWED_X_AXES: frozenset[str] = frozenset({"hour_of_day", "day_of_week", "week_of_year"})
+ALLOWED_Y_AXES: frozenset[str] = frozenset({"day_of_week", "month", "taxonomy_code"})
+ALLOWED_METRICS: frozenset[str] = frozenset({"count", "avg_sentiment", "avg_nps"})
 
 # Türkçe label tables — server-side render so the frontend stays
 # locale-agnostic. Postgres ``EXTRACT(DOW)`` numbers Sunday=0; we
 # remap to Monday=0 / Sunday=6 so labels read left-to-right.
 _DOW_LABELS_TR: tuple[str, ...] = (
-    "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma",
-    "Cumartesi", "Pazar",
+    "Pazartesi",
+    "Salı",
+    "Çarşamba",
+    "Perşembe",
+    "Cuma",
+    "Cumartesi",
+    "Pazar",
 )
 _MONTH_LABELS_TR: tuple[str, ...] = (
-    "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
-    "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık",
+    "Ocak",
+    "Şubat",
+    "Mart",
+    "Nisan",
+    "Mayıs",
+    "Haziran",
+    "Temmuz",
+    "Ağustos",
+    "Eylül",
+    "Ekim",
+    "Kasım",
+    "Aralık",
 )
 
 _METRIC_LABELS_TR: dict[str, str] = {
@@ -98,23 +107,24 @@ class HeatmapGenerator:
         bounded cardinality (24 hours, 7 days, 12 months, 53 weeks).
         """
         if x_axis not in ALLOWED_X_AXES:
-            raise ValueError(
-                f"x_axis must be one of {sorted(ALLOWED_X_AXES)}"
-            )
+            raise ValueError(f"x_axis must be one of {sorted(ALLOWED_X_AXES)}")
         if y_axis not in ALLOWED_Y_AXES:
-            raise ValueError(
-                f"y_axis must be one of {sorted(ALLOWED_Y_AXES)}"
-            )
+            raise ValueError(f"y_axis must be one of {sorted(ALLOWED_Y_AXES)}")
         if x_axis == y_axis:
             raise ValueError("x_axis and y_axis must differ")
         if metric not in ALLOWED_METRICS:
-            raise ValueError(
-                f"metric must be one of {sorted(ALLOWED_METRICS)}"
-            )
+            raise ValueError(f"metric must be one of {sorted(ALLOWED_METRICS)}")
 
         cache_key = self._cache_key(
-            tenant_id, x_axis, y_axis, metric,
-            date_from, date_to, taxonomy_top_n, batch_id, include_flagged,
+            tenant_id,
+            x_axis,
+            y_axis,
+            metric,
+            date_from,
+            date_to,
+            taxonomy_top_n,
+            batch_id,
+            include_flagged,
         )
 
         async def _compute() -> dict[str, Any]:
@@ -183,8 +193,7 @@ class HeatmapGenerator:
             stmt = stmt.where(Review.review_date <= day_ceil(date_to))
         if batch_id is not None:
             stmt = stmt.where(Review.batch_job_id == batch_id)
-        if not include_flagged:
-            stmt = stmt.where(Review.quality_flag.is_(None))
+        stmt = stmt.where(customer_reviews(include_flagged=include_flagged))
         # NPS metric ignores rows where nps_score is NULL — without
         # this, the AVG produces NULL cells we'd then have to filter
         # client-side.
@@ -195,11 +204,17 @@ class HeatmapGenerator:
 
         # Resolve axis labels + raw → display index mapping.
         x_resolved = await self._resolve_axis_labels(
-            x_axis, [r.x for r in rows], tenant_id, taxonomy_top_n,
+            x_axis,
+            [r.x for r in rows],
+            tenant_id,
+            taxonomy_top_n,
             x_resolver,
         )
         y_resolved = await self._resolve_axis_labels(
-            y_axis, [r.y for r in rows], tenant_id, taxonomy_top_n,
+            y_axis,
+            [r.y for r in rows],
+            tenant_id,
+            taxonomy_top_n,
             y_resolver,
         )
 
@@ -217,26 +232,16 @@ class HeatmapGenerator:
             yi = y_index.get(r.y)
             if xi is None or yi is None:
                 continue
-            values[yi][xi] = (
-                round(float(r.v), 3) if r.v is not None else None
-            )
+            values[yi][xi] = round(float(r.v), 3) if r.v is not None else None
 
         # Replace None with 0 only for ``count`` (sum-style metric);
         # avg metrics keep None so the frontend can render an empty
         # cell visually instead of a misleading 0.
         if metric == "count":
-            values = [
-                [(v if v is not None else 0) for v in row]
-                for row in values
-            ]
+            values = [[(v if v is not None else 0) for v in row] for row in values]
 
         # min/max from non-None values.
-        flat = [
-            v
-            for row in values
-            for v in row
-            if v is not None
-        ]
+        flat = [v for row in values for v in row if v is not None]
         metric_min = min(flat) if flat else 0
         metric_max = max(flat) if flat else 0
 
@@ -257,14 +262,10 @@ class HeatmapGenerator:
             "y_keys": [_coerce_axis_key(v) for v in y_resolved.raw_values],
             "values": values,
             "metric_min": (
-                round(float(metric_min), 3)
-                if isinstance(metric_min, float)
-                else metric_min
+                round(float(metric_min), 3) if isinstance(metric_min, float) else metric_min
             ),
             "metric_max": (
-                round(float(metric_max), 3)
-                if isinstance(metric_max, float)
-                else metric_max
+                round(float(metric_max), 3) if isinstance(metric_max, float) else metric_max
             ),
         }
 
@@ -379,8 +380,7 @@ class HeatmapGenerator:
         # istekleri aynı cache satırını paylaşıp yanlış payload dönerdi.
         flg = "1" if include_flagged else "0"
         return (
-            f"heatmap:{tenant_id}:{x_axis}:{y_axis}:{metric}:"
-            f"{df}:{dt}:{taxonomy_top_n}:{bid}:{flg}"
+            f"heatmap:{tenant_id}:{x_axis}:{y_axis}:{metric}:{df}:{dt}:{taxonomy_top_n}:{bid}:{flg}"
         )
 
 

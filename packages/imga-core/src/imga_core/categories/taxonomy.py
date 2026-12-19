@@ -1,6 +1,6 @@
 """Global category taxonomy for business-unit routing.
 
-Each complaint is classified into one of nine global categories. The taxonomy
+Each complaint is classified into one of the global categories. The taxonomy
 is intentionally flat (no parent/child) to keep ticket routing simple. Tenants
 can later extend or disable categories at the tenant-config level (Sprint 7).
 """
@@ -30,6 +30,7 @@ class GlobalCategory(StrEnum):
     TEKNIK_DESTEK = "Teknik Destek"
     SIPARIS_SURECI = "Sipariş Süreci"
     PAZARLAMA = "Pazarlama / İletişim"
+    DIGER = "Diğer"
     BELIRSIZ = "Belirsiz - Manuel İnceleme"
 
 
@@ -103,6 +104,10 @@ DEFAULT_GLOBAL_CATEGORIES: Final[tuple[CategoryDefinition, ...]] = (
         keywords=frozenset(),
     ),
     CategoryDefinition(
+        name=GlobalCategory.DIGER.value,
+        code="diger",
+    ),
+    CategoryDefinition(
         name=GlobalCategory.BELIRSIZ.value,
         code="belirsiz",
         keywords=frozenset(),
@@ -116,9 +121,7 @@ GLOBAL_CATEGORY_BY_CODE: Final[dict[str, CategoryDefinition]] = {
     c.code: c for c in DEFAULT_GLOBAL_CATEGORIES
 }
 
-GLOBAL_CATEGORY_CODES: Final[tuple[str, ...]] = tuple(
-    c.code for c in DEFAULT_GLOBAL_CATEGORIES
-)
+GLOBAL_CATEGORY_CODES: Final[tuple[str, ...]] = tuple(c.code for c in DEFAULT_GLOBAL_CATEGORIES)
 
 FALLBACK_CATEGORY_CODE: Final[str] = next(
     c.code for c in DEFAULT_GLOBAL_CATEGORIES if c.is_fallback
@@ -144,8 +147,7 @@ CATEGORY_DESCRIPTIONS_TR: Final[dict[str, str]] = {
         "faturalamadır.)"
     ),
     "urun_kalitesi": (
-        "Ürünün fiziksel durumu: hasarlı, kırık, eksik parça, yanlış ürün, "
-        "ambalaj kaynaklı hasar."
+        "Ürünün fiziksel durumu: hasarlı, kırık, eksik parça, yanlış ürün, ambalaj kaynaklı hasar."
     ),
     "musteri_hizmetleri": (
         "Destek deneyiminin KENDİSİ: cevapsızlık, geç dönüş, yanlış bilgi, "
@@ -167,32 +169,13 @@ CATEGORY_DESCRIPTIONS_TR: Final[dict[str, str]] = {
         "etiket/konşimento oluşturma, gönderi kaydı düzeltmeleri, evrak "
         "talepleri."
     ),
-    "pazarlama": (
-        "Kampanya, indirim, duyuru, tanıtım içeriği ve bunlarla ilgili "
-        "soru/şikayet."
-    ),
-    "belirsiz": (
-        "YALNIZCA anlamlı konu taşımayan metin (boşa yakın, bağlamsız, "
-        "anlaşılamayan). Konusu olan mesaj belirsiz OLAMAZ; emin değilsen "
-        "en yakın kategoriyi düşük cc ile seç."
-    ),
+    "pazarlama": ("Kampanya, indirim, duyuru, tanıtım içeriği ve bunlarla ilgili soru/şikayet."),
+    "diger": "Başka bir etkin kategoriye uymayan konu, başka bir marka hakkındaki mesaj veya genel yorum.",
+    "belirsiz": "Yalnızca konusu anlaşılamayacak kadar kısa veya anlaşılmaz mesaj.",
 }
 
 
 def ensure_fallback_category(codes: Iterable[str]) -> list[str]:
-    """Sırayı koruyarak tekilleştirir ve ``FALLBACK_CATEGORY_CODE``
-    ("belirsiz") kümede yoksa sona ekler.
-
-    Tenant-dinamik kategori kümesi (WS1 — etkin global + kurum
-    custom kodları) her zaman "belirsiz" içermesini garanti eder;
-    sınıflandırıcı prompt'una giden liste asla fallback'siz kalmaz.
-    """
-    seen: set[str] = set()
-    result: list[str] = []
-    for code in codes:
-        if code not in seen:
-            seen.add(code)
-            result.append(code)
-    if FALLBACK_CATEGORY_CODE not in seen:
-        result.append(FALLBACK_CATEGORY_CODE)
-    return result
+    """Tekilleştirir ve iki sabit kategoriyi her zaman en sona koyar."""
+    fixed = ("diger", FALLBACK_CATEGORY_CODE)
+    return [*(code for code in dict.fromkeys(codes) if code not in fixed), *fixed]

@@ -84,7 +84,7 @@ export function categoryShare(period: PeriodStats, code: string): number {
 }
 
 export function rankChanges<T extends { code: string; diff: number }>(rows: T[]) {
-  const ranked = rows.filter((row) => row.code.toLowerCase() !== "belirsiz");
+  const ranked = rows.filter((row) => !["diger", "belirsiz"].includes(row.code.toLowerCase()));
   return {
     rising: ranked
       .filter((row) => row.diff > 0)

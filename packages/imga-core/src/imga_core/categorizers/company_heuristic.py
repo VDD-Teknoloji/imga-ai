@@ -52,6 +52,8 @@ class TaxonomyEntry(TypedDict):
     label_tr: str
     keywords: list[str]
     priority: int
+    primary_category_code: str | None
+    is_active: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,10 +66,21 @@ class CompanyHeuristicHit:
     matched_keywords: list[str] = field(default_factory=list)
 
 
+def resolve_perspective(
+    active_labels: dict[str, str], *candidates: str | None
+) -> tuple[str, str] | None:
+    """Try corrections, predictions and any stored code against the chosen parent's list."""
+    for code in candidates:
+        if code is not None and code in active_labels:
+            return code, active_labels[code]
+    return None
+
+
 def apply_company_heuristic(
     review_text: str,
     taxonomy: list[TaxonomyEntry],
     *,
+    primary_category: str,
     base_confidence: float = _DEFAULT_BASE_CONFIDENCE,
     keyword_boost: float = _DEFAULT_KEYWORD_BOOST,
 ) -> CompanyHeuristicHit | None:
@@ -91,6 +104,8 @@ def apply_company_heuristic(
     best: CompanyHeuristicHit | None = None
     best_priority: int | None = None
     for entry in taxonomy:
+        if not entry["is_active"] or entry["primary_category_code"] != primary_category:
+            continue
         keywords = entry["keywords"]
         if not keywords:
             continue

@@ -12,6 +12,11 @@ class LLMProviderError(Exception):
     """Raised when an LLM provider call fails (network, parsing, auth)."""
 
 
+def parse_question(value: object) -> bool | None:
+    """Only JSON booleans override the rule-based question detector."""
+    return value if isinstance(value, bool) else None
+
+
 class LLMProvider(ABC):
     """Provider-agnostic interface for LLM-backed category classification.
 
@@ -58,9 +63,7 @@ class LLMProvider(ABC):
         change. Override this for providers that have a native async
         path (RotatingGeminiProvider routes through the async
         ``GeminiKeyRotator``)."""
-        return await asyncio.to_thread(
-            self.classify, text, available_categories
-        )
+        return await asyncio.to_thread(self.classify, text, available_categories)
 
     @abstractmethod
     def health_check(self) -> bool:

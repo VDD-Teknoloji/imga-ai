@@ -46,6 +46,7 @@ from imga_api.services.llm_provider_factory import (
     build_structured_provider,
     resolve_model_name,
 )
+from imga_api.services.review_scope import CUSTOMER_VOICE_OVERRIDE, customer_reviews
 from imga_api.services.strategic_constants import language_directive
 
 
@@ -520,12 +521,47 @@ class QualityReportService:
         self._provider = provider
 
     async def build_report(self, job: AnalyzeBatchJob) -> dict[str, Any]:
+        # Re-analysis can change the speaker after the upload counters are frozen.
+        flags = await self._session.execute(
+            select(
+                Review.quality_flag,
+                Review.employee_voice,
+                func.count(),
+                func.bool_or(
+                    Review.overrides_applied.contains([{"layer": CUSTOMER_VOICE_OVERRIDE}])
+                ),
+            )
+            .where(
+                Review.tenant_id == job.tenant_id,
+                Review.batch_job_id == job.id,
+                Review.deleted_at.is_(None),
+            )
+            .group_by(Review.quality_flag, Review.employee_voice)
+        )
         counts = {
+            "employee": 0,
             "duplicate": job.quality_duplicate_rows,
             "empty": job.quality_empty_rows,
             "informational": job.quality_informational_rows,
             "meaningless": job.quality_meaningless_rows,
         }
+        current = dict.fromkeys(counts, 0)
+        staff_by_flag = dict.fromkeys(counts, 0)
+        has_customer_override = False
+        for flag, voice, n, marked in flags:
+            has_customer_override |= bool(marked)
+            if flag is not None:
+                current[flag] += n
+                if voice or flag == "employee":
+                    staff_by_flag[flag] += n
+        staff = sum(staff_by_flag.values())
+        # The last employee row may have just returned to the customer counts.
+        if staff or has_customer_override:
+            counts = current
+        summary = job.quality_summary
+        if summary and summary.get("input_snapshot", {}).get("employee_rows", 0) != staff:
+            # A pre-reanalysis summary may quote a newly excluded message.
+            summary = None
         top_repeated = await self._top_repeated_texts(job.id)
         entered_by = await self._entered_by_breakdown(job.id)
         return {
@@ -533,9 +569,10 @@ class QualityReportService:
             "total_rows": job.total_rows,
             "succeeded_rows": job.succeeded_rows,
             "counts": counts,
+            "staff_by_flag": staff_by_flag,
             "top_repeated_texts": top_repeated,
             "entered_by_breakdown": entered_by,
-            "summary": job.quality_summary,
+            "summary": summary,
         }
 
     async def generate_summary(
@@ -578,11 +615,13 @@ class QualityReportService:
         # aksine bu servis language_directive'i hiç çağırmıyordu).
         from imga_api.services.prompt_override import select_prompt
 
+        staff_by_flag = report["staff_by_flag"]
+        staff = sum(staff_by_flag.values())
         _ctx: dict[str, Any] = {
-            "total_rows": report["total_rows"],
-            "succeeded_rows": report["succeeded_rows"],
-            "quality_duplicate_rows": report["counts"]["duplicate"],
-            "quality_empty_rows": report["counts"]["empty"],
+            "total_rows": report["total_rows"] - staff,
+            "succeeded_rows": report["succeeded_rows"] - staff,
+            "quality_duplicate_rows": report["counts"]["duplicate"] - staff_by_flag["duplicate"],
+            "quality_empty_rows": report["counts"]["empty"] - staff_by_flag["empty"],
             "quality_informational_rows": report["counts"]["informational"],
             "quality_meaningless_rows": report["counts"]["meaningless"],
             "top_repeated_texts": report["top_repeated_texts"],
@@ -696,6 +735,7 @@ class QualityReportService:
             # anlık görüntü de cache'e biner (kolon yorumundaki "istatistik
             # cache'i" vaadi).
             "input_snapshot": {
+                "employee_rows": staff,
                 "counts": report["counts"],
                 "top_repeated_texts": report["top_repeated_texts"],
                 "entered_by_breakdown": report["entered_by_breakdown"],
@@ -724,6 +764,7 @@ class QualityReportService:
             )
             .where(Review.batch_job_id == job_id)
             .where(Review.deleted_at.is_(None))
+            .where(customer_reviews(include_flagged=True))
             .group_by(Review.text_hash)
             .having(func.count() > 1)
             .order_by(func.count().desc())
@@ -758,6 +799,7 @@ class QualityReportService:
             )
             .where(Review.batch_job_id == job_id)
             .where(Review.deleted_at.is_(None))
+            .where(customer_reviews(include_flagged=True))
             .group_by(Review.entered_by)
             .order_by(func.count().desc())
             .limit(_ENTERED_BY_BREAKDOWN_LIMIT)

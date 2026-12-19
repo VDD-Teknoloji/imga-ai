@@ -30,6 +30,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from imga_core.categories.taxonomy import ensure_fallback_category
 from imga_core.config import (
     LABEL_NEGATIVE,
     LABEL_NEUTRAL,
@@ -41,13 +42,14 @@ from imga_core.journey import (
     normalize_journey_stage,
 )
 from imga_core.language_policy import MENA_DIRECTIVE, has_arabic_script
-from imga_core.llm.base import LLMProviderError
+from imga_core.llm.base import LLMProviderError, parse_question
 from imga_core.llm.errors import (
     AllKeysExhaustedError,
     InvalidKeyError,
     RateLimitError,
 )
 from imga_core.llm.key_rotation import GeminiKey, GeminiKeyRotator
+from imga_core.llm.prompts import CLASSIFICATION_RULES
 
 if TYPE_CHECKING:
     pass
@@ -111,6 +113,10 @@ class UnifiedPrediction:
     # Kategori/duygudan türetilmez; model yazarın markayla ilişkisinde
     # bulunduğu noktayı değerlendirir. None = alan yok / geçersiz kod.
     journey_stage: str | None = None
+    # An omitted row has no voice decision. A returned row defaults to customer.
+    employee_voice: bool | None = None
+    # Absent or invalid q leaves the decision to the content rules.
+    genuine_question: bool | None = None
 
 
 @dataclass(slots=True)
@@ -148,6 +154,8 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
             # 2026-12-04'te 599 satırın hiçbirinde j dolmadı (p 168, e 190).
             # p ve e ile aynı disiplin; kod doğrulaması parse tarafında.
             "j": {"type": "string"},
+            "w": {"type": "boolean"},
+            "q": {"type": "boolean"},
             "l": {"type": "string", "enum": ["ar", "ur", "en", "tr", "other", "und"]},
         },
     },
@@ -167,7 +175,7 @@ UNIFIED_SYSTEM_PROMPT = """Sen Türkçe müşteri mesajlarını sınıflandıran
 KURALLAR
 - NEGATIF = sorun/gecikme/kayıp/tutarsızlık RAPORU; nazik dil bunu örtmez, ironi NEGATIF'tir. POZITIF = mesajın ÖZÜ memnuniyet/teşekkür (kibar "teşekkürler" kapanışı yetmez). NÖTR = duygu içermeyen her şey: bilgi/belge talebi, durum sorusu, otomatik bildirim, doğrulama/OTP e-postası. Çözülmüş sorun bildirimi NÖTR; açık teşekkür varsa POZITIF.
 - sc bantları: güçlü neg -1.0..-0.7 | orta neg -0.6..-0.4 | hafif neg -0.3..-0.1 | NÖTR -0.05..0.05 | hafif poz 0.1..0.3 | orta poz 0.4..0.6 | güçlü poz 0.7..1.0. NÖTR etikette |sc|<=0.05; hafif ifadeye asla ±0.7+ verme.
-- Konusu OLAN mesaj "belirsiz" OLAMAZ; soru ve otomatik bildirim de konusunun kategorisine gider. Emin değilsen en yakın kod + düşük cc. Sınır: paket kargoya verilmeden önceki aşamalar (onay, hazırlık, iptal/iade) sipariş süreci; taşıma/teslimat/dağıtım kargodur.
+- Soru ve otomatik bildirim de konusunun kategorisine gider. Sınır: paket kargoya verilmeden önceki aşamalar (onay, hazırlık, iptal/iade) sipariş süreci; taşıma/teslimat/dağıtım kargodur.
 - e: sorun/etkileşim EKRANDA ise dijital (uygulama, site, takip ekranı, online ödeme, giriş/hesap); fiziksel dünya (paket, kurye, depo, teslimat, çağrı merkezi) ve taşıyıcı bildirimleri/durum soruları operasyoneldir. İkisine de oturmuyorsa e'yi HİÇ yazma. Kategori ≠ deneyim.
 
 ÖRNEKLER (özet → s / sc / c / e / j; kod adları örnek — daima kurumun verilen listesinden seç)
@@ -198,6 +206,7 @@ def _build_prompt(
     terminology: str = "",
 ) -> str:
     parts: list[str] = [system_prompt or UNIFIED_SYSTEM_PROMPT]
+    available_categories = ensure_fallback_category(available_categories)
     multilingual = analysis_profile == "mena" or any(has_arabic_script(text) for text in texts)
     if multilingual:
         parts.append(MENA_DIRECTIVE)
@@ -226,6 +235,7 @@ def _build_prompt(
             rendered = "; ".join(f"{code} = {label}" for code, label in options)
             parts.append(f"- {main_code}: {rendered}")
 
+    few_shot = tuple(example for example in few_shot if example.category in available_categories)
     if few_shot:
         parts.append(
             "\nBu işletmenin geçmiş İNSAN DÜZELTMELERİ — aynı dili/deseni "
@@ -240,6 +250,8 @@ def _build_prompt(
 
     # Kurum istemi varsayılanı tamamen değiştirebilir; aşama tanımları bu
     # yüzden her zaman eklenen kuyrukta (bkz. imga_core.journey).
+    parts.append("\n" + CLASSIFICATION_RULES)
+    parts.append("- p yalnızca seçilen ana kategorinin alt listesinden seçilir. Uymuyorsa yazma.")
     parts.append("\n" + JOURNEY_STAGE_RULE)
     parts.append("\nYorumlar:")
     for i, text in enumerate(texts):
@@ -254,7 +266,7 @@ def _build_prompt(
             parts.append(f"{i}: {single_line[:600]}")
     parts.append(
         '\nJSON dizisi döndür; her öğe {"i", "s", "sc", "c", "cc"} '
-        'alanlarını taşımalı, uygunsa "p" (alt kategori), "e" '
+        'alanlarını taşımalı. "w" ve "q" için true veya false yaz. Uygunsa "p" (alt kategori), "e" '
         '(deneyim: dijital|operasyonel) ve "j" (yolculuk aşaması: '
         f"{JOURNEY_STAGE_CODES_INLINE}) alanlarını da ekle."
     )
@@ -538,6 +550,7 @@ class GeminiUnifiedEngine:
         if not isinstance(data, list):
             raise LLMProviderError(f"Expected JSON array, got {type(data).__name__}")
 
+        available_categories = ensure_fallback_category(available_categories)
         multilingual = self.analysis_profile == "mena" or any(
             has_arabic_script(text) for text in chunk
         )
@@ -630,6 +643,8 @@ class GeminiUnifiedEngine:
                 perspective_code=perspective,
                 experience_type=experience,
                 journey_stage=normalize_journey_stage(entry.get("j")),
+                employee_voice=entry.get("w") is True,
+                genuine_question=parse_question(entry.get("q")),
             )
         if not parsed:
             raise LLMProviderError("Gemini unified response contained no usable entries")

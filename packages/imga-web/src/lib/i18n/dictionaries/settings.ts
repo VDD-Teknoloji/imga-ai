@@ -412,7 +412,21 @@ export const settings: Bundle = {
     "settings.categorySetup.desc":
       "İlk analiziniz, kurumunuza uygun kategoriler belirlenene kadar bekliyor.",
     "settings.categorySetup.intro":
-      "Her kurumun mesajları farklıdır. Analiz bekleyen verinizden örnek alıp kurumunuza özel bir kategori yapısı önerdik. Uygun bulduklarınızı seçin; analiz bu yapıyla başlar.",
+      "Kurum için kullanacağınız kategorileri seçin. Bir ana kategorinin işaretini kaldırdığınızda alt kategorileri de kapanır.",
+    "settings.categorySetup.defaults": "Mevcut kategoriler",
+    "settings.categorySetup.alwaysOn": "Her zaman açık",
+    "settings.categorySetup.offSuggestion": "Kapatılması önerildi",
+    "settings.categorySetup.suggestions": "İlk yüklemeden öneriler",
+    "settings.categorySetup.new": "Kendi kategorilerinizi ekleyin",
+    "settings.categorySetup.mainName": "Ana kategori adı",
+    "settings.categorySetup.subName": "Alt kategori adı",
+    "settings.categorySetup.description": "Açıklama (isteğe bağlı)",
+    "settings.categorySetup.parent": "Üst kategori",
+    "settings.categorySetup.addMain": "Ana kategori ekle",
+    "settings.categorySetup.addSub": "Alt kategori ekle",
+    "settings.categorySetup.counts": "{main} ana kategori ve {sub} alt kategori seçildi",
+    "settings.categorySetup.required": "Diğer dışında en az bir ana kategori seçin.",
+    "settings.categorySetup.duplicate": "Bu ad zaten kullanımda. Farklı bir ad girin.",
     "settings.categorySetup.loading": "Durum yükleniyor…",
     "settings.categorySetup.suggesting":
       "Verinizden örnek alınıyor ve kategori önerisi hazırlanıyor. Bu yaklaşık bir dakika sürebilir…",
@@ -420,7 +434,7 @@ export const settings: Bundle = {
       "Yeniden deneyebilir ya da varsayılan kategorilerle devam edebilirsiniz.",
     "settings.categorySetup.noChange":
       "Verinize göre varsayılan kategoriler yeterli görünüyor; ek bir öneri yok.",
-    "settings.categorySetup.applyAndStart": "Seçilenleri uygula ve analizi başlat ({n})",
+    "settings.categorySetup.applyAndStart": "Seçilenleri uygula ve analizi başlat",
     "settings.categorySetup.startAnalysis": "Analizi başlat",
     "settings.categorySetup.continueDefault": "Varsayılan kategorilerle devam et",
     "settings.categorySetup.suggestAgain": "Yeniden öner",
@@ -917,7 +931,21 @@ export const settings: Bundle = {
     "settings.categorySetup.desc":
       "Your first analysis is waiting until categories that fit your organization are set.",
     "settings.categorySetup.intro":
-      "Every organization's messages are different. We sampled your waiting data and suggested a category structure for your organization. Select what fits; the analysis starts with it.",
+      "Choose categories for your organization. Clearing a main category also turns off its subcategories.",
+    "settings.categorySetup.defaults": "Current categories",
+    "settings.categorySetup.alwaysOn": "Always on",
+    "settings.categorySetup.offSuggestion": "Suggested for removal",
+    "settings.categorySetup.suggestions": "Suggestions from your first upload",
+    "settings.categorySetup.new": "Add your own categories",
+    "settings.categorySetup.mainName": "Main category name",
+    "settings.categorySetup.subName": "Subcategory name",
+    "settings.categorySetup.description": "Description (optional)",
+    "settings.categorySetup.parent": "Parent category",
+    "settings.categorySetup.addMain": "Add main category",
+    "settings.categorySetup.addSub": "Add subcategory",
+    "settings.categorySetup.counts": "Selected {main} main categories and {sub} subcategories",
+    "settings.categorySetup.required": "Choose at least one main category besides Other.",
+    "settings.categorySetup.duplicate": "This name is already in use. Enter a different name.",
     "settings.categorySetup.loading": "Loading status…",
     "settings.categorySetup.suggesting":
       "Sampling your data and preparing category suggestions. This can take about a minute…",
@@ -925,7 +953,7 @@ export const settings: Bundle = {
       "You can retry or continue with the default categories.",
     "settings.categorySetup.noChange":
       "The default categories look sufficient for your data; there is nothing to add.",
-    "settings.categorySetup.applyAndStart": "Apply selected and start analysis ({n})",
+    "settings.categorySetup.applyAndStart": "Apply selected and start analysis",
     "settings.categorySetup.startAnalysis": "Start analysis",
     "settings.categorySetup.continueDefault": "Continue with default categories",
     "settings.categorySetup.suggestAgain": "Suggest again",

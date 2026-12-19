@@ -69,8 +69,8 @@ def test_all_keywords_are_non_empty_strings() -> None:
 
 
 def test_all_codes_match_taxonomy() -> None:
-    """ALL_CATEGORY_KEYWORDS keys must align with taxonomy codes (minus fallback)."""
-    expected = {c for c in GLOBAL_CATEGORY_CODES if c != "belirsiz"}
+    """Neither catch-all category is a keyword match."""
+    expected = set(GLOBAL_CATEGORY_CODES) - {"diger", "belirsiz"}
     assert set(ALL_CATEGORY_KEYWORDS.keys()) == expected
 
 
@@ -125,9 +125,7 @@ def test_no_bare_overgeneric_keywords_in_teknik_destek() -> None:
 
 def test_no_bare_overgeneric_keywords_in_pazarlama() -> None:
     for bare in ("aldatıcı", "yanıltıcı", "sosyal medya yanıltıcı"):
-        assert bare not in PAZARLAMA_KEYWORDS, (
-            f"{bare!r} bare-token re-leaked into pazarlama"
-        )
+        assert bare not in PAZARLAMA_KEYWORDS, f"{bare!r} bare-token re-leaked into pazarlama"
 
 
 # --- Cross-leak smoke check (informational) ------------------------------
@@ -155,15 +153,16 @@ def test_cross_leak_count_is_within_expected_bounds() -> None:
 
 
 def test_ensure_fallback_category_empty_list_adds_fallback() -> None:
-    assert ensure_fallback_category([]) == [FALLBACK_CATEGORY_CODE]
+    assert ensure_fallback_category([]) == ["diger", FALLBACK_CATEGORY_CODE]
 
 
-def test_ensure_fallback_category_already_present_stays_in_place() -> None:
-    codes = ["kargo", FALLBACK_CATEGORY_CODE, "iade"]
-    assert ensure_fallback_category(codes) == ["kargo", FALLBACK_CATEGORY_CODE, "iade"]
+def test_fixed_categories_always_come_last() -> None:
+    codes = ["diger", "kargo", FALLBACK_CATEGORY_CODE, "iade", "diger"]
+    assert ensure_fallback_category(codes) == ["kargo", "iade", "diger", FALLBACK_CATEGORY_CODE]
+    assert GLOBAL_CATEGORY_CODES[-2:] == ("diger", "belirsiz")
 
 
 def test_ensure_fallback_category_dedupes_preserving_order() -> None:
     codes = ["kargo", "iade", "kargo", "iade", "kargo"]
     result = ensure_fallback_category(codes)
-    assert result == ["kargo", "iade", FALLBACK_CATEGORY_CODE]
+    assert result == ["kargo", "iade", "diger", FALLBACK_CATEGORY_CODE]

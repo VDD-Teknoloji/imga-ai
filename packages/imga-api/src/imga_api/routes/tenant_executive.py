@@ -50,16 +50,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from imga_api.auth_deps import CurrentUser, bind_tenant, require_role
 from imga_api.db_deps import get_app_session
 from imga_api.services.analytics_service import AnalyticsService
+from imga_api.services.review_scope import customer_reviews
 
 _logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/tenants/me/executive", tags=["Executive"])
 
-_AnyMember = Depends(require_role(
-    UserTenantRole.TENANT_ADMIN,
-    UserTenantRole.ANALYST,
-    UserTenantRole.VIEWER,
-))
+_AnyMember = Depends(
+    require_role(
+        UserTenantRole.TENANT_ADMIN,
+        UserTenantRole.ANALYST,
+        UserTenantRole.VIEWER,
+    )
+)
 
 # Müşterinin Sesi alıntı seçimi: bu uzunluğun altındaki yorumlar
 # ("kötü", "süper" gibi) yönetici ekranında anlam taşımaz — eler.
@@ -242,27 +245,22 @@ async def _sentiment_totals(
     for label, count in rows:
         if label in counts:
             counts[label] = int(count)
-    counts["total"] = sum(
-        counts[k] for k in ("POZITIF", "NEGATIF", "NÖTR")
-    )
+    counts["total"] = sum(counts[k] for k in ("POZITIF", "NEGATIF", "NÖTR"))
     return counts
 
 
-async def _last_data_at(
-    session: AsyncSession, tenant_id: UUID
-) -> datetime | None:
+async def _last_data_at(session: AsyncSession, tenant_id: UUID) -> datetime | None:
     return (
         await session.execute(
             select(func.max(Review.created_at))
             .where(Review.tenant_id == tenant_id)
             .where(Review.deleted_at.is_(None))
+            .where(customer_reviews(include_flagged=True))
         )
     ).scalar_one_or_none()
 
 
-async def _sentiment_trend(
-    session: AsyncSession, tenant_id: UUID
-) -> SentimentTrend | None:
+async def _sentiment_trend(session: AsyncSession, tenant_id: UUID) -> SentimentTrend | None:
     """Son 30 gün vs önceki 30 gün pozitif oranı. İki pencere de
     ``review_date`` üzerinden; önceki pencere boşsa None (trend
     iddia etme)."""
@@ -274,9 +272,7 @@ async def _sentiment_trend(
         stmt = (
             select(
                 func.count().label("total"),
-                func.sum(
-                    case((Review.sentiment_label == "POZITIF", 1), else_=0)
-                ).label("pos"),
+                func.sum(case((Review.sentiment_label == "POZITIF", 1), else_=0)).label("pos"),
             )
             .where(Review.tenant_id == tenant_id)
             .where(Review.deleted_at.is_(None))
@@ -333,14 +329,13 @@ async def _top_problems(
                 .select_from(Review)
                 .outerjoin(
                     Category,
-                    (Category.code == Review.primary_category)
-                    & Category.tenant_id.is_(None),
+                    (Category.code == Review.primary_category) & Category.tenant_id.is_(None),
                 )
                 .where(Review.tenant_id == tenant_id)
                 .where(Review.deleted_at.is_(None))
                 .where(Review.quality_flag.is_(None))
                 .where(Review.sentiment_label == "NEGATIF")
-                .where(Review.primary_category != "belirsiz")
+                .where(Review.primary_category.not_in(("diger", "belirsiz")))
                 .group_by(Review.primary_category, Category.label_tr)
                 .order_by(func.count().desc())
                 .limit(take)
@@ -355,31 +350,31 @@ async def _top_problems(
         # Sample da aynı filtre setinden geçer — rakam filtreli,
         # alıntı filtresiz olursa satır kendi içinde çelişir.
         sample_rows = (
-            await session.execute(
-                scoped(
-                    select(Review.text)
-                    .where(Review.tenant_id == tenant_id)
-                    .where(Review.deleted_at.is_(None))
-                    .where(Review.quality_flag.is_(None))
-                    .where(Review.sentiment_label == "NEGATIF")
-                    .where(Review.primary_category == code)
-                    .where(func.length(Review.text) >= _QUOTE_MIN_CHARS)
-                    .order_by(Review.sentiment_score.asc())
-                    .limit(5)
+            (
+                await session.execute(
+                    scoped(
+                        select(Review.text)
+                        .where(Review.tenant_id == tenant_id)
+                        .where(Review.deleted_at.is_(None))
+                        .where(Review.quality_flag.is_(None))
+                        .where(Review.sentiment_label == "NEGATIF")
+                        .where(Review.primary_category == code)
+                        .where(func.length(Review.text) >= _QUOTE_MIN_CHARS)
+                        .order_by(Review.sentiment_score.asc())
+                        .limit(5)
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         sample_text: str | None = None
         for raw in sample_rows:
             cleaned = _clean_quote(raw)
             if len(cleaned) >= _QUOTE_MIN_CHARS:
                 sample_text = cleaned
                 break
-        share = (
-            round((int(count) / total_negative) * 100, 1)
-            if total_negative > 0
-            else 0.0
-        )
+        share = round((int(count) / total_negative) * 100, 1) if total_negative > 0 else 0.0
         problems.append(
             TopProblem(
                 code=code,
@@ -410,16 +405,10 @@ async def _voice_of_customer(
             )
         )
     ).all()
-    label_map: dict[str, str] = {
-        str(row[0]): str(row[1]) for row in label_rows
-    }
+    label_map: dict[str, str] = {str(row[0]): str(row[1]) for row in label_rows}
 
     async def _pick(label: str, order_desc: bool, take: int) -> list[CustomerQuote]:
-        order_col = (
-            Review.sentiment_score.desc()
-            if order_desc
-            else Review.sentiment_score.asc()
-        )
+        order_col = Review.sentiment_score.desc() if order_desc else Review.sentiment_score.asc()
         rows = (
             await session.execute(
                 scoped(
@@ -437,7 +426,7 @@ async def _voice_of_customer(
                     # 'belirsiz' alıntı kartında kategori chip'i olarak
                     # görünür — sınıflandırılamayan yorum yönetici
                     # vitrinine çıkmaz (Ana Sorunlar ile aynı ilke).
-                    .where(Review.primary_category != "belirsiz")
+                    .where(Review.primary_category.not_in(("diger", "belirsiz")))
                     .where(func.length(Review.text) >= _QUOTE_MIN_CHARS)
                     .order_by(order_col, Review.analyzed_at.desc())
                     .limit(10)
@@ -474,9 +463,7 @@ async def _voice_of_customer(
     return negatives + positives
 
 
-async def _latest_briefing(
-    session: AsyncSession, tenant_id: UUID
-) -> BriefingSnapshot | None:
+async def _latest_briefing(session: AsyncSession, tenant_id: UUID) -> BriefingSnapshot | None:
     row = (
         await session.execute(
             select(ExecutiveBriefing)
@@ -513,9 +500,7 @@ def _swot_items(raw: Any, take: int) -> list[SwotSnapshotItem]:
     return items
 
 
-async def _latest_swot(
-    session: AsyncSession, tenant_id: UUID
-) -> SwotSnapshot | None:
+async def _latest_swot(session: AsyncSession, tenant_id: UUID) -> SwotSnapshot | None:
     row = (
         await session.execute(
             select(StrategicReport)
@@ -536,8 +521,7 @@ async def _latest_swot(
             (
                 r
                 for r in recs
-                if isinstance(r, dict)
-                and str(r.get("priority", "")).lower() == "yüksek"
+                if isinstance(r, dict) and str(r.get("priority", "")).lower() == "yüksek"
             ),
             recs[0] if isinstance(recs[0], dict) else None,
         )
@@ -556,9 +540,7 @@ async def _latest_swot(
     )
 
 
-async def _latest_okr(
-    session: AsyncSession, tenant_id: UUID
-) -> OkrSnapshot | None:
+async def _latest_okr(session: AsyncSession, tenant_id: UUID) -> OkrSnapshot | None:
     row = (
         await session.execute(
             select(StrategicReport)
@@ -624,11 +606,7 @@ async def executive_overview(
     batch_job_id: UUID | None = None,
 ) -> ExecutiveOverviewResponse:
     tenant_id = _require_active_tenant(current)
-    filters_active = (
-        date_from is not None
-        or date_to is not None
-        or batch_job_id is not None
-    )
+    filters_active = date_from is not None or date_to is not None or batch_job_id is not None
     scoped = _make_scoped(date_from, date_to, batch_job_id)
     try:
         async with app_session.begin():
@@ -637,16 +615,13 @@ async def executive_overview(
             sentiment = await _sentiment_totals(app_session, tenant_id, scoped)
             # Trend sabit 30g/30g pencere üzerine tanımlı — filtreyle
             # semantiği çakışır; herhangi bir filtre aktifken None.
-            trend = (
-                None
-                if filters_active
-                else await _sentiment_trend(app_session, tenant_id)
-            )
+            trend = None if filters_active else await _sentiment_trend(app_session, tenant_id)
             # last_data_at bilerek filtresiz: "son 24 saatte yükleme
             # yok" kuralı tenant'ın tamamına bakar.
             last_data_at = await _last_data_at(app_session, tenant_id)
             top_problems = await _top_problems(
-                app_session, tenant_id,
+                app_session,
+                tenant_id,
                 total_negative=sentiment["NEGATIF"],
                 scoped=scoped,
             )

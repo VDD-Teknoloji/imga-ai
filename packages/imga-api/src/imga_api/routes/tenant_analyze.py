@@ -61,6 +61,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from imga_core import AnalysisPipeline, AnalysisResult
+from imga_core.categorizers.company_heuristic import resolve_perspective
 from imga_core.journey import normalize_journey_stage
 from imga_core.language_policy import has_arabic_script
 from imga_core.llm.unified_classifier import (
@@ -90,7 +91,10 @@ from imga_api.services.llm_audit_service import (
     LLMCallContext,
 )
 from imga_api.services.strategic_constants import terminology_directive
-from imga_api.workers.batch_analyzer import normalize_experience_type
+from imga_api.workers.batch_analyzer import (
+    _load_tenant_category_snapshot,
+    normalize_experience_type,
+)
 
 if TYPE_CHECKING:
     from imga_api.services.correction_store import CorrectedDecision, CorrectionExample
@@ -235,17 +239,9 @@ def _resolve_experience_and_perspective(
     correction_perspective = (
         correction_decision.perspective_code if correction_decision is not None else None
     )
-    perspective_override: tuple[str, str] | None = None
-    if correction_perspective is not None:
-        perspective_override = (
-            correction_perspective,
-            perspective_labels.get(correction_perspective, correction_perspective),
-        )
-    elif llm_perspective_code is not None and llm_perspective_code in perspective_labels:
-        perspective_override = (
-            llm_perspective_code,
-            perspective_labels[llm_perspective_code],
-        )
+    perspective_override = resolve_perspective(
+        perspective_labels, correction_perspective, llm_perspective_code
+    )
 
     experience_source = (
         correction_decision.experience_type
@@ -279,7 +275,7 @@ async def _build_manual_unified_context(
     """Tenant'ın aktif LLM anahtarı varsa birleşik motoru kurar
     (``batch_analyzer._build_unified_context`` ile aynı sözleşme,
     ``WorkerContext`` yerine tek bir ``AsyncSession`` üzerinden);
-    yoksa ``None`` — çağıran (route) klasik ``pipeline.analyze``'a
+    yoksa ``None`` — çağıran (route) klasik ``pipeline.analyze_batch_async``'e
     düşer.
 
     Batch'in aksine BERT yedeği burada asla bayrakla KAPATILMAZ: tek
@@ -292,7 +288,6 @@ async def _build_manual_unified_context(
     açık kısa bir transaction içinde çağrılır)."""
     from imga_api.workers.batch_analyzer import (
         _load_taxonomy_payload,
-        _load_tenant_category_snapshot,
         _unified_enabled,
         _unified_model_name,
     )
@@ -427,6 +422,7 @@ async def _classify_manual_analysis(
     few_shot: tuple[FewShotExample, ...],
     *,
     allow_classic: bool = True,
+    available_categories: list[str] | None = None,
 ) -> tuple[AnalysisResult, bool, str, str, str | None, str | None, str | None]:
     """Sınıflandırma: birleşik motor mevcutsa öncelik onun (few-shot
     enjeksiyonu YALNIZ bu yoldan mümkün — ``HybridClassifier``'ın
@@ -482,7 +478,7 @@ async def _classify_manual_analysis(
             )
         except Exception as exc:
             log.warning(
-                "manual analyze: unified classify failed; falling back " "to classic pipeline: %s",
+                "manual analyze: unified classify failed; falling back to classic pipeline: %s",
                 exc,
             )
     if (
@@ -494,7 +490,9 @@ async def _classify_manual_analysis(
             503,
             "MENA analizi tamamlanamadı. Çok dilli model/anahtar yapılandırmasını kontrol edin; Türkçe BERT yedeği kullanılmadı.",
         )
-    analysis = await asyncio.to_thread(pipeline.analyze, text)
+    (analysis,) = await pipeline.analyze_batch_async(
+        [text], available_categories=available_categories
+    )
     llm_used = (
         analysis.categorization is not None and analysis.categorization.llm_result is not None
     )
@@ -556,6 +554,11 @@ async def tenant_analyze(
         await bind_tenant(app_session, current)
 
         unified = await _build_manual_unified_context(app_session, tenant_id)
+        codes = (
+            unified.available_categories
+            if unified is not None
+            else (await _load_tenant_category_snapshot(app_session, tenant_id)).codes
+        )
         tenant_row = await app_session.get(Tenant, tenant_id)
         multilingual = (
             has_arabic_script(body.text)
@@ -579,6 +582,8 @@ async def tenant_analyze(
         from imga_api.services.correction_store import latest_exact_correction
 
         exact = await latest_exact_correction(app_session, tenant_id, text_hash)
+        if exact is not None and exact.category not in codes:
+            exact = None
         # Few-shot yalnız unified aktifken anlamlı — HybridClassifier'ın
         # klasik yolu few-shot desteklemiyor (bkz. rag-mimari.md §2).
         # Eski davranışla aynı kısa-devre: unified None ise bu sorgu
@@ -621,6 +626,8 @@ async def tenant_analyze(
                 semantic_examples = await nearest_corrections(app_session, tenant_id, vector)
             if exact is None:
                 semantic_decision = await semantic_override_lookup(app_session, tenant_id, vector)
+                if semantic_decision is not None and semantic_decision.category not in codes:
+                    semantic_decision = None
 
     from imga_api.services.correction_store import merge_few_shot
 
@@ -650,7 +657,12 @@ async def tenant_analyze(
         llm_experience_type,
         llm_journey_stage,
     ) = await _classify_manual_analysis(
-        body.text, pipeline, unified, few_shot, allow_classic=not multilingual
+        body.text,
+        pipeline,
+        unified,
+        few_shot,
+        allow_classic=not multilingual,
+        available_categories=codes,
     )
     classify_duration_ms = int((time.monotonic() - classify_started) * 1000)
 
@@ -684,13 +696,15 @@ async def tenant_analyze(
         # klasik yola düşüldüyse VE bir insan düzeltmesi perspective_
         # code taşıyorsa (etiketini göstermek için) tembel okunur —
         # eski davranışla birebir aynı koşul.
+        primary = analysis.categorization.primary if analysis.categorization else "belirsiz"
         perspective_labels: dict[str, str] = {}
         if unified is not None:
-            perspective_labels = unified.perspective_labels
+            perspective_labels = dict(unified.perspective_options.get(primary, []))
         elif correction_decision is not None and correction_decision.perspective_code is not None:
             from imga_api.workers.batch_analyzer import _load_taxonomy_payload
 
-            perspective_labels = (await _load_taxonomy_payload(app_session, tenant_id)).labels
+            snapshot = await _load_taxonomy_payload(app_session, tenant_id)
+            perspective_labels = dict(snapshot.perspective_options.get(primary, []))
 
         experience_type, perspective_override = _resolve_experience_and_perspective(
             correction_decision=correction_decision,

@@ -1,7 +1,7 @@
 import type { Route } from "@playwright/test";
 
 import type {
-  ApplyCategoriesRequest,
+  DecideCategorySetupRequest,
   CategorySetupResponse,
   SuggestCategoriesResponse,
 } from "@/hooks/use-onboarding";
@@ -66,16 +66,16 @@ interface Scenario {
 
 interface Calls {
   suggest: number;
-  apply: ApplyCategoriesRequest[];
-  decide: string[];
+  decide: DecideCategorySetupRequest[];
 }
 
 const test = base.extend<{
   openApp: (path: string, scenario?: Scenario) => Promise<Calls>;
 }>({
   openApp: async ({ context, page, auditOrigin }, provide) => {
+    const unexpected: string[] = [];
     await provide(async (path, { role = "tenant_admin", suggestStatus = 200 } = {}) => {
-      const calls: Calls = { suggest: 0, apply: [], decide: [] };
+      const calls: Calls = { suggest: 0, decide: [] };
       let decided: "applied" | "skipped" | null = null;
       const me: MeResponse = {
         user: {
@@ -105,6 +105,63 @@ const test = base.extend<{
       const setup = (): CategorySetupResponse => ({
         status: decided ?? "pending",
         can_decide: role === "tenant_admin",
+        categories: [
+          {
+            code: "kargo",
+            label_tr: "Kargo / Lojistik",
+            label_en: "Shipping",
+            is_global: true,
+            is_enabled: true,
+          },
+          {
+            code: "teknik_destek",
+            label_tr: "Teknik Destek",
+            label_en: null,
+            is_global: true,
+            is_enabled: true,
+          },
+          {
+            code: "urun",
+            label_tr: "Ürün",
+            label_en: "Product",
+            is_global: true,
+            is_enabled: true,
+          },
+          {
+            code: "diger",
+            label_tr: "Diğer",
+            label_en: "Other",
+            is_global: true,
+            is_enabled: true,
+          },
+        ],
+        subcategories: [
+          {
+            code: "teslimat",
+            label_tr: "Teslimat",
+            primary_category_code: "kargo",
+            is_active: true,
+          },
+          {
+            code: "baglanti",
+            label_tr: "Bağlantı",
+            primary_category_code: "teknik_destek",
+            is_active: true,
+          },
+          { code: "paket", label_tr: "Ambalaj", primary_category_code: "urun", is_active: true },
+          {
+            code: "genel_yorum",
+            label_tr: "Genel yorum",
+            primary_category_code: "diger",
+            is_active: true,
+          },
+          {
+            code: "baska_marka_konu_disi",
+            label_tr: "Başka marka ya da konu dışı",
+            primary_category_code: "diger",
+            is_active: true,
+          },
+        ],
         pending_batches: decided
           ? []
           : [
@@ -124,7 +181,7 @@ const test = base.extend<{
         if (path === "/auth/me") return route.fulfill({ json: me });
         if (path === "/tenants/me/onboarding/category-setup")
           return route.fulfill({ json: setup() });
-        if (path === "/tenants/me/onboarding/suggest-categories") {
+        if (path === "/tenants/me/onboarding/suggest-categories" && method === "POST") {
           calls.suggest += 1;
           if (suggestStatus !== 200)
             return route.fulfill({
@@ -133,27 +190,22 @@ const test = base.extend<{
             });
           return route.fulfill({ json: suggestion });
         }
-        if (path === "/tenants/me/onboarding/apply-categories") {
-          calls.apply.push(request.postDataJSON() as ApplyCategoriesRequest);
-          return route.fulfill({
-            status: 201,
-            json: {
-              created_categories: ["burs_sureci"],
-              created_taxonomies: [],
-              disabled_global_codes: ["kargo"],
-            },
-          });
-        }
-        if (path === "/tenants/me/onboarding/category-setup/decide") {
-          const outcome = (request.postDataJSON() as { outcome: "applied" | "skipped" }).outcome;
-          calls.decide.push(outcome);
-          decided = outcome;
-          return route.fulfill({ json: { status: outcome, released_batches: [JOB_ID] } });
+        if (path === "/tenants/me/onboarding/category-setup/decide" && method === "POST") {
+          const body = request.postDataJSON() as DecideCategorySetupRequest;
+          calls.decide.push(body);
+          decided = body.outcome;
+          return route.fulfill({ json: { status: decided, released_batches: [JOB_ID] } });
         }
         if (path === "/tenants/me/analyze/batch" && method === "GET")
           return route.fulfill({ json: { jobs: [job()], total: 1 } });
         if (path === `/tenants/me/analyze/batch/${JOB_ID}` && method === "GET")
           return route.fulfill({ json: job() });
+        if (path === `/tenants/me/analyze/batch/${JOB_ID}/progress` && method === "GET") {
+          return route.fulfill({
+            contentType: "text/event-stream",
+            body: `event: progress\ndata: ${JSON.stringify({ status: job().status })}\n\n`,
+          });
+        }
         if (path === "/tenants/me/categories")
           return route.fulfill({
             json: {
@@ -163,11 +215,13 @@ const test = base.extend<{
               ],
             },
           });
-        return route.fulfill({ status: 404, json: { detail: "not found" } });
+        unexpected.push(`${method} ${path}${url.search}`);
+        return route.fulfill({ status: 501, json: { detail: "Beklenmeyen istek" } });
       });
       await page.goto(`${auditOrigin}${path}`);
       return calls;
     });
+    expect(unexpected, "Beklenmeyen API istekleri").toEqual([]);
   },
 });
 
@@ -188,7 +242,7 @@ test.describe("ilk analiz kategori kapısı", () => {
     const calls = await openApp("/analyze/upload");
 
     await expect(page.getByText("Adım 3 — Kategoriler")).toBeVisible();
-    await expect(page.getByText("Burs Süreci")).toBeVisible();
+    await expect(page.getByText("Burs Süreci").first()).toBeVisible();
     await expect(page.getByText("yaklaşık %34")).toBeVisible();
     await expect(
       page.getByText("analiz bekleyen verinizden alınan 100 örnek mesaja"),
@@ -198,24 +252,67 @@ test.describe("ilk analiz kategori kapısı", () => {
     await expect(page.getByText("İlk analiz kategori onayı bekliyor")).toHaveCount(0);
     expect(calls.suggest).toBe(1);
 
-    await page.getByRole("button", { name: "Seçilenleri uygula ve analizi başlat (2)" }).click();
+    const other = page.getByRole("checkbox", { name: /Diğer/ });
+    await expect(other).toBeChecked();
+    await expect(other).toBeDisabled();
+    await expect(page.getByRole("checkbox", { name: /Kargo/ })).not.toBeChecked();
+    await page.getByRole("checkbox", { name: "Ürün" }).uncheck();
+    await expect(page.getByRole("checkbox", { name: "Ambalaj" })).toBeDisabled();
+    await page.getByRole("checkbox", { name: "Genel yorum" }).uncheck();
+    await page.getByLabel("Ana kategori adı").fill("Üyelik");
+    await page.getByLabel("Açıklama (isteğe bağlı)").fill("Üyelik işlemleri");
+    await page.getByRole("button", { name: "Ana kategori ekle" }).click();
+    await expect(page.getByLabel("Üst kategori")).toHaveValue("uyelik");
+    await page.getByLabel("Alt kategori adı").fill("Kayıt");
+    await page.getByRole("button", { name: "Alt kategori ekle" }).click();
+    await expect(page.getByText("4 ana kategori ve 3 alt kategori seçildi")).toBeVisible();
+    await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 10_000 });
+    for (const width of [1280, 375]) {
+      await page.setViewportSize({ width, height: width === 375 ? 2070 : 1450 });
+      await page.evaluate(() => document.fonts.ready);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
+      expect(
+        await page
+          .locator("fieldset")
+          .first()
+          .evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(1);
+      expect(
+        await page
+          .locator("main")
+          .last()
+          .evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(1);
+      await page.screenshot({
+        path: `test-results/category-gate-${width}.png`,
+        animations: "disabled",
+        fullPage: true,
+      });
+    }
+    await page.getByRole("button", { name: "Seçilenleri uygula ve analizi başlat" }).click();
 
     await expect(page.getByText("Adım 3 — İlerleme")).toBeVisible();
     await expect(page.getByText("Adım 3 — Kategoriler")).toHaveCount(0);
-    expect(calls.apply).toEqual([
+    expect(calls.decide).toEqual([
       {
-        top_categories: [
-          {
-            code: "burs_sureci",
-            label_tr: "Burs Süreci",
-            description: "Burs başvurusu ve sonucu.",
-          },
-        ],
-        subcategories: [],
-        disable_global_codes: ["kargo"],
+        outcome: "applied",
+        selection: {
+          enabled_category_codes: ["teknik_destek", "diger"],
+          active_subcategory_codes: ["baglanti", "baska_marka_konu_disi"],
+          top_categories: [
+            {
+              code: "burs_sureci",
+              label_tr: "Burs Süreci",
+              description: "Burs başvurusu ve sonucu.",
+            },
+            { code: "uyelik", label_tr: "Üyelik", description: "Üyelik işlemleri" },
+          ],
+          subcategories: [{ code: "kayit", label_tr: "Kayıt", primary_category_code: "uyelik" }],
+        },
       },
     ]);
-    expect(calls.decide).toEqual(["applied"]);
   });
 
   test("öneri üretilemezse varsayılan kategorilerle devam edilebilir", async ({
@@ -233,8 +330,7 @@ test.describe("ilk analiz kategori kapısı", () => {
     await page.getByRole("button", { name: "Varsayılan kategorilerle devam et" }).click();
 
     await expect(page.getByText("Adım 3 — İlerleme")).toBeVisible();
-    expect(calls.apply).toEqual([]);
-    expect(calls.decide).toEqual(["skipped"]);
+    expect(calls.decide).toEqual([{ outcome: "skipped" }]);
   });
 
   test("yönetici olmayan üye karar veremez, yalnız bilgilendirilir", async ({ page, openApp }) => {
@@ -261,11 +357,11 @@ test.describe("ilk analiz kategori kapısı", () => {
 
     await page.getByRole("button", { name: "Önerileri gör" }).click();
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByText("Burs Süreci")).toBeVisible();
+    await expect(dialog.getByText("Burs Süreci").first()).toBeVisible();
 
     await dialog.getByRole("button", { name: "Varsayılan kategorilerle devam et" }).click();
 
     await expect(page.getByText("İlk analiz kategori onayı bekliyor")).toHaveCount(0);
-    expect(calls.decide).toEqual(["skipped"]);
+    expect(calls.decide).toEqual([{ outcome: "skipped" }]);
   });
 });

@@ -27,6 +27,7 @@ pytest bu dosyayi konteyner suitinden kosar; beyaz liste
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -75,6 +76,8 @@ async def _seed_review(
     review_date: datetime | None = None,
     decision: ReviewDecision = ReviewDecision.SKIPPED_THRESHOLD,
     quality_flag: str | None = None,
+    perspective: str | None = None,
+    content_type: str | None = None,
     entered_by: str | None = None,
     source: str | None = None,
 ) -> UUID:
@@ -104,6 +107,8 @@ async def _seed_review(
             experience_type=experience_type,
             overrides_applied=overrides_applied,
             quality_flag=quality_flag,
+            company_perspective_code=perspective,
+            content_type=content_type,
             entered_by=entered_by,
             source=source,
         )
@@ -155,6 +160,8 @@ def _fake_unified(
     perspective: str | None = None,
     overrides: list[OverrideHit] | None = None,
     journey: str | None = "kullanim",
+    employee: bool = False,
+    question: bool = False,
 ) -> Any:
     """``AnalysisPipeline.analyze_batch_unified_async`` yerine gecen
     sahte.
@@ -191,6 +198,8 @@ def _fake_unified(
         return [
             AnalysisResult(
                 text=t,
+                employee_voice=employee,
+                genuine_question=question,
                 sentiment_label=sentiment_label,
                 sentiment_score=sentiment_score,
                 overrides_applied=list(overrides or []),
@@ -311,7 +320,7 @@ async def test_check_constraint_rejects_unknown_experience_value(
 async def test_global_category_descriptions_backfilled(
     admin_session: AsyncSession,
 ) -> None:
-    """0041 backfill'i: 9 global kategorinin tanimi dolu ve kod
+    """0041 ve 0059 backfill'i: global kategorilerin tanimi dolu ve kod
     tabanindaki CATEGORY_DESCRIPTIONS_TR ile ayni."""
     from imga_core.categories.taxonomy import CATEGORY_DESCRIPTIONS_TR
 
@@ -1247,6 +1256,10 @@ def test_rewritten_overrides_contract() -> None:
     assert result[2]["score"] == -0.6
     assert result[2]["matched_keywords"] == ["kargo"]
 
+    customer = {"layer": "customer_voice_override", "actor_user_id": str(uuid4())}
+    rewritten = _rewritten_overrides([customer], analysis, "m1")
+    assert _rewritten_overrides(rewritten, analysis, "m2").count(customer) == 1
+
     # NULL iz (0014 oncesi satir) — yalniz yeni isaret yazilir.
     bare = AnalysisResult(text="t", sentiment_label="NÖTR", sentiment_score=0.0)
     assert _rewritten_overrides(None, bare, "m") == [{"layer": "reanalysis", "detail": "m"}]
@@ -1406,6 +1419,178 @@ async def test_reanalysis_busts_caches_on_permanent_chunk_failure(
 # 4b. 2026-08-18 adversarial inceleme FX1 — quality_flag backfill +
 # duzeltme (correction_overrides) parity
 # ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("category", "employee", "question", "message", "decision"),
+    [
+        ("kargo", True, False, "Kuryenizim, mesai ücretim hâlâ ödenmedi.", "skipped_quality"),
+        ("diger", False, False, "Başka markada böyle rezalet olur mu?", "skipped_belirsiz"),
+        ("diger", False, True, "Bu konuda hangi Kurum yetkili", "skipped_belirsiz"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_manual_classifier_decisions(
+    batch_client: TestClient,
+    full_auto_tenant: tuple[User, UUID, str],
+    admin_session: AsyncSession,
+    mock_gemini_credential: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    category: str,
+    employee: bool,
+    question: bool,
+    message: str,
+    decision: str,
+) -> None:
+    from imga_core.pipeline import AnalysisPipeline
+
+    user, tid, pw = full_auto_tenant
+    await mock_gemini_credential(tid, "fake-key-for-unified-path-123")
+    _no_embeddings(monkeypatch)
+    monkeypatch.setattr(
+        AnalysisPipeline,
+        "analyze_batch_unified_async",
+        _fake_unified(category=category, employee=employee, question=question),
+    )
+    token = login_token(batch_client, user.email, pw, tid)
+    headers = {"Authorization": f"Bearer {token}"}
+    response = batch_client.post("/tenants/me/analyze", headers=headers, json={"text": message})
+    assert response.status_code == 200, response.text
+    assert response.json()["decision"] == decision
+    row = await _fetch_review(admin_session, UUID(response.json()["review_id"]))
+    assert row.tenant_id == tid
+    assert row.employee_voice is employee
+    assert row.quality_flag == ("employee" if employee else None)
+    assert row.ticket_id is None
+    assert row.content_type == ("question" if question else None)
+    if employee:
+        promotion = batch_client.post(
+            f"/tenants/me/reviews/{row.id}/create-ticket", headers=headers
+        )
+        assert promotion.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("auto_create", [True, False])
+async def test_batch_employee_voice_survives_duplicate_priority(
+    batch_client: TestClient,
+    full_auto_tenant: tuple[User, UUID, str],
+    admin_session: AsyncSession,
+    mock_gemini_credential: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    auto_create: bool,
+) -> None:
+    from imga_core.pipeline import AnalysisPipeline
+
+    from tests.batch_helpers import run_worker
+
+    user, tid, pw = full_auto_tenant
+    await mock_gemini_credential(tid, "fake-key-for-unified-path-123")
+    _no_embeddings(monkeypatch)
+    monkeypatch.setattr(
+        AnalysisPipeline, "analyze_batch_unified_async", _fake_unified(employee=True)
+    )
+    token = login_token(batch_client, user.email, pw, tid)
+    message = "Bu kadar uzun mesai olur mu?"
+    path = write_csv(tmp_path / "employee.csv", ["text"], [[message], [message]])
+    response = upload_csv(batch_client, token=token, path=path, auto_create_tickets=auto_create)
+    assert response.status_code == 201, response.text
+    job_id = UUID(response.json()["job_id"])
+    await run_worker(batch_client, job_id)
+    async with admin_session.begin():
+        rows = (
+            await admin_session.scalars(select(Review).where(Review.batch_job_id == job_id))
+        ).all()
+        assert sorted(row.quality_flag or "" for row in rows) == ["duplicate", "employee"]
+        assert all(row.tenant_id == tid and row.employee_voice for row in rows)
+        assert all(row.ticket_id is None and row.content_type is None for row in rows)
+        review_id = next(row.id for row in rows if row.quality_flag == "employee")
+        admin_session.expunge_all()
+
+    # The override belongs to this review only. The model continues to answer w=true.
+    headers = {"Authorization": f"Bearer {token}"}
+    url = f"/tenants/me/reviews/{review_id}"
+    marked = batch_client.post(url + "/mark-customer", headers=headers)
+    assert marked.status_code == 200, marked.text
+    assert marked.json()["quality_flag"] is None
+    for endpoint in (url + "/reanalyze", f"/tenants/me/analyze/batch/{job_id}/reanalyze"):
+        queued = batch_client.post(endpoint, headers=headers)
+        assert queued.status_code == 201, queued.text
+        assert queued.json()["total_rows"] == 1
+        await run_reanalysis_worker(batch_client, UUID(queued.json()["job_id"]))
+        updated = await _fetch_review(admin_session, review_id)
+        assert not updated.employee_voice and updated.quality_flag is None
+        trace = updated.overrides_applied or []
+        assert any(entry["layer"] == "reanalysis" for entry in trace)
+        assert [
+            entry["actor_user_id"] for entry in trace if entry["layer"] == "customer_voice_override"
+        ] == [str(user.id)]
+
+
+@pytest.mark.parametrize(
+    ("checkpoint", "total_rows", "candidates", "expected"),
+    [(0, 12, 12, 0), (4, 12, 12, 4), (4, 12, 10, 2), (4, 12, 8, 0), (4, 12, 14, 4)],
+)
+def test_reanalysis_resume_after_employees_leave_candidate_list(
+    checkpoint: int, total_rows: int, candidates: int, expected: int
+) -> None:
+    from imga_api.workers.reanalyzer import _resume_offset
+
+    assert (
+        _resume_offset(checkpoint=checkpoint, total_rows=total_rows, candidates=candidates)
+        == expected
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("previous_flag", [None, "duplicate"])
+async def test_reanalysis_clears_stale_perspective_and_rhetorical_question(
+    batch_client: TestClient,
+    semi_auto_tenant: tuple[User, UUID, str],
+    admin_session: AsyncSession,
+    mock_gemini_credential: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    previous_flag: str | None,
+) -> None:
+    from imga_core.pipeline import AnalysisPipeline
+
+    user, tid, pw = semi_auto_tenant
+    await mock_gemini_credential(tid, "fake-key-for-unified-path-123")
+    _no_embeddings(monkeypatch)
+    review_id = await _seed_review(
+        admin_session,
+        tenant_id=tid,
+        text_value="Kuryeyim, günlük on altı saat mesai olur mu?",
+        perspective="shipment_not_arrived",
+        content_type="question",
+        quality_flag=previous_flag,
+    )
+    monkeypatch.setattr(
+        AnalysisPipeline,
+        "analyze_batch_unified_async",
+        _fake_unified(category="diger", employee=True),
+    )
+    token = login_token(batch_client, user.email, pw, tid)
+    response = batch_client.post(
+        "/tenants/me/reviews/reanalyze-all", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert response.status_code == 201, response.text
+    await run_reanalysis_worker(batch_client, UUID(response.json()["job_id"]))
+    row = await _fetch_review(admin_session, review_id)
+    assert row.primary_category == "diger"
+    assert row.company_perspective_code is None
+    assert row.content_type is None
+    assert row.quality_flag == (previous_flag or "employee") and row.employee_voice
+    from imga_api.workers.reanalyzer import count_candidates
+
+    async with admin_session.begin():
+        assert (
+            await count_candidates(
+                admin_session, tenant_id=tid, source_batch_job_id=None, review_id=review_id
+            )
+            == 0
+        )
 
 
 @pytest.mark.asyncio
@@ -1573,7 +1758,7 @@ async def test_reanalysis_applies_correction_experience_and_perspective(
                 reason=None,
                 embedding=None,
                 new_experience="dijital",
-                new_perspective="insan_karari_kodu",
+                new_perspective="store_issues",
             )
         )
 
@@ -1597,7 +1782,7 @@ async def test_reanalysis_applies_correction_experience_and_perspective(
 
     row = await _fetch_review(admin_session, review_id)
     assert row.experience_type == "dijital"
-    assert row.company_perspective_code == "insan_karari_kodu"
+    assert row.company_perspective_code == "store_issues"
     # "Tamam" heuristigin normalde 'meaningless' damgalayacagi tek
     # tokenlik bir metin — duzeltme eslesmesi bunu None'a sabitler
     # (insan bu satiri gercek yorum saydi).

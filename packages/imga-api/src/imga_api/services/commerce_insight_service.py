@@ -37,6 +37,7 @@ from imga_api.services.llm_credentials import (
 )
 from imga_api.services.llm_provider_factory import build_structured_provider, resolve_model_name
 from imga_api.services.pii_mask import NAME_PLACEHOLDER, mask_pii
+from imga_api.services.review_scope import customer_reviews
 from imga_api.services.strategic_constants import (
     company_size_label,
     industry_label,
@@ -352,6 +353,7 @@ async def _render_report(
             Review.tenant_id == tenant_id,
             Review.id.in_(review_ids),
             Review.deleted_at.is_(None),
+            customer_reviews(),
         )
     )
     quotes = {
