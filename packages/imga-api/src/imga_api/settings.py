@@ -22,6 +22,10 @@ from imga_core.config import (
 )
 from pydantic import SecretStr
 
+DEFAULT_X_API_PRICE_PER_POST_USD = 0.005
+DEFAULT_X_DAILY_READ_LIMIT = 10_000
+DEFAULT_X_TRIAL_DAILY_READ_LIMIT = 2_000
+
 
 def _load_dotenv() -> None:
     """Load .env / .env.local from cwd into os.environ, shell wins."""
@@ -177,11 +181,10 @@ class Settings:
     # production→imga_live_, everything else→imga_stg_.
     token_pepper: str | None = None
     environment: str = "development"
-    # "Twitter'dan Çek" — twitterapi.io sunucu anahtarı. None → entegrasyon
-    # kapalı (/tenants/me/analyze/twitter-import 503 döner). Anahtar tenant'a
-    # değil sunucuya aittir; imga.ai pazarlama sitesinin TWITTERAPI_IO_KEY'i
-    # ile aynı hesaptan gelir.
-    twitterapi_io_key: str | None = None
+    x_api_bearer_token: str | None = field(default=None, repr=False)
+    x_api_price_per_post_usd: float = DEFAULT_X_API_PRICE_PER_POST_USD
+    x_daily_read_limit: int = DEFAULT_X_DAILY_READ_LIMIT
+    x_trial_daily_read_limit: int = DEFAULT_X_TRIAL_DAILY_READ_LIMIT
     source_messai_dsn: SecretStr | None = None
     source_asakai_dsn: SecretStr | None = None
     audit_runner_url: str = ""
@@ -194,6 +197,14 @@ class Settings:
     audits_dir: Path = Path("/var/imga/audits")
 
     def __post_init__(self) -> None:
+        if not isfinite(self.x_api_price_per_post_usd) or self.x_api_price_per_post_usd < 0:
+            raise ValueError("IMGA_X_API_PRICE_PER_POST_USD must be finite and non-negative")
+        for name, limit in (
+            ("IMGA_X_DAILY_READ_LIMIT", self.x_daily_read_limit),
+            ("IMGA_X_TRIAL_DAILY_READ_LIMIT", self.x_trial_daily_read_limit),
+        ):
+            if type(limit) is not int or limit < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
         if self.audit_max_minutes <= 0:
             raise ValueError("IMGA_AUDIT_MAX_MINUTES must be positive")
         if any(
@@ -337,7 +348,16 @@ class Settings:
             imga_api_trial_key=trial_key_raw,
             token_pepper=token_pepper_raw,
             environment=env_name,
-            twitterapi_io_key=os.environ.get("IMGA_TWITTERAPI_IO_KEY") or None,
+            x_api_bearer_token=os.environ.get("IMGA_X_API_BEARER_TOKEN", "").strip() or None,
+            x_api_price_per_post_usd=float(
+                os.environ.get("IMGA_X_API_PRICE_PER_POST_USD") or DEFAULT_X_API_PRICE_PER_POST_USD
+            ),
+            x_daily_read_limit=int(
+                os.environ.get("IMGA_X_DAILY_READ_LIMIT") or DEFAULT_X_DAILY_READ_LIMIT
+            ),
+            x_trial_daily_read_limit=int(
+                os.environ.get("IMGA_X_TRIAL_DAILY_READ_LIMIT") or DEFAULT_X_TRIAL_DAILY_READ_LIMIT
+            ),
             source_messai_dsn=_secret("IMGA_SOURCE_MESSAI_DSN"),
             source_asakai_dsn=_secret("IMGA_SOURCE_ASAKAI_DSN"),
             audit_runner_url=os.environ.get("IMGA_AUDIT_RUNNER_URL", "").strip(),

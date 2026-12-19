@@ -96,6 +96,12 @@ class Review(Base, TimestampMixin, SoftDeleteMixin):
             "connection_id",
             postgresql_where=text("connection_id IS NOT NULL"),
         ),
+        Index(
+            "ix_reviews_tenant_author_handle",
+            "tenant_id",
+            text("lower(author_handle)"),
+            postgresql_where=text("author_handle IS NOT NULL"),
+        ),
     )
 
     external_id: Mapped[str | None] = mapped_column(String(160))
@@ -268,12 +274,11 @@ class Review(Base, TimestampMixin, SoftDeleteMixin):
     content_type: Mapped[str | None] = mapped_column(Text(), nullable=True)
 
     # 2026-09-01 (migration 0049) — açık uçlu kaynak-özel metadata.
-    # İlk tüketici: tweet etkileşim sayaçları (like_count/retweet_count/
-    # reply_count/view_count — file_parser'ın otomatik tanıdığı CSV
-    # kolonlarından ya da twitterapi.io'dan gelir). Şema sabit değil;
-    # ileride başka kaynak türleri farklı anahtarlarla aynı kolona yazar.
+    # X etkileşim sayaçları üst düzeyde, yazar bilgisi ve metinden
+    # ayrılan hitaplar "x" altında tutulur.
     source_meta: Mapped[dict[str, object] | None] = mapped_column(JSONB(), nullable=True)
-    # Canonical tenant CRM ID, never inferred from a name or social handle.
+    author_handle: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # X için "x-@" + küçük harfli hesap adı.
     customer_external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     analysis_profile: Mapped[str | None] = mapped_column(String(16), nullable=True)
     analysis_language: Mapped[str | None] = mapped_column(String(16), nullable=True)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -51,6 +52,7 @@ from imga_api.services.intelligence_schemas import (
     ReviewSignals,
 )
 from imga_api.services.prd_service import export_markdown, interview, starter_document
+from imga_api.services.x_reviews import erased_x_identity, lock_x_reviews
 
 router = APIRouter(prefix="/tenants/me/intelligence", tags=["Company Intelligence"])
 _Reader = Depends(
@@ -67,8 +69,13 @@ def _tenant(current: CurrentUser) -> UUID:
     return current.active_tenant_id
 
 
-async def _lock_tenant(session: AsyncSession, current: CurrentUser) -> Tenant:
+async def _lock_tenant(
+    session: AsyncSession, current: CurrentUser, *, lock_x: bool = False
+) -> Tenant:
     await bind_tenant(session, current)
+    if lock_x:
+        # X writers acquire the advisory lock before touching tenant foreign keys.
+        await lock_x_reviews(session, _tenant(current))
     tenant = (
         await session.execute(select(Tenant).where(Tenant.id == _tenant(current)).with_for_update())
     ).scalar_one_or_none()
@@ -580,12 +587,13 @@ async def delete_customer(
     external_id: str, current: Annotated[CurrentUser, _Admin], session: Session
 ) -> None:
     async with session.begin():
-        await _lock_tenant(session, current)
+        is_x = re.fullmatch(r"x-@[A-Za-z0-9_]{1,64}", external_id) is not None
+        await _lock_tenant(session, current, lock_x=is_x)
         # Erase history via composite cascade and detach legacy review identities.
         await session.execute(
             update(Review)
             .where(Review.tenant_id == _tenant(current), Review.customer_external_id == external_id)
-            .values(customer_external_id=None)
+            .values(customer_external_id=None, **(erased_x_identity() if is_x else {}))
         )
         await session.execute(
             delete(CustomerAccount).where(

@@ -1,36 +1,4 @@
-"""twitterapi.io üzerinden tweet çekimi — "Twitter'dan Çek" entegrasyonu.
-
-imga.ai pazarlama sitesindeki trial akışının (site repo'su
-``src/lib/twitter.ts``) sunucu tarafı karşılığı: advanced_search
-sayfalı çekim + temizle/dedupe. Anahtar kelime çıkarımı (Gemini) bilerek
-yok — kullanıcı arama terimini kendisi verir; sorgu deterministik kalır.
-
-2026-08-26 — alaka filtresi. X araması terimi gönderi metninin yanı sıra
-YAZARIN ADINDA da eşler: "karaca" sorgusu Karaca soyadlı herkesin
-gönderisini getirdi (250'de ~15 marka yorumu). Kural: terim(lerden
-biri) gönderinin HAM metninde geçmeli ya da gönderi resmi hesaba
-yazılmış olmalı; aksi halde elenir (``filtered_out`` sayılır).
-
-2026-09-02 — KVKK: source_url anonimleştirme. Prodüksiyonda mevcut 677
-Twitter satırının TAMAMI ``reviews.source_url`` alanında yazar hesap
-adını taşıyor bulundu (``https://x.com/<handle>/status/<id>``) — "yazar
-kimliği hiçbir yerde kalıcı yazılmaz" kuralı ihlal ediliyordu; URL
-içindeki hesap adı da kimliktir. ``tweet_url_from_item`` bu yüzden ARTIK
-HER ZAMAN hesap adı içermeyen kanonik biçimi
-(``https://x.com/i/web/status/{id}``) üretir — ``item["url"]`` alanı
-doğrudan döndürülmez, yalnız id çıkarımı için okunur. Geçmiş satırlar
-``scripts/sql/2026-09-02-twitter-source-url-anonymize.sql`` ile tek
-seferlik geri dönüştürülür.
-
-2026-09-02 — #işbirliği/#reklam ön-filtresi + arka plan ilerlemesi.
-İşbirliği/reklam etiketli gönderiler (``is_collab_hashtag``) marka
-alaka hakemine hiç gitmeden elenir: bunlar zaten "marka hakkında"
-ama müşteri sesi değil (sponsorlu içerik), hakem parasını harcamaya
-değmez. Aynı değişiklikle ``fetch_tweets`` isteğe bağlı bir ``on_page``
-kancası aldı — çekim artık uzun sürebilen bir arka plan işinde
-(``workers/twitter_fetch.py``) koşuyor, kancasız hâliyle çağıran taraf
-tamamlanana kadar hiçbir ilerleme göremiyordu.
-"""
+"""X araması için terim, alaka ve içe aktarma kuralları."""
 
 from __future__ import annotations
 
@@ -38,24 +6,20 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime
-
-import httpx
+from contextlib import aclosing
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 from imga_api.services.smart_parser.base import normalize_header
+from imga_api.services.x_api import SearchProvider, TwitterFetchError, XPost, clean_tweet_text
+from imga_api.services.x_budget import ReadBudget
 
 _logger = logging.getLogger("imga-api.services.twitter_import")
 
-SEARCH_URL = "https://api.twitterapi.io/twitter/tweet/advanced_search"
-# twitterapi.io sayfa başına ~20 tweet döner; 1000 hedefi için 80 sayfa
-# üst sınır yeterli (pratikte sorgu çok daha erken tükenir).
-MAX_PAGES = 200
-PAGE_DELAY_SECONDS = 0.3
 MIN_TEXT_LENGTH = 5
 MIN_TERM_LENGTH = 2
 
-_URL_RE = re.compile(r"https?://\S+")
 _KNOWN_TLDS = (
     "com.tr",
     "net.tr",
@@ -85,54 +49,28 @@ _STRICT_URL_RE = re.compile(
     re.IGNORECASE,
 )
 _MENTION_RE = re.compile(r"@\w+")
-_LEADING_MENTIONS_RE = re.compile(r"^(?:@\w+\s+)+")
 _WS_RE = re.compile(r"\s+")
-# item["url"]'den id çıkarımı — KVKK: yalnız sayısal id alınır, hesap
-# adı (<anything> parçası) hiçbir zaman okunmaz/taşınmaz.
-_STATUS_ID_RE = re.compile(r"(?:x|twitter)\.com/[^/]+/status/(\d+)")
-
-# twitterapi.io tweet'in atılma anını Twitter'ın klasik biçiminde
-# döner ("Tue Dec 10 07:00:30 +0000 2024"). ISO da görülebiliyor, o
-# yüzden iki deneme.
-_TWITTER_DATE_FORMAT = "%a %b %d %H:%M:%S %z %Y"
-
-
-class TwitterFetchError(Exception):
-    """twitterapi.io'ya ilk sayfada bile ulaşılamadı (ağ / auth / kota)."""
 
 
 @dataclass(frozen=True, slots=True)
 class TwitterTweet:
-    """Tek tweet: temizlenmiş metin + atılma anı + kalıcı bağlantı.
-
-    ``created_at`` None ise tarih çözülemedi — batch pipeline yorumun
-    kendi tarihi olarak ingest anına düşer (yorum kaybolmaz). ``url``
-    gönderinin x.com bağlantısı (KVKK: her zaman hesap adı içermeyen
-    ``x.com/i/web/status/{id}`` biçimi — bkz. ``tweet_url_from_item``);
-    arşivde "Tweeti aç" düğmesi buna gider (bağlam olmadan alaka
-    anlaşılmıyordu)."""
-
     text: str
     created_at: datetime | None
     url: str | None = None
-    # Mention/URL atılmamış ham metin — yalnız AI alaka hakemi için
-    # (bkz. twitter_brand_service); CSV'ye / arşive İNMEZ.
     raw_text: str = ""
-    # Migration 0049 — etkileşim sayaçları (twitterapi.io: likeCount/
-    # retweetCount/replyCount/viewCount). Alan yoksa ya da sayıya
-    # çevrilemiyorsa None. KVKK: yazar kimliği (userName/name) buraya
-    # BİLEREK taşınmaz — bkz. modül docstring'i, fetch_tweets bu
-    # alanları yalnız alaka filtresi için geçici okur, hiçbir yerde
-    # kalıcı yazmaz.
     like_count: int | None = None
     retweet_count: int | None = None
     reply_count: int | None = None
     view_count: int | None = None
+    id: str = ""
+    author_handle: str | None = None
+    author_id: str | None = None
+    author_name: str | None = None
+    leading_mentions: list[str] = field(default_factory=list)
 
 
-# X gelişmiş arama sorgu uzunluğu ~512 karakterle sınırlı; plan
-# terimleri bunu aşarsa negatifler sondan düşürülür.
-MAX_QUERY_LENGTH = 500
+def read_bound(count: int) -> int:
+    return min(3 * count, 3000)
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,21 +78,48 @@ class TwitterFetchResult:
     tweets: list[TwitterTweet]
     fetched_total: int
     pages: int
-    # True → sayfalama bitti; istenen sayıya ulaşılamadıysa X'te bu
-    # sorgu için daha fazla Türkçe sonuç yok demektir.
     exhausted: bool
-    # Alaka filtresinin elediği gönderi sayısı (terim metinde yok ve
-    # resmi hesaba yazılmamış). Kullanıcıya "neden az geldi" bilgisi.
     filtered_out: int = 0
-    # #işbirliği/#reklam/#sponsor/#sponsorlu etiketli, alaka hakemine
-    # hiç gitmeden elenen gönderi sayısı (bkz. ``is_collab_hashtag``).
     excluded_collab: int = 0
-    # Tutulan gönderiler arasında en eski/en yeni atılma anı — "ne
-    # kadar geriye gidildi" sorusunun cevabı (arka plan ilerlemesi
-    # bunu ``on_page`` üzerinden zaten anlık gösterir; burada
-    # çekimin TAMAMI bittiğindeki son değer).
     oldest_tweet_at: datetime | None = None
     newest_tweet_at: datetime | None = None
+    provider: str = ""
+    endpoint: str = ""
+    query: str = ""
+    start_time: datetime | None = None
+    dropped: dict[str, int] = field(default_factory=dict)
+    bound_reached: bool = False
+    daily_limit_reached: bool = False
+    period_days: int = 90
+    provider_error: str | None = None
+    retry_at: datetime | None = None
+
+    def accounting(self, requested: int, accepted: int, price: float) -> dict[str, object]:
+        return {
+            "provider": self.provider,
+            "provider_error": self.provider_error,
+            "retry_at": self.retry_at.isoformat() if self.retry_at else None,
+            "endpoint": self.endpoint,
+            "query": self.query,
+            "start_time": self.start_time.isoformat() if self.start_time else None,
+            "requested": requested,
+            "pages": self.pages,
+            "fetched": self.fetched_total,
+            "dropped": {
+                **self.dropped,
+                "relevance": self.filtered_out,
+                "collab": self.excluded_collab,
+                "ai": len(self.tweets) - accepted,
+            },
+            "accepted": accepted,
+            "oldest_at": self.oldest_tweet_at.isoformat() if self.oldest_tweet_at else None,
+            "newest_at": self.newest_tweet_at.isoformat() if self.newest_tweet_at else None,
+            "estimated_cost_usd": float(Decimal(str(price)) * self.fetched_total),
+            "read_limit": read_bound(requested),
+            "bound_reached": self.bound_reached,
+            "daily_limit_reached": self.daily_limit_reached,
+            "period_days": self.period_days,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,24 +149,6 @@ class SearchTerms:
     negative: tuple[str, ...]
 
 
-def parse_tweet_created_at(raw: object) -> datetime | None:
-    """Tweet zaman damgasını UTC datetime'a çevir; olmuyorsa None."""
-    if raw is None:
-        return None
-    text = str(raw).strip()
-    if not text:
-        return None
-    try:
-        return datetime.strptime(text, _TWITTER_DATE_FORMAT).astimezone(UTC)
-    except ValueError:
-        pass
-    try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
-
-
 def parse_search_terms(raw: str) -> SearchTerms:
     """Virgülle ayrılmış terim alanını pozitif/negatif listelere böl.
 
@@ -225,7 +172,7 @@ def parse_search_terms(raw: str) -> SearchTerms:
 
 def _quote_term(term: str) -> str:
     # @hesap / #etiket X operatörüdür, tırnaklanmaz.
-    if term.startswith(("@", "#")) and " " not in term:
+    if re.fullmatch(r"[@#]\w+", term):
         return term
     return f'"{term}"'
 
@@ -338,16 +285,11 @@ def expand_root_term(term: str) -> list[str]:
 
 
 def build_search_query(term: str, exclude_handle: str | None) -> str:
-    """Site ile aynı sorgu dili: terim tırnaklı, Türkçe, RT'siz; resmi
-    hesap verilmişse onun kendi paylaşımları hariç (müşteri sesi değil).
-
-    Birden çok pozitif terim OR grubuna alınır, negatif terimler ``-``
-    ile düşülür. Tek terim → eski çıktıyla birebir aynı. Kök marka
-    adı (bkz. ``root_terms``) sorguya çıplak girmez; ekli biçimleri
-    girer — sorgu uzunluk sınırını aşarsa önce bitişik yazımlar, sonra
-    negatifler düşer."""
+    """Olumlu terimler tek OR grubunda, her dışlama ayrı bir operatör."""
     terms = parse_search_terms(term)
     handle = (exclude_handle or "").lstrip("@").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_]+", handle):
+        handle = ""
     roots = root_terms(terms.positive)
     positives: list[str] = []
     root_forms: list[str] = []
@@ -360,69 +302,10 @@ def build_search_query(term: str, exclude_handle: str | None) -> str:
         positives = [_quote_term(term.strip())]
     negatives = [f"-{_quote_term(t)}" for t in terms.negative]
     tail = [f"-from:{handle}"] if handle else []
-    tail.append("lang:tr -filter:retweets")
-
-    def _join(pos: list[str], negs: list[str]) -> str:
-        head = pos[0] if len(pos) == 1 else "(" + " OR ".join(pos) + ")"
-        return " ".join([head, *negs, *tail])
-
+    tail.append("lang:tr -is:retweet")
     all_pos = positives + root_forms
-    query = _join(all_pos, negatives)
-    # Sınır aşımı: önce kesme işaretsiz kök biçimleri (en az katkı),
-    # sonra negatifler; pozitif çekirdek asla düşmez.
-    while len(query) > MAX_QUERY_LENGTH and any(
-        f.startswith('"') and "'" not in f for f in root_forms
-    ):
-        idx = max(i for i, f in enumerate(root_forms) if f.startswith('"') and "'" not in f)
-        root_forms.pop(idx)
-        all_pos = positives + root_forms
-        query = _join(all_pos, negatives)
-    while len(query) > MAX_QUERY_LENGTH and negatives:
-        negatives.pop()
-        query = _join(all_pos, negatives)
-    return query
-
-
-def clean_tweet_text(raw: str) -> str:
-    """URL'leri ve baştaki @mention zincirini at, boşlukları normalize et."""
-    text = _URL_RE.sub("", raw)
-    text = _LEADING_MENTIONS_RE.sub("", text)
-    return _WS_RE.sub(" ", text).strip()
-
-
-def tweet_url_from_item(item: dict[str, object]) -> str | None:
-    """twitterapi.io öğesinden KVKK-uyumlu kalıcı bağlantı üretir.
-
-    Dönen bağlantı HER ZAMAN hesap adı içermeyen kanonik biçimdir:
-    ``https://x.com/i/web/status/{id}``. ``item["url"]`` (varsa
-    ``https://x.com/<handle>/status/<id>``) hiçbir zaman doğrudan
-    döndürülmez — yazar hesap adı da kimliktir. Önce ``id`` alanından
-    sayısal id denenir; o yoksa/sayısal değilse ``url``'den regex ile
-    id çıkarılır. İkisi de başarısızsa None (bağlantısız satır olarak
-    işlenir)."""
-    tweet_id = item.get("id")
-    if tweet_id is not None:
-        candidate = str(tweet_id).strip()
-        if candidate.isdigit():
-            return f"https://x.com/i/web/status/{candidate}"
-    url = item.get("url")
-    if isinstance(url, str):
-        match = _STATUS_ID_RE.search(url)
-        if match:
-            return f"https://x.com/i/web/status/{match.group(1)}"
-    return None
-
-
-def _coerce_engagement_count(raw: object) -> int | None:
-    """twitterapi.io sayaç alanını (likeCount vb.) tolerant biçimde
-    int'e çevirir; alan yok / negatif / sayıya çevrilemiyor -> None."""
-    if raw is None:
-        return None
-    try:
-        value = int(float(str(raw).strip()))
-    except (TypeError, ValueError):
-        return None
-    return value if value >= 0 else None
+    head = all_pos[0] if len(all_pos) == 1 else "(" + " OR ".join(all_pos) + ")"
+    return " ".join([head, *negatives, *tail])
 
 
 _HASHTAG_RE = re.compile(r"#(\w+)")
@@ -514,120 +397,133 @@ def tweet_matches_terms(
     return False
 
 
+def _drop_reason(
+    post: XPost,
+    seen: set[str],
+    existing: set[str],
+    terms: SearchTerms,
+    handle: str | None,
+    strict_match: bool,
+    full: bool,
+) -> str | None:
+    if not post.id:
+        return "invalid"
+    if post.id in seen:
+        return "duplicate"
+    seen.add(post.id)
+    if post.id in existing:
+        return "already_imported"
+    if post.is_retweet:
+        return "retweet"
+    if post.lang and post.lang != "tr":
+        return "language"
+    if is_collab_hashtag(post.text):
+        return "collab"
+    if not tweet_matches_terms(
+        post.text, terms, handle, in_reply_to=post.in_reply_to, strict_match=strict_match
+    ):
+        return "relevance"
+    if len(clean_tweet_text(post.text)) < MIN_TEXT_LENGTH:
+        return "too_short"
+    return "over_target" if full else None
+
+
 async def fetch_tweets(
     *,
-    api_key: str,
+    provider: SearchProvider,
     term: str,
     count: int,
+    period_days: int = 90,
     exclude_handle: str | None = None,
+    lookup_existing: Callable[[set[str]], Awaitable[set[str]]] | None = None,
     on_page: Callable[[TwitterFetchProgress], Awaitable[None]] | None = None,
-    max_pages: int = MAX_PAGES,
+    max_pages: int | None = None,
+    read_limit: int | None = None,
+    budget: ReadBudget | None = None,
     strict_match: bool = False,
     deadline: float | None = None,
 ) -> TwitterFetchResult:
-    """En yeni tweetlerden ``count`` temiz metin + tarih + bağlantı topla.
-
-    İlk sayfa hatası ``TwitterFetchError`` olarak yükselir; sonraki
-    sayfalardaki hatalar eldeki kısmi sonuçla sessizce döner (yarım
-    veri, sıfır veriden iyidir — batch pipeline gerisini halleder).
-    ``deadline`` olay döngüsünün saatindedir. Süre dolunca tamamlanan
-    sayfalar döner; ilk sayfa henüz alınmamışsa ``TimeoutError`` yükselir.
-    Sırayla iki filtre uygulanır: önce ``is_collab_hashtag``
-    (``excluded_collab``'a sayılır — işbirlikli/sponsorlu bir gönderi
-    marka hakkında olsa bile müşteri sesi değildir, alaka hakemine hiç
-    gitmez), sonra ``tweet_matches_terms`` (``filtered_out``). Bu sıra
-    bilerek böyle: sponsor etiketli AMA konu dışı bir gönderi
-    "sponsorlu" olarak sayılır — kullanıcıya daha eyleme dönüştürülebilir
-    sinyal budur.
-
-    ``on_page`` verilirse her sayfa sonunda (son sayfa dahil, uyku
-    öncesi) bir kez çağrılır — arka plan işinin ilerlemeyi Redis'e
-    yazabilmesi içindir (bkz. ``workers/twitter_fetch.py``). Kanca bir
-    istisna fırlatırsa çekim DURMAZ: loglanır ve yutulur — bu yalnız
-    bir UI ipucu, hiçbir zaman çekimi engellememeli.
-    """
+    """Hedefe ulaşılan sayfanın tamamı ücretli ve hesaba dahildir."""
     query = build_search_query(term, exclude_handle)
     terms = parse_search_terms(term)
-    if not terms.positive:
-        terms = SearchTerms(positive=(term.strip(),), negative=())
     tweets: list[TwitterTweet] = []
     seen: set[str] = set()
-    fetched_total = 0
-    filtered_out = 0
-    excluded_collab = 0
-    pages = 0
-    cursor = ""
-    exhausted = False
-    oldest_at: datetime | None = None
-    newest_at: datetime | None = None
-
-    budget = asyncio.timeout_at(deadline)
+    dropped = dict.fromkeys(
+        (
+            "already_imported",
+            "duplicate",
+            "retweet",
+            "language",
+            "collab",
+            "relevance",
+            "too_short",
+            "over_target",
+            "invalid",
+        ),
+        0,
+    )
+    fetched_total = pages = 0
+    oldest: datetime | None = None
+    newest: datetime | None = None
+    start_time = datetime.now(UTC).replace(microsecond=0) - timedelta(days=period_days)
+    provider_error: str | None = None
+    retry_at: datetime | None = None
+    timeout = asyncio.timeout_at(deadline)
+    search = provider.search(
+        query=query,
+        period_days=period_days,
+        budget=budget,
+        start_time=start_time,
+        read_limit=read_bound(count) if read_limit is None else min(read_limit, read_bound(count)),
+        page_size=count,
+    )
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(25.0)) as client, budget:
-            while len(tweets) < count and pages < max_pages:
-                if deadline is not None and asyncio.get_running_loop().time() >= deadline:
-                    if pages == 0:
-                        raise TimeoutError
-                    break
-                params: dict[str, str] = {"query": query, "queryType": "Latest"}
-                if cursor:
-                    params["cursor"] = cursor
-                try:
-                    resp = await client.get(
-                        SEARCH_URL, params=params, headers={"x-api-key": api_key}
-                    )
-                    resp.raise_for_status()
-                    payload = resp.json()
-                except (httpx.HTTPError, ValueError) as exc:
-                    if pages == 0:
-                        raise TwitterFetchError(str(exc)) from exc
-                    break
-
-                batch = payload.get("tweets") or []
-                fetched_total += len(batch)
-                for item in batch:
-                    raw_text = str(item.get("text") or "")
-                    if is_collab_hashtag(raw_text):
-                        excluded_collab += 1
-                        continue
-                    reply_to = item.get("inReplyToUsername")
-                    if not tweet_matches_terms(
-                        raw_text,
+        async with timeout, aclosing(search):
+            if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError
+            async for page in search:
+                existing = (
+                    await lookup_existing({post.id for post in page.posts if post.id})
+                    if lookup_existing
+                    else set()
+                )
+                pages += 1
+                fetched_total += len(page.posts)
+                for post in page.posts:
+                    if post.created_at is not None:
+                        if oldest is None or post.created_at < oldest:
+                            oldest = post.created_at
+                        if newest is None or post.created_at > newest:
+                            newest = post.created_at
+                    reason = _drop_reason(
+                        post,
+                        seen,
+                        existing,
                         terms,
                         exclude_handle,
-                        in_reply_to=str(reply_to) if reply_to else None,
-                        strict_match=strict_match,
-                    ):
-                        filtered_out += 1
+                        strict_match,
+                        len(tweets) >= count,
+                    )
+                    if reason:
+                        dropped[reason] += 1
                         continue
-                    cleaned = clean_tweet_text(raw_text)
-                    key = cleaned.lower()
-                    if len(cleaned) >= MIN_TEXT_LENGTH and key not in seen:
-                        seen.add(key)
-                        created_at = parse_tweet_created_at(
-                            item.get("createdAt") or item.get("created_at")
+                    tweets.append(
+                        TwitterTweet(
+                            id=post.id,
+                            text=clean_tweet_text(post.text),
+                            created_at=post.created_at,
+                            url=post.url,
+                            raw_text=_WS_RE.sub(" ", post.text).strip(),
+                            author_handle=post.author_handle,
+                            author_id=post.author_id,
+                            author_name=post.author_name,
+                            leading_mentions=post.leading_mentions,
+                            like_count=post.like_count,
+                            retweet_count=post.retweet_count,
+                            reply_count=post.reply_count,
+                            view_count=post.view_count,
                         )
-                        if created_at is not None:
-                            if oldest_at is None or created_at < oldest_at:
-                                oldest_at = created_at
-                            if newest_at is None or created_at > newest_at:
-                                newest_at = created_at
-                        tweets.append(
-                            TwitterTweet(
-                                text=cleaned,
-                                created_at=created_at,
-                                url=tweet_url_from_item(item),
-                                raw_text=_WS_RE.sub(" ", raw_text).strip(),
-                                like_count=_coerce_engagement_count(item.get("likeCount")),
-                                retweet_count=_coerce_engagement_count(item.get("retweetCount")),
-                                reply_count=_coerce_engagement_count(item.get("replyCount")),
-                                view_count=_coerce_engagement_count(item.get("viewCount")),
-                            )
-                        )
-                        if len(tweets) >= count:
-                            break
-                pages += 1
-
+                    )
                 if on_page is not None:
                     try:
                         await on_page(
@@ -635,33 +531,46 @@ async def fetch_tweets(
                                 pages_done=pages,
                                 fetched_total=fetched_total,
                                 tweets_found=len(tweets),
-                                filtered_out=filtered_out,
-                                excluded_collab=excluded_collab,
-                                oldest_tweet_at=oldest_at,
-                                newest_tweet_at=newest_at,
+                                filtered_out=dropped["relevance"],
+                                excluded_collab=dropped["collab"],
+                                oldest_tweet_at=oldest,
+                                newest_tweet_at=newest,
                             )
                         )
                     except Exception:
                         _logger.warning(
                             "twitter fetch: on_page hook failed (non-fatal)", exc_info=True
                         )
-
-                if not payload.get("has_next_page") or not payload.get("next_cursor"):
-                    exhausted = True
+                if len(tweets) >= count or (max_pages is not None and pages >= max_pages):
                     break
-                cursor = str(payload["next_cursor"])
-                await asyncio.sleep(PAGE_DELAY_SECONDS)
+    except TwitterFetchError as exc:
+        if pages == 0:
+            raise
+        # Önceki sayfalar ücretlendirildi. Kısmi sonuçla birlikte kesilme nedenini de sakla.
+        provider_error, retry_at = exc.code, exc.retry_at
     except TimeoutError:
-        if not budget.expired() or pages == 0:
+        if not timeout.expired() or pages == 0:
             raise
 
+    if not pages:
+        raise TwitterFetchError()
     return TwitterFetchResult(
+        provider_error="budget_unavailable" if page.budget_unavailable else provider_error,
+        daily_limit_reached=page.daily_limit_reached or provider_error == "daily_limit_reached",
+        period_days=period_days,
+        retry_at=retry_at,
         tweets=tweets,
         fetched_total=fetched_total,
         pages=pages,
-        exhausted=exhausted,
-        filtered_out=filtered_out,
-        excluded_collab=excluded_collab,
-        oldest_tweet_at=oldest_at,
-        newest_tweet_at=newest_at,
+        exhausted=page.exhausted,
+        filtered_out=dropped["relevance"],
+        excluded_collab=dropped["collab"],
+        oldest_tweet_at=oldest,
+        newest_tweet_at=newest,
+        dropped=dropped,
+        provider=page.provider,
+        endpoint=page.endpoint,
+        query=query,
+        start_time=start_time,
+        bound_reached=page.bound_reached,
     )

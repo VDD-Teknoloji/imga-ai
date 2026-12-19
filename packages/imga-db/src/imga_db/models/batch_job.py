@@ -70,18 +70,19 @@ class AnalyzeBatchJob(Base):
         ),
         UniqueConstraint("tenant_id", "connection_id", "id", name="uq_batch_connection_id"),
         Index(
-            "ix_batch_connection_id", "connection_id", postgresql_where=text("connection_id IS NOT NULL")
+            "ix_batch_connection_id",
+            "connection_id",
+            postgresql_where=text("connection_id IS NOT NULL"),
         ),
     )
 
     import_profile: Mapped[str | None] = mapped_column(String(32))
+    import_meta: Mapped[dict[str, object] | None] = mapped_column(JSONB(), nullable=True)
     connection_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("data_connections.id", name="fk_batch_connection", ondelete="SET NULL")
     )
 
-    id: Mapped[UUID] = mapped_column(
-        PG_UUID(as_uuid=True), primary_key=True, default=uuid4
-    )
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
     tenant_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("tenants.id", ondelete="CASCADE"),
@@ -105,50 +106,32 @@ class AnalyzeBatchJob(Base):
     file_path: Mapped[str] = mapped_column(String(512), nullable=False)
     text_column: Mapped[str] = mapped_column(String(64), nullable=False)
     source_column: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    auto_create_tickets: Mapped[bool] = mapped_column(
-        Boolean, default=False, nullable=False
-    )
+    auto_create_tickets: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     total_rows: Mapped[int] = mapped_column(Integer, nullable=False)
     processed_rows: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     succeeded_rows: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     failed_rows: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     tickets_created: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    duplicates_skipped: Mapped[int] = mapped_column(
-        Integer, default=0, nullable=False
-    )
+    duplicates_skipped: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     # First 100 row-level errors. Worker truncates beyond that —
     # past 100 errors, the failure rate itself is the signal, not the
     # individual row payloads.
-    error_summary: Mapped[list[dict[str, Any]]] = mapped_column(
-        JSONB, default=list, nullable=False
-    )
+    error_summary: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, nullable=False)
 
-    started_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    completed_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    cancelled_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     # Sprint 8.3.5. NPS auto-detection results, populated by the worker
     # at job start (detected_nps_column) and incremented as rows persist
     # (rows_with_nps). NULL detected_nps_column == "no recognizable NPS
     # header in the upload"; rows_with_nps stays at 0 when no column
     # was detected and counts NPS-bearing rows otherwise.
-    detected_nps_column: Mapped[str | None] = mapped_column(
-        String(64), nullable=True
-    )
-    rows_with_nps: Mapped[int] = mapped_column(
-        Integer, default=0, nullable=False
-    )
+    detected_nps_column: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rows_with_nps: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     # Sprint 9.0 — recovery + retry. last_checkpoint_row advances on
     # every chunk commit so a worker restart can resume from the next
@@ -156,15 +139,9 @@ class AnalyzeBatchJob(Base):
     # operator-initiated retries from /batches/{id}/retry. last_error
     # is the human-readable failure message (job-level summary
     # complementing error_summary's per-row entries).
-    last_checkpoint_row: Mapped[int] = mapped_column(
-        Integer, default=0, nullable=False
-    )
-    retry_count: Mapped[int] = mapped_column(
-        Integer, default=0, nullable=False
-    )
-    last_error: Mapped[str | None] = mapped_column(
-        String(2048), nullable=True
-    )
+    last_checkpoint_row: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(String(2048), nullable=True)
 
     # Sprint 9.0.5-A — arq worker handle. ``worker_job_id`` is the
     # arq-side enqueue id (non-null once the route enqueued the job;
@@ -172,38 +149,24 @@ class AnalyzeBatchJob(Base):
     # use). ``queued_at`` separates "row created" from "queued for
     # work" so a route crash between create + enqueue leaves a
     # consistent QUEUED row that an operator can re-submit.
-    worker_job_id: Mapped[str | None] = mapped_column(
-        String(64), nullable=True
-    )
-    queued_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    worker_job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # 2026-08-18 (migration 0042) — veri kalitesi sayaçları. Worker her
     # bayrak türünü ayrı sayar (quality_flag'e göre); toplamı
     # succeeded_rows'un ALT KÜMESİ — flag'li satırlar da Review olarak
     # yazılır (failed_rows'a değil buraya gider). Kalite raporu
     # endpoint'i bu dört sayaç + quality_summary'yi okur.
-    quality_duplicate_rows: Mapped[int] = mapped_column(
-        Integer, default=0, nullable=False
-    )
-    quality_empty_rows: Mapped[int] = mapped_column(
-        Integer, default=0, nullable=False
-    )
-    quality_informational_rows: Mapped[int] = mapped_column(
-        Integer, default=0, nullable=False
-    )
-    quality_meaningless_rows: Mapped[int] = mapped_column(
-        Integer, default=0, nullable=False
-    )
+    quality_duplicate_rows: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    quality_empty_rows: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    quality_informational_rows: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    quality_meaningless_rows: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     # Kalite raporu — TEK cached LLM özeti (neden tekrar/boş, öneriler)
     # + en çok tekrarlanan metinler/çalışan bazlı kırılım istatistiği.
     # NULL = rapor henüz üretilmedi (job kalite bayrağı taşımıyor ya da
     # özet endpoint'i hiç çağrılmadı).
-    quality_summary: Mapped[dict[str, Any] | None] = mapped_column(
-        JSONB, nullable=True
-    )
+    quality_summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
     # 2026-08-20 (migration 0044) — kullanıcının Step-2'de elle seçtiği
     # tarih kolonu başlığı (``text_column``/``source_column`` ile aynı

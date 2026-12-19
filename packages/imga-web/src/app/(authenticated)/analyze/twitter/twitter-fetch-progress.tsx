@@ -17,6 +17,7 @@ import { CircleAlert, Clock, Hourglass, Radar, RotateCw } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { XImportSummary } from "@/components/batch/x-import-summary";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,6 +30,7 @@ import {
 } from "@/hooks/use-twitter-fetch";
 import { ApiError } from "@/lib/api-client";
 import { useTranslation } from "@/lib/i18n/use-translation";
+import { formatXProviderError } from "@/lib/x-import";
 
 function formatElapsed(ms: number): string {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
@@ -56,9 +58,11 @@ function buildFailedMessage(
   data: TwitterFetchJobStatusResponse,
   term: string | null,
   t: (key: string, vars?: Record<string, string | number>) => string,
+  locale: string,
 ): string {
   switch (data.error) {
     case "no_results":
+      if (data.import_meta) return t("analyze.twitter.noneAccepted");
       return t("analyze.twitter.noResultsError", {
         term: term ?? "—",
         fetched: data.fetched_total,
@@ -66,12 +70,10 @@ function buildFailedMessage(
       });
     case "no_relevant_results":
       return t("analyze.twitter.noRelevantError", {
-        found: data.kept_after_filter ?? data.tweets_found,
+        found: data.tweets_found,
       });
-    case "fetch_failed":
-    case "internal_error":
     default:
-      return t("analyze.twitter.failed");
+      return formatXProviderError(data.error, data.retry_at, locale, t);
   }
 }
 
@@ -180,9 +182,13 @@ export function TwitterFetchProgressCard({ jobId, onContinue, onRetry }: Props) 
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <p className="text-sm text-red-600 dark:text-red-400">
-            {buildFailedMessage(data, memo?.term ?? null, t)}
-          </p>
+          {(!data.import_meta?.provider_error ||
+            data.import_meta.provider_error !== data.error) && (
+            <p className="text-sm text-red-600 dark:text-red-400">
+              {buildFailedMessage(data, memo?.term ?? null, t, locale)}
+            </p>
+          )}
+          {data.import_meta && <XImportSummary meta={data.import_meta} />}
           <Button variant="outline" type="button" onClick={onRetry}>
             <RotateCw className="size-4" aria-hidden />
             {t("common.retry")}
@@ -205,9 +211,18 @@ export function TwitterFetchProgressCard({ jobId, onContinue, onRetry }: Props) 
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <p className="text-sm">
-            {buildTwitterImportSummary(data, memo?.relevanceCheckRequested ?? true, t)}
-          </p>
+          {data.import_meta ? (
+            <>
+              <XImportSummary meta={data.import_meta} />
+              {data.ai_check_skipped && (memo?.relevanceCheckRequested ?? true) && (
+                <p className="text-sm">{t("analyze.twitter.aiSkippedNote")}</p>
+              )}
+            </>
+          ) : (
+            <p className="text-sm">
+              {buildTwitterImportSummary(data, memo?.relevanceCheckRequested ?? true, t, locale)}
+            </p>
+          )}
           <Button type="button" onClick={onContinue}>
             {t("analyze.twitter.continueToUpload")}
           </Button>

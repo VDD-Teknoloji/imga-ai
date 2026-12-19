@@ -11,14 +11,12 @@ import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 
 import { OverrideChip, ruleLayerHits } from "@/components/reviews/override-display";
+import { ReviewText } from "@/components/reviews/review-customer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useReviewDetail } from "@/hooks/use-reviews";
 import { useTranslation } from "@/lib/i18n/use-translation";
-import {
-  type OverrideLayer,
-  OVERRIDE_LAYER_LABELS_TR,
-} from "@/lib/types";
+import { type OverrideLayer, OVERRIDE_LAYER_LABELS_TR } from "@/lib/types";
 
 export function LinkedReviewSection({ reviewId }: { reviewId: string | null }) {
   const { t } = useTranslation();
@@ -46,8 +44,8 @@ export function LinkedReviewSection({ reviewId }: { reviewId: string | null }) {
         <h2 className="text-sm font-semibold">{t("tickets.linkedReview.title")}</h2>
         <OverrideChip count={hits.length} />
       </header>
-      <p className="text-muted-foreground line-clamp-2 text-xs">
-        {review.data.text}
+      <p className="line-clamp-2 text-xs [overflow-wrap:anywhere]">
+        <ReviewText review={review.data} />
       </p>
       {labels.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
@@ -61,7 +59,7 @@ export function LinkedReviewSection({ reviewId }: { reviewId: string | null }) {
       <Button
         variant="outline"
         size="sm"
-        className="self-start gap-1"
+        className="gap-1 self-start"
         render={<Link href={`/reviews/${review.data.id}`} />}
       >
         {t("tickets.linkedReview.viewDetail")}

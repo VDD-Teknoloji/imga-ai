@@ -64,7 +64,7 @@ export const intelligence: Bundle = {
     "intel.stageDistribution": "Aşama dağılımı (30 gün)",
     "intel.noLinkedReviews": "Bağlı yorum yok",
     "intel.linkHint":
-      "Yorumları müşteriye bağlamak için yükleme dosyasına customer_id kolonu ekleyin ya da manuel analizde müşteri kimliği girin. Twitter gönderileri yazar kimliği taşımaz.",
+      "Yorumları müşteriye bağlamak için yükleme dosyasına customer_id kolonu ekleyin ya da manuel analizde müşteri kimliği girin. X gönderileriyle birlikte kaydedilen kullanıcı adı, aynı müşterinin yorumlarını bir araya getirir.",
     "intel.loading": "Yükleniyor...",
     "intel.save": "Taslağı kaydet",
     "intel.publish": "Onayla ve yayınla",
@@ -182,6 +182,8 @@ export const intelligence: Bundle = {
     "intel.older": "Önceki sürümler",
     "intel.deleteConfirm":
       "Müşteri ve gözlem geçmişi silinsin mi? Yorumlar korunur, müşteri bağlantısı kaldırılır.",
+    "intel.deleteXConfirm":
+      "Müşteri ve gözlem geçmişi silinsin mi? Yorumlar korunur. Gizli yorumlar dahil, X yazar bilgileri ve müşteri bağlantısı kaldırılır. Yazar tamamlama işlemi bu bilgileri geri getirmez.",
     "intel.discard": "Kaydedilmemiş değişiklikler silinsin mi?",
     "intel.capacity": "Müşteri kapasitesi",
     "intel.imported": "İçe aktarılan müşteri",
@@ -264,7 +266,7 @@ export const intelligence: Bundle = {
     "intel.stageDistribution": "Stage distribution (30 days)",
     "intel.noLinkedReviews": "No linked reviews",
     "intel.linkHint":
-      "To link reviews to a customer add a customer_id column to the upload file or enter the customer ID in manual analysis. Twitter posts carry no author identity.",
+      "To link reviews to a customer, add a customer_id column to the upload file or enter the customer ID in manual analysis. The handle stored with each X post links reviews from the same account.",
     "intel.loading": "Loading...",
     "intel.save": "Save draft",
     "intel.publish": "Approve and publish",
@@ -382,6 +384,8 @@ export const intelligence: Bundle = {
     "intel.older": "Older revisions",
     "intel.deleteConfirm":
       "Delete this customer and observation history? Reviews remain, without the customer link.",
+    "intel.deleteXConfirm":
+      "Delete this customer and observation history? Reviews remain. X author fields and the customer link will be cleared, including on hidden reviews. Author backfill will skip those reviews.",
     "intel.discard": "Discard unsaved changes?",
     "intel.capacity": "Customer capacity",
     "intel.imported": "Imported customers",

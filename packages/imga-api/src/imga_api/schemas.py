@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from imga_core import AnalysisResult
 from pydantic import BaseModel, ConfigDict, Field
+
+XAuthorHandle = Annotated[str, Field(pattern=r"^@?[A-Za-z0-9_]{1,64}$")]
 
 
 class AnalyzeRequest(BaseModel):

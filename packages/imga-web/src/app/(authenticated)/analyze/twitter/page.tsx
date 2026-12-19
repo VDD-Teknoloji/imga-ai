@@ -8,10 +8,9 @@
 // job_id URL'e yazılır (?job=, url-state-patterns.md — F5/geri-tuşu/
 // deep-link'te ilerleme kaybolmasın) ve TwitterFetchProgressCard onu
 // 2 sn'de bir poll'lar. İş bitince (canlı geçiş) toast + /analyze/
-// upload'a yönlendirme — useActiveBatchJob oradaki normal batch
-// ilerlemesine kendiliğinden bağlanır, tıpkı eski akışta olduğu gibi.
-// Form tek-atımlık taslak state'tir (filtre/sekme değil); job_id'nin
-// aksine URL paramı GEREKTİRMEZ.
+// upload'a yönlendirme — hızlı biten ya da eşzamanlı çalışan işlerde
+// doğru sonucu göstermek için batch_job_id de taşınır.
+// Dönem ve job_id URL'de, kalan form alanları taslak state'te tutulur.
 //
 // 2026-08-26 — iki AI adımı (bkz. api services/twitter_brand_service):
 // "AI ile anahtar kelimeleri çıkar" marka + kurum profilinden include/
@@ -51,17 +50,27 @@ import {
   clearTwitterFetchJobMemo,
   readTwitterFetchJobMemo,
   useTwitterFetchJobStatus,
+  useTwitterImportConfig,
   useTwitterImportSubmitMutation,
   writeTwitterFetchJobMemo,
+  xImportError,
   type TwitterFetchJobStatus,
 } from "@/hooks/use-twitter-fetch";
 import { ApiError } from "@/lib/api-client";
 import { useAuthStore } from "@/lib/auth-store";
 import { useTranslation } from "@/lib/i18n/use-translation";
+import {
+  estimateXImport,
+  formatXProviderError,
+  readXPeriod,
+  X_MIN_READS,
+  X_PERIODS,
+  xImportResultUrl,
+} from "@/lib/x-import";
 
 import { TwitterFetchProgressCard } from "./twitter-fetch-progress";
 
-const COUNT_OPTIONS = ["100", "250", "500", "1000"] as const;
+const COUNT_OPTIONS = ["100", "200", "250", "500", "1000"] as const;
 
 export default function TwitterImportPage() {
   return (
@@ -96,6 +105,7 @@ function TwitterImportPageInner() {
   const [brand, setBrand] = useState(activeContext?.tenant_name ?? "");
   const [term, setTerm] = useState("");
   const [count, setCount] = useState<string>("250");
+  const [period, setPeriod] = useState(() => readXPeriod(searchParams.get("period_days")));
   const [excludeHandle, setExcludeHandle] = useState("");
   const [relevanceCheck, setRelevanceCheck] = useState(true);
   const [plan, setPlan] = useState<TwitterPlanResult | null>(null);
@@ -110,8 +120,34 @@ function TwitterImportPageInner() {
     // INTENT: URL kaynak-doğru; back/forward/F5/deep-link senkronu.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setJobId((prev) => (prev === fromUrl ? prev : fromUrl));
+    setPeriod(readXPeriod(searchParams.get("period_days")));
   }, [searchParams]);
 
+  function changePeriod(value: string | null) {
+    if (!value) return;
+    const days = readXPeriod(value);
+    setPeriod(days);
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("period_days", String(days));
+    router.push(`${pathname}?${params.toString()}`, { scroll: false });
+  }
+
+  const config = useTwitterImportConfig(!jobId);
+  const budget = config.isError ? undefined : config.data;
+  const canStart = budget?.configured && budget.daily_remaining >= X_MIN_READS;
+  let formError = xImportError(importMutation.error);
+  if (budget && !budget.configured) {
+    formError = { code: "token_missing", retryAt: null };
+  } else if (budget && budget.daily_remaining < X_MIN_READS) {
+    formError = { code: "daily_limit_reached", retryAt: budget.reset_at };
+  } else if (
+    budget &&
+    formError?.code === "daily_limit_reached" &&
+    formError.retryAt &&
+    Date.parse(formError.retryAt) < Date.parse(budget.reset_at)
+  ) {
+    formError = null;
+  }
   const jobStatus = useTwitterFetchJobStatus(jobId);
 
   // Canlı "done" geçişini yalnız BİR KEZ işler (toast + yönlendirme).
@@ -141,17 +177,17 @@ function TwitterImportPageInner() {
     // twitter-fetch-progress.tsx'in "done" dalıyla aynı desen).
     const relevanceCheckRequested =
       readTwitterFetchJobMemo(jobId)?.relevanceCheckRequested ?? relevanceCheck;
-    toast.success(buildTwitterImportSummary(data, relevanceCheckRequested, t));
+    toast.success(buildTwitterImportSummary(data, relevanceCheckRequested, t, locale));
     clearTwitterFetchJobMemo(jobId);
     void queryClient.invalidateQueries({ queryKey: ["batch-active"] });
     void queryClient.invalidateQueries({ queryKey: ["batch-history"] });
-    router.push("/analyze/upload");
+    router.push(xImportResultUrl(data.batch_job_id), { scroll: false });
     // INTENT: `t` her render'da yeni referans (useTranslation memoize
     // etmiyor) — dep listesine eklemek effect'i her render'da yeniden
     // koşturur; handledDoneRef zaten tek-seferlik uygulamayı garanti
     // ediyor, bu yüzden bilinçli olarak dışarıda bırakıldı.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jobId, jobStatus.data, relevanceCheck, queryClient, router]);
+  }, [jobId, jobStatus.data, relevanceCheck, queryClient, router, locale]);
 
   function handlePlan() {
     const trimmed = brand.trim();
@@ -185,6 +221,7 @@ function TwitterImportPageInner() {
 
   function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (!canStart || importMutation.isPending) return;
     const trimmed = term.trim();
     if (trimmed.length < 2) {
       toast.error(t("analyze.twitter.termRequired"));
@@ -194,6 +231,7 @@ function TwitterImportPageInner() {
       {
         term: trimmed,
         count: Number(count),
+        periodDays: period,
         excludeHandle: excludeHandle.trim() || undefined,
         brandSummary: plan?.brand_summary || undefined,
         relevanceCheck,
@@ -214,10 +252,10 @@ function TwitterImportPageInner() {
           router.push(`${pathname}?${params.toString()}`, { scroll: false });
         },
         onError: (err) => {
-          if (err instanceof ApiError && err.status === 503) {
-            toast.error(t("analyze.twitter.notConfigured"));
+          if (xImportError(err)) {
+            void config.refetch();
           } else if (err instanceof ApiError) {
-            toast.error(err.detail);
+            toast.error(err.status === 503 ? t("analyze.twitter.failed") : err.detail);
           } else {
             toast.error(t("analyze.twitter.failed"));
           }
@@ -243,7 +281,7 @@ function TwitterImportPageInner() {
   // gösterir (bkz. yukarıdaki prevStatusRef notu).
   function handleContinue() {
     if (jobId) clearTwitterFetchJobMemo(jobId);
-    router.push("/analyze/upload");
+    router.push(xImportResultUrl(jobStatus.data?.batch_job_id), { scroll: false });
   }
 
   const pending = importMutation.isPending;
@@ -421,18 +459,34 @@ function TwitterImportPageInner() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="twitter-relevance">{t("analyze.twitter.relevanceLabel")}</Label>
-                  <div className="flex items-center gap-3 pt-1.5">
-                    <Switch
-                      id="twitter-relevance"
-                      checked={relevanceCheck}
-                      onCheckedChange={(checked) => setRelevanceCheck(checked)}
-                      disabled={pending}
-                    />
-                    <p className="text-muted-foreground text-xs">
-                      {t("analyze.twitter.relevanceHelp")}
-                    </p>
-                  </div>
+                  <Label htmlFor="twitter-period">{t("analyze.twitter.periodLabel")}</Label>
+                  <Select value={String(period)} onValueChange={changePeriod}>
+                    <SelectTrigger id="twitter-period" disabled={pending}>
+                      <SelectValue>{t(`analyze.twitter.period.${period}`)}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {X_PERIODS.map((days) => (
+                        <SelectItem key={days} value={String(days)}>
+                          {t(`analyze.twitter.period.${days}`)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="twitter-relevance">{t("analyze.twitter.relevanceLabel")}</Label>
+                <div className="flex items-center gap-3 pt-1.5">
+                  <Switch
+                    id="twitter-relevance"
+                    checked={relevanceCheck}
+                    onCheckedChange={(checked) => setRelevanceCheck(checked)}
+                    disabled={pending}
+                  />
+                  <p className="text-muted-foreground text-xs">
+                    {t("analyze.twitter.relevanceHelp")}
+                  </p>
                 </div>
               </div>
 
@@ -443,9 +497,56 @@ function TwitterImportPageInner() {
                 {t("analyze.twitter.info")}
               </div>
 
+              <div aria-live="polite" className="text-sm font-medium">
+                {budget ? (
+                  <>
+                    <p>
+                      {t(
+                        "analyze.twitter.costGuard",
+                        estimateXImport(
+                          Number(count),
+                          budget.price_per_post_usd,
+                          locale,
+                          budget.daily_remaining,
+                        ),
+                      )}
+                    </p>
+                    <p className="text-muted-foreground text-sm font-normal">
+                      {t(
+                        budget.daily_remaining < X_MIN_READS
+                          ? "analyze.twitter.dailyInsufficient"
+                          : "analyze.twitter.dailyRemaining",
+                        {
+                          remaining: budget.daily_remaining.toLocaleString(locale),
+                          minimum: X_MIN_READS,
+                        },
+                      )}
+                    </p>
+                    {formError && (
+                      <p className="text-destructive" role="alert">
+                        {formatXProviderError(formError.code, formError.retryAt, locale, t)}
+                      </p>
+                    )}
+                  </>
+                ) : config.isError ? (
+                  <>
+                    {xImportError(config.error)?.code === "budget_unavailable"
+                      ? t("analyze.twitter.budgetUnavailable")
+                      : t("analyze.twitter.configFailed")}
+                    <Button type="button" variant="link" onClick={() => void config.refetch()}>
+                      {t("common.retry")}
+                    </Button>
+                  </>
+                ) : (
+                  t("common.loading")
+                )}
+              </div>
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-muted-foreground text-xs">{t("analyze.twitter.durationHint")}</p>
-                <Button type="submit" disabled={pending || planning || term.trim().length < 2}>
+                <Button
+                  type="submit"
+                  disabled={!canStart || pending || planning || term.trim().length < 2}
+                >
                   {pending ? (
                     <>
                       <Loader2 className="size-4 animate-spin" aria-hidden />

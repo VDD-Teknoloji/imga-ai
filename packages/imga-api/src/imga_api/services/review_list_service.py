@@ -16,7 +16,7 @@ from imga_core.journey import JOURNEY_STAGES
 from imga_db.models import CategoryTaxonomy, Review
 from sqlalchemy import Integer, and_, case, cast, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.orm import InstrumentedAttribute, aliased
 from sqlalchemy.sql.elements import ColumnElement
 
 from imga_api.services.dimension_service import (
@@ -25,6 +25,7 @@ from imga_api.services.dimension_service import (
     dimension_value_present,
     fold_dimension_key,
 )
+from imga_api.services.x_reviews import XPostState, x_post_state
 
 OrderField = Literal["created_at", "sentiment_score", "engagement"]
 OrderDir = Literal["asc", "desc"]
@@ -48,6 +49,7 @@ class ReviewListFilters:
     sentiment_labels: tuple[str, ...] = ()
     has_ticket: bool | None = None
     batch_job_id: UUID | None = None
+    customer_external_id: str | None = None
     source_types: tuple[str, ...] = ()  # manual | batch | api (mapped below)
     decisions: tuple[str, ...] = ()
     # Sprint 8.3.5.6. CSV of CategoryTaxonomy.code values from the
@@ -144,6 +146,11 @@ class ReviewListItem:
     # 2026-08-26 (migration 0047) — kaynaktaki kalıcı bağlantı (tweet
     # URL'si vb.); kart "Tweeti aç / Kaynağı aç" düğmesi bunu kullanır.
     source_url: str | None = None
+    author_handle: str | None = None
+    customer_external_id: str | None = None
+    leading_mentions: list[str] = field(default_factory=list)
+    x_post_state: XPostState | None = None
+    same_customer_count: int = 1
     # W2-A — içerik türü ("question" | "suggestion" | "thanks" |
     # "request" | "escalation" | None, migration 0050). NULL = normal
     # yorum.
@@ -292,6 +299,33 @@ def _engagement_expr() -> ColumnElement[int]:
     )
 
 
+def leading_mentions(review: Review) -> list[str]:
+    x = (review.source_meta or {}).get("x")
+    mentions = x.get("leading_mentions") if isinstance(x, dict) else None
+    if not isinstance(mentions, list):
+        return []
+    return [value for value in mentions if isinstance(value, str)]
+
+
+def _same_customer_count() -> ColumnElement[int]:
+    # Count across the entire archive, independently of search filters and pagination.
+    other = aliased(Review)
+    count = (
+        select(func.count())
+        .select_from(other)
+        .where(
+            other.tenant_id == Review.tenant_id,
+            other.deleted_at.is_(None),
+            other.customer_external_id == Review.customer_external_id,
+        )
+        .correlate(Review)
+        .scalar_subquery()
+    )
+    return case((Review.customer_external_id.is_(None), 1), else_=count).label(
+        "same_customer_count"
+    )
+
+
 class ReviewListService:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -321,6 +355,8 @@ class ReviewListService:
             conditions.append(Review.ticket_id.is_(None))
         if filters.batch_job_id is not None:
             conditions.append(Review.batch_job_id == filters.batch_job_id)
+        if filters.customer_external_id is not None:
+            conditions.append(Review.customer_external_id == filters.customer_external_id)
         if filters.source_types:
             # source_type is derived: batch_job_id IS NOT NULL → "batch",
             # else → "manual" (the legacy /analyze path). "api" is
@@ -445,7 +481,7 @@ class ReviewListService:
         # (the UI treats None as "removed category", distinct from "code
         # itself was the label").
         list_stmt = (
-            select(Review, CategoryTaxonomy.label_tr)
+            select(Review, CategoryTaxonomy.label_tr, _same_customer_count())
             .select_from(Review)
             .outerjoin(
                 CategoryTaxonomy,
@@ -488,6 +524,11 @@ class ReviewListService:
                 company_perspective_label_tr=r.label_tr,
                 experience_type=r.Review.experience_type,
                 source_url=r.Review.source_url,
+                author_handle=r.Review.author_handle,
+                customer_external_id=r.Review.customer_external_id,
+                leading_mentions=leading_mentions(r.Review),
+                x_post_state=x_post_state(r.Review),
+                same_customer_count=r.same_customer_count,
                 content_type=r.Review.content_type,
                 journey_stage=r.Review.journey_stage,
             )
@@ -778,8 +819,8 @@ class ReviewListService:
 
     async def get_review(
         self, *, tenant_id: UUID, review_id: UUID
-    ) -> tuple[Review, str | None] | None:
-        """Return ``(review, perspective_label_tr)`` or None on miss.
+    ) -> tuple[Review, str | None, int] | None:
+        """Return ``(review, perspective_label_tr, same_customer_count)`` or None on miss.
 
         ``perspective_label_tr`` is None when either the review's
         ``company_perspective_code`` is NULL (heuristic didn't fire) or
@@ -787,7 +828,7 @@ class ReviewListService:
         Callers distinguish via ``review.company_perspective_code``.
         """
         stmt = (
-            select(Review, CategoryTaxonomy.label_tr)
+            select(Review, CategoryTaxonomy.label_tr, _same_customer_count())
             .select_from(Review)
             .outerjoin(
                 CategoryTaxonomy,
@@ -803,7 +844,7 @@ class ReviewListService:
         row = (await self._session.execute(stmt)).first()
         if row is None:
             return None
-        return row.Review, row.label_tr
+        return row.Review, row.label_tr, row.same_customer_count
 
 
 __all__ = [
@@ -818,4 +859,5 @@ __all__ = [
     "ReviewListService",
     "ReviewSummary",
     "TopQuestion",
+    "leading_mentions",
 ]

@@ -267,6 +267,8 @@ export const insights: Bundle = {
     "reviews.review.hasTicket": "Ticket var",
     "reviews.review.corrected": "düzeltildi",
     "reviews.review.openTweet": "Tweeti aç",
+    "reviews.review.xNotFound": "Bu gönderi artık X’te bulunamıyor.",
+    "reviews.review.xUnavailable": "Bu gönderi artık X’te herkese açık değil.",
     "reviews.review.openTrendyol": "Trendyol'da aç",
     "reviews.review.openSource": "Kaynağı aç",
 
@@ -293,6 +295,10 @@ export const insights: Bundle = {
 
     // --- /reviews: filtre pill'leri ---
     "reviews.pill.upload": "Yükleme: {id}…",
+    "reviews.pill.user": "Kullanıcı: {value}",
+    "reviews.pill.customer": "Müşteri: {value}",
+    "reviews.review.sameUser": "Bu kullanıcıdan {count} yorum",
+    "reviews.review.sameCustomer": "Bu müşteriden {count} yorum",
     "reviews.pill.sentiment": "Duygu: {value}",
     "reviews.pill.source": "Kaynak: {value}",
     "reviews.pill.hour": "Saat: {value}:00",
@@ -838,6 +844,8 @@ export const insights: Bundle = {
     "reviews.review.hasTicket": "Has Ticket",
     "reviews.review.corrected": "corrected",
     "reviews.review.openTweet": "Open tweet",
+    "reviews.review.xNotFound": "This post can no longer be found on X.",
+    "reviews.review.xUnavailable": "This post is no longer publicly viewable on X.",
     "reviews.review.openTrendyol": "Open on Trendyol",
     "reviews.review.openSource": "Open source",
 
@@ -864,6 +872,10 @@ export const insights: Bundle = {
 
     // --- /reviews: filter pills ---
     "reviews.pill.upload": "Upload: {id}…",
+    "reviews.pill.user": "User: {value}",
+    "reviews.pill.customer": "Customer: {value}",
+    "reviews.review.sameUser": "{count} reviews from this user",
+    "reviews.review.sameCustomer": "{count} reviews from this customer",
     "reviews.pill.sentiment": "Sentiment: {value}",
     "reviews.pill.source": "Source: {value}",
     "reviews.pill.hour": "Hour: {value}:00",

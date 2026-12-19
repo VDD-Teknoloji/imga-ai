@@ -170,6 +170,7 @@ export const analyze: Bundle = {
     "analyze.upload.previewFailedDetail": "Önizleme alınamadı: {detail}",
     "analyze.upload.previewFailed": "Önizleme alınamadı.",
     "analyze.upload.uploadError": "Yükleme sırasında hata oluştu.",
+    "analyze.upload.resultUnavailable": "Bu yüklemenin sonucu alınamadı.",
     "analyze.upload.cancelFailed": "İptal başarısız.",
     "analyze.upload.template.heading": "İlk defa mı yüklüyorsunuz? Önce şablonu indirin.",
     "analyze.upload.template.bodyBefore": "Yorumlarınızı şablondaki ",
@@ -241,8 +242,7 @@ export const analyze: Bundle = {
     // --- Twitter'dan Çek (analyze/twitter/page.tsx) ---
     "analyze.twitter.back": "Toplu Yükleme",
     "analyze.twitter.title": "Twitter'dan Çek",
-    "analyze.twitter.journeyHelp":
-      "Twitter yorumları yazar kimliği taşımaz (KVKK). Adımı gönderinin metnine göre belirleriz.",
+    "analyze.twitter.journeyHelp": "Adımı her gönderinin metnine göre belirleriz.",
     "analyze.manual.journey": "Yolculuk aşaması",
     "analyze.manual.journeyNone": "Belirlenemedi",
     "analyze.twitter.subtitle":
@@ -275,13 +275,59 @@ export const analyze: Bundle = {
       'Çekilen her gönderi "bu marka hakkında mı?" diye AI\'a sorulur; alakasızlar arşive girmeden elenir. Yaygın soyadı/kelime olan markalar için önerilir.',
     "analyze.twitter.countLabel": "Kaç gönderi çekilsin?",
     "analyze.twitter.countOption": "{n} gönderi",
+    "analyze.twitter.periodLabel": "Arama dönemi",
+    "analyze.twitter.period.7": "Son 7 gün",
+    "analyze.twitter.period.30": "Son 30 gün",
+    "analyze.twitter.period.90": "Son 90 gün",
+    "analyze.twitter.period.365": "Son 1 yıl",
+    "analyze.twitter.costGuard": "En çok {limit} gönderi okunur (yaklaşık {cost} USD).",
+    "analyze.twitter.dailyRemaining": "Bugün Kurum için X’ten {remaining} gönderi daha okunabilir.",
+    "analyze.twitter.dailyInsufficient":
+      "Kurumun bugünkü kotasından {remaining} gönderi kaldı. X her arama için en az {minimum} gönderilik kota gerektirir.",
+    "analyze.twitter.fetchActive":
+      "Bu Kurum için bir X içe aktarma işlemi zaten sırada veya devam ediyor.",
+    "analyze.twitter.dailyLimitReached": "Kurumun günlük X okuma sınırına ulaşıldı.",
+    "analyze.twitter.dailyLimitReset":
+      "Kurumun günlük X kotası yeni bir okuma için yetersiz. {time} sonrasında tekrar deneyin.",
+    "analyze.twitter.budgetUnavailable":
+      "Kurumun günlük X okuma kotası doğrulanamadı. Lütfen daha sonra tekrar deneyin.",
+    "analyze.twitter.accessDenied":
+      "X uygulamasının bu arama uç noktasına erişim izni yok. Sistem yöneticinize başvurun.",
+    "analyze.twitter.configFailed": "X okuma ücreti alınamadı.",
+    "analyze.twitter.tokenRejected":
+      "X erişim anahtarını reddetti. Sistem yöneticinizden anahtarı yenilemesini isteyin.",
+    "analyze.twitter.creditsExhausted":
+      "X API kredisi tükendi veya harcama sınırına ulaşıldı. Sistem yöneticinize başvurun.",
+    "analyze.twitter.queryTooLong":
+      "X sorgusu çok uzun. Terim sayısını azaltın. Son 7 gün için sınır 512 karakter, diğer dönemler için 1.024 karakter.",
+    "analyze.twitter.rateLimited": "X istek sınırına ulaşıldı. {time} sonrasında tekrar deneyin.",
+    "analyze.twitter.rateLimitedFallback":
+      "X istek sınırına ulaşıldı. 15 dakika sonra tekrar deneyin.",
+    "analyze.twitter.unavailable": "X API şu anda yanıt vermiyor. Daha sonra tekrar deneyin.",
+    "analyze.twitter.noneAccepted": "Bu aramada içe aktarılacak yeni gönderi bulunamadı.",
+    "analyze.twitter.summary":
+      "X'ten {fetched} gönderi okundu · {dropped} elendi{reasons} · {accepted} kaydedildi",
+    "analyze.twitter.queryInfo":
+      "{provider} / {endpoint} · Arama başlangıcı {start} · Hedef {requested} · Okuma sınırı {limit} · {pages} sayfa",
+    "analyze.twitter.estimatedCost": "Yaklaşık {cost} USD",
+    "analyze.twitter.limitReached": "Hedefe ulaşmadan {n} gönderilik okuma sınırına gelindi.",
+    "analyze.twitter.drop.already_imported": "zaten kayıtlı {n}",
+    "analyze.twitter.drop.duplicate": "aynı gönderi {n}",
+    "analyze.twitter.drop.retweet": "yeniden paylaşım {n}",
+    "analyze.twitter.drop.too_short": "çok kısa {n}",
+    "analyze.twitter.drop.relevance": "alaka dışı {n}",
+    "analyze.twitter.drop.language": "dil {n}",
+    "analyze.twitter.drop.collab": "işbirliği veya reklam {n}",
+    "analyze.twitter.drop.ai": "AI alaka kontrolü {n}",
+    "analyze.twitter.drop.over_target": "hedefi aşan {n}",
+    "analyze.twitter.drop.invalid": "geçersiz {n}",
     "analyze.twitter.excludeLabel": "Hariç tutulacak hesap (opsiyonel)",
     "analyze.twitter.excludePlaceholder": "resmi hesabınız",
     "analyze.twitter.excludeHelp":
       "Resmi hesabınızın kendi paylaşımları müşteri sesi değildir; kullanıcı adını yazarsanız elenir. Bu hesaba yazılan yanıtlar ise korunur.",
     "analyze.twitter.infoTitle": "Nasıl çalışır?",
     "analyze.twitter.info":
-      "En yeni Türkçe gönderiler çekilir (retweet'ler hariç), bağlantılar temizlenir, kopyalar elenir ve sonuç Toplu Yükleme ilerleme ekranına düşer. X araması yazar adında da eşleştiğinden, metninde terim geçmeyen ve resmi hesaba yazılmamış gönderiler elenir. Her yorum tweet bağlantısıyla Analiz Arşivi'ne düşer; analizler diğer yüklemeler gibi arşivde ve ana sayfa yükleme filtresinde görünür.",
+      "Seçilen dönemdeki en yeni Türkçe gönderilerden arama terimini içerenler veya resmi hesaba yazılanlar alınır. Yeniden paylaşımlar ve daha önce kaydedilen gönderiler elenir. Gönderi bağlantısı ve yazarın X kullanıcı adı arşivde yorumla birlikte saklanır.",
     "analyze.twitter.durationHint":
       "Çekim, istenen sayıya ve AI kontrolüne göre 30 saniye – birkaç dakika sürebilir.",
     "analyze.twitter.submit": "Çek ve Analiz Et",
@@ -294,7 +340,7 @@ export const analyze: Bundle = {
     "analyze.twitter.queuedPartial":
       "{found} gönderi bulundu (X'te bu arama için daha fazla Türkçe sonuç yok) — analiz kuyruğa alındı.",
     "analyze.twitter.notConfigured":
-      "Twitter entegrasyonu henüz bu sunucuda yapılandırılmamış. Sistem yöneticinize başvurun.",
+      "X entegrasyonu için IMGA_X_API_BEARER_TOKEN tanımlanmamış. Sistem yöneticinize başvurun.",
     "analyze.twitter.failed": "Gönderiler çekilemedi, lütfen tekrar deneyin.",
     "analyze.twitter.termRequired": "Arama terimi en az 2 karakter olmalı.",
 
@@ -585,6 +631,7 @@ export const analyze: Bundle = {
     "analyze.upload.previewFailedDetail": "Preview failed: {detail}",
     "analyze.upload.previewFailed": "Preview failed.",
     "analyze.upload.uploadError": "An error occurred during upload.",
+    "analyze.upload.resultUnavailable": "Could not load the result of this upload.",
     "analyze.upload.cancelFailed": "Cancellation failed.",
     "analyze.upload.template.heading": "First time uploading? Download the template first.",
     "analyze.upload.template.bodyBefore": "Paste your comments into the ",
@@ -656,8 +703,7 @@ export const analyze: Bundle = {
     // --- Import from Twitter (analyze/twitter/page.tsx) ---
     "analyze.twitter.back": "Bulk Upload",
     "analyze.twitter.title": "Import from Twitter",
-    "analyze.twitter.journeyHelp":
-      "Twitter posts contain no author identity (KVKK). We determine the stage from the text of each post.",
+    "analyze.twitter.journeyHelp": "We determine the stage from the text of each post.",
     "analyze.manual.journey": "Journey stage",
     "analyze.manual.journeyNone": "Not determined",
     "analyze.twitter.subtitle":
@@ -689,13 +735,59 @@ export const analyze: Bundle = {
       'Every fetched post is asked "is this about the brand?"; unrelated ones are dropped before they reach the archive. Recommended for brands that are common surnames/words.',
     "analyze.twitter.countLabel": "How many posts?",
     "analyze.twitter.countOption": "{n} posts",
+    "analyze.twitter.periodLabel": "Search period",
+    "analyze.twitter.period.7": "Last 7 days",
+    "analyze.twitter.period.30": "Last 30 days",
+    "analyze.twitter.period.90": "Last 90 days",
+    "analyze.twitter.period.365": "Last year",
+    "analyze.twitter.costGuard": "Up to {limit} posts will be read (about {cost} USD).",
+    "analyze.twitter.dailyRemaining": "Your organization can read {remaining} more X posts today.",
+    "analyze.twitter.dailyInsufficient":
+      "Your organization has {remaining} reads left today. X requires at least {minimum} reads for each search.",
+    "analyze.twitter.fetchActive":
+      "An X import is already queued or running for your organization.",
+    "analyze.twitter.dailyLimitReached": "Your organization has reached its daily X read limit.",
+    "analyze.twitter.dailyLimitReset":
+      "Your organization has too few X reads left for another import. Try again after {time}.",
+    "analyze.twitter.budgetUnavailable":
+      "Could not verify your organization’s daily X read allowance. Please try again later.",
+    "analyze.twitter.accessDenied":
+      "The X application does not have access to this search endpoint. Contact your administrator.",
+    "analyze.twitter.configFailed": "Could not load the price per post from X.",
+    "analyze.twitter.tokenRejected":
+      "X rejected the access token. Ask your administrator to renew it.",
+    "analyze.twitter.creditsExhausted":
+      "The X API has run out of credits or reached its spending limit. Contact your administrator.",
+    "analyze.twitter.queryTooLong":
+      "The X query is too long. Use fewer terms. The limit is 512 characters for the last 7 days and 1,024 for longer periods.",
+    "analyze.twitter.rateLimited": "X has reached its request limit. Try again after {time}.",
+    "analyze.twitter.rateLimitedFallback":
+      "X has reached its request limit. Try again in 15 minutes.",
+    "analyze.twitter.unavailable": "The X API is currently unavailable. Try again later.",
+    "analyze.twitter.noneAccepted": "No new posts from this search qualified for import.",
+    "analyze.twitter.summary":
+      "{fetched} posts read from X · {dropped} excluded{reasons} · {accepted} saved",
+    "analyze.twitter.queryInfo":
+      "{provider} / {endpoint} · Search from {start} · Target {requested} · Read limit {limit} · {pages} pages",
+    "analyze.twitter.estimatedCost": "About {cost} USD",
+    "analyze.twitter.limitReached": "The read limit of {n} posts was reached before the target.",
+    "analyze.twitter.drop.already_imported": "already imported {n}",
+    "analyze.twitter.drop.duplicate": "duplicate post {n}",
+    "analyze.twitter.drop.retweet": "repost {n}",
+    "analyze.twitter.drop.too_short": "too short {n}",
+    "analyze.twitter.drop.relevance": "irrelevant {n}",
+    "analyze.twitter.drop.language": "language {n}",
+    "analyze.twitter.drop.collab": "sponsored {n}",
+    "analyze.twitter.drop.ai": "AI relevance check {n}",
+    "analyze.twitter.drop.over_target": "over target {n}",
+    "analyze.twitter.drop.invalid": "invalid {n}",
     "analyze.twitter.excludeLabel": "Account to exclude (optional)",
     "analyze.twitter.excludePlaceholder": "your official handle",
     "analyze.twitter.excludeHelp":
       "Your official account's own posts aren't customer voice; enter the handle to filter them out. Replies addressed to that account are kept.",
     "analyze.twitter.infoTitle": "How it works:",
     "analyze.twitter.info":
-      "The most recent Turkish posts are fetched (retweets excluded), links are stripped, duplicates removed, and the result lands on the Bulk Upload progress screen. Because X search also matches author names, posts whose text doesn't contain the term and that aren't addressed to the official account are dropped. Every review lands in the Review Archive with its tweet link; analyses appear in the archive and the home-page upload filter like any other upload.",
+      "The import reads the latest Turkish posts in the selected period that mention the search term or address the official account. Reposts and previously imported posts are excluded. The archive stores the post link and the author’s X handle with each review.",
     "analyze.twitter.durationHint":
       "Fetching takes 30 seconds to a few minutes depending on the requested count and the AI check.",
     "analyze.twitter.submit": "Fetch & Analyze",
@@ -707,7 +799,7 @@ export const analyze: Bundle = {
     "analyze.twitter.queuedPartial":
       "{found} posts found (no more Turkish results on X for this search) — analysis queued.",
     "analyze.twitter.notConfigured":
-      "The Twitter integration is not configured on this server yet. Contact your system administrator.",
+      "IMGA_X_API_BEARER_TOKEN is missing from the X integration. Contact your administrator.",
     "analyze.twitter.failed": "Could not fetch posts, please try again.",
     "analyze.twitter.termRequired": "The search term must be at least 2 characters.",
 

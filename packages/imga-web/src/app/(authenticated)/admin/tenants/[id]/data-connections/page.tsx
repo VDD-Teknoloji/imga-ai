@@ -3,7 +3,7 @@
 import { ChevronDown, ChevronLeft, Database, Pause, Play, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useId, useState, type FormEvent } from "react";
+import { Suspense, useId, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -31,6 +31,8 @@ import {
 } from "@/hooks/use-data-connections";
 import { useAuthStore } from "@/lib/auth-store";
 import { useTranslation } from "@/lib/i18n/use-translation";
+
+import { XAuthorVisibilityCard, XBackfillCard } from "./x-authors";
 
 const kindNames = { messai: "MessAI", asakai: "AsakAI" } satisfies Record<
   DataConnectionKind,
@@ -111,6 +113,12 @@ function ConnectionsBody({ tenantId }: { tenantId: string }) {
         />
       ))}
       <CreateConnection tenantId={tenantId} />
+      <div className="grid items-start gap-4 md:grid-cols-2">
+        <Suspense fallback={<p role="status">{t("common.loading")}</p>}>
+          <XAuthorVisibilityCard tenantId={tenantId} />
+        </Suspense>
+        <XBackfillCard tenantId={tenantId} />
+      </div>
     </main>
   );
 }

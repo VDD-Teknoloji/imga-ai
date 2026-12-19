@@ -77,22 +77,27 @@ log = logging.getLogger("imga-api.routes.batch")
 
 router = APIRouter(prefix="/tenants/me/analyze/batch", tags=["Analyze"])
 
-_TenantMember = Depends(require_role(
-    UserTenantRole.TENANT_ADMIN,
-    UserTenantRole.ANALYST,
-))
+_TenantMember = Depends(
+    require_role(
+        UserTenantRole.TENANT_ADMIN,
+        UserTenantRole.ANALYST,
+    )
+)
 _TenantAdmin = Depends(require_role(UserTenantRole.TENANT_ADMIN))
-_AnyMember = Depends(require_role(
-    UserTenantRole.TENANT_ADMIN,
-    UserTenantRole.ANALYST,
-    UserTenantRole.VIEWER,
-))
+_AnyMember = Depends(
+    require_role(
+        UserTenantRole.TENANT_ADMIN,
+        UserTenantRole.ANALYST,
+        UserTenantRole.VIEWER,
+    )
+)
 
 
 # --- response models ---------------------------------------------------
 
 
 class BatchJobResponse(BaseModel):
+    import_meta: dict[str, object] | None = None
     job_id: UUID
     status: str
     file_name: str
@@ -238,17 +243,12 @@ def _quality_report_view(report: dict[str, Any]) -> QualityReportResponse:
         total_rows=report["total_rows"],
         succeeded_rows=report["succeeded_rows"],
         counts=QualityFlagCountsResponse(**report["counts"]),
-        top_repeated_texts=[
-            RepeatedTextResponse(**r) for r in report["top_repeated_texts"]
-        ],
+        top_repeated_texts=[RepeatedTextResponse(**r) for r in report["top_repeated_texts"]],
         entered_by_breakdown=[
-            EnteredByBreakdownResponse(**e)
-            for e in report["entered_by_breakdown"]
+            EnteredByBreakdownResponse(**e) for e in report["entered_by_breakdown"]
         ],
         summary=(
-            QualitySummaryResponse(**summary_payload)
-            if summary_payload is not None
-            else None
+            QualitySummaryResponse(**summary_payload) if summary_payload is not None else None
         ),
     )
 
@@ -329,6 +329,7 @@ def _job_view(job: Any, *, setup_pending: bool = False) -> BatchJobResponse:
         eta = max(1, int(remaining * 0.15))
 
     return BatchJobResponse(
+        import_meta=getattr(job, "import_meta", None),
         job_id=job.id,
         status=str(job.status),
         file_name=job.file_name,
@@ -353,23 +354,15 @@ def _job_view(job: Any, *, setup_pending: bool = False) -> BatchJobResponse:
         last_checkpoint_row=job.last_checkpoint_row,
         retry_count=job.retry_count,
         last_error=job.last_error,
-        awaiting_category_setup=(
-            setup_pending and job.status == BatchJobStatus.QUEUED
-        ),
+        awaiting_category_setup=(setup_pending and job.status == BatchJobStatus.QUEUED),
         worker_job_id=getattr(job, "worker_job_id", None),
         queued_at=(
-            job.queued_at.isoformat()
-            if getattr(job, "queued_at", None) is not None
-            else None
+            job.queued_at.isoformat() if getattr(job, "queued_at", None) is not None else None
         ),
         quality_duplicate_rows=getattr(job, "quality_duplicate_rows", 0) or 0,
         quality_empty_rows=getattr(job, "quality_empty_rows", 0) or 0,
-        quality_informational_rows=(
-            getattr(job, "quality_informational_rows", 0) or 0
-        ),
-        quality_meaningless_rows=(
-            getattr(job, "quality_meaningless_rows", 0) or 0
-        ),
+        quality_informational_rows=(getattr(job, "quality_informational_rows", 0) or 0),
+        quality_meaningless_rows=(getattr(job, "quality_meaningless_rows", 0) or 0),
     )
 
 
@@ -391,9 +384,7 @@ def _job_view(job: Any, *, setup_pending: bool = False) -> BatchJobResponse:
     response_class=Response,
     responses={
         200: {
-            "content": {
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {}
-            },
+            "content": {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {}},
             "description": "Hazır şablon dosyası.",
         },
     },
@@ -409,14 +400,9 @@ async def download_batch_template(
     xlsx_bytes = build_batch_template_xlsx()
     return Response(
         content=xlsx_bytes,
-        media_type=(
-            "application/vnd.openxmlformats-officedocument."
-            "spreadsheetml.sheet"
-        ),
+        media_type=("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
         headers={
-            "Content-Disposition": (
-                'attachment; filename="imga-toplu-yukleme-sablonu.xlsx"'
-            ),
+            "Content-Disposition": ('attachment; filename="imga-toplu-yukleme-sablonu.xlsx"'),
             "Cache-Control": "private, max-age=300",
         },
     )
@@ -493,9 +479,7 @@ async def preview_batch_columns(
         try:
             headers, samples, row_count = sample_columns(file_path)
         except (FileParseError, UnsupportedFormatError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
         detector = SmartColumnDetector()
         result = detector.detect(headers, samples, row_count)
@@ -534,9 +518,7 @@ async def preview_batch_columns(
             detected=[
                 DetectedColumnResponse(
                     column_name=col.column_name,
-                    field_name=(
-                        col.field_name.value if col.field_name else None
-                    ),
+                    field_name=(col.field_name.value if col.field_name else None),
                     confidence=col.confidence,
                     sample_values=col.sample_values,
                     alternatives=[
@@ -651,9 +633,7 @@ async def create_batch(
         total_rows = count_rows(file_path)
     except (FileParseError, UnsupportedFormatError) as exc:
         file_path.unlink(missing_ok=True)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     # Sprint 9.8 — OTAN feedback: yüklenen dosya İmga şablonuna
     # uymalı. Header'da zorunlu "yorum" kolonu (case + accent
@@ -666,9 +646,7 @@ async def create_batch(
     # FE artık text_column alanı göndermiyor — gerçek kolonu header'dan
     # çöz (istenen → şablon 'yorum' → legacy 'text') ve ÇÖZÜLMÜŞ değeri
     # job'a persist et; worker job.text_column'u olduğu gibi okur.
-    text_column = _effective_text_column(
-        header, text_column, TEMPLATE_REQUIRED_COLUMNS
-    )
+    text_column = _effective_text_column(header, text_column, TEMPLATE_REQUIRED_COLUMNS)
 
     if total_rows <= 0:
         file_path.unlink(missing_ok=True)
@@ -695,14 +673,10 @@ async def create_batch(
     try:
         from imga_api.workers.file_parser import _resolve_columns
 
-        _resolve_columns(
-            header, text_column=text_column, source_column=source_column
-        )
+        _resolve_columns(header, text_column=text_column, source_column=source_column)
     except UnknownColumnError as exc:
         file_path.unlink(missing_ok=True)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     # Create the job row inside the RLS-bound transaction.
     async with app_session.begin():
@@ -731,7 +705,9 @@ async def create_batch(
     # already; the column is just for observability + targeted
     # cancel later).
     worker_job_id, queued_at = await enqueue_batch_job(
-        request.app, job_id=job.id, tenant_id=tenant_id,
+        request.app,
+        job_id=job.id,
+        tenant_id=tenant_id,
     )
     if worker_job_id is not None or queued_at is not None:
         async with app_session.begin():
@@ -774,9 +750,7 @@ async def list_batches(
         await bind_tenant(app_session, current)
         audit = AuditService(app_session)
         service = BatchAnalyzeService(app_session, audit)
-        jobs = await service.list_jobs(
-            tenant_id=tenant_id, limit=limit, offset=offset
-        )
+        jobs = await service.list_jobs(tenant_id=tenant_id, limit=limit, offset=offset)
         setup_pending = await _tenant_setup_pending(app_session, tenant_id, jobs)
         views = [_job_view(j, setup_pending=setup_pending) for j in jobs]
     return BatchJobListResponse(jobs=views, total=len(views))
@@ -841,9 +815,7 @@ async def cancel_batch(
                 status_code=status.HTTP_404_NOT_FOUND, detail="batch job not found"
             ) from exc
         except BatchJobNotCancellableError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     # Best-effort: tell the scheduler we no longer need this job. The
     # worker will also discover the cancel via its chunk-boundary check.
     scheduler = request.app.state.batch_scheduler
@@ -897,9 +869,7 @@ async def retry_batch(
                 detail="batch job not found",
             ) from exc
         except BatchJobNotCancellableError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         tenant_id_for_dispatch = job.tenant_id
         retry_attempt = job.retry_count
         # 2026-08-10 — yeniden analiz işleri de bu endpoint'ten
@@ -911,9 +881,7 @@ async def retry_batch(
     # else in-process scheduler. Sprint 9.0.5-A. attempt: çöken önceki
     # denemenin Redis'te kalan arq kaydıyla kimlik çakışmasın (bkz.
     # enqueue_batch_job docstring).
-    dispatch = (
-        enqueue_reanalysis_job if dispatch_reanalysis else enqueue_batch_job
-    )
+    dispatch = enqueue_reanalysis_job if dispatch_reanalysis else enqueue_batch_job
     worker_job_id, queued_at = await dispatch(
         request.app,
         job_id=job.id,
@@ -937,9 +905,7 @@ async def retry_batch(
         shown = refreshed if refreshed is not None else job
         view = _job_view(
             shown,
-            setup_pending=await _tenant_setup_pending(
-                app_session, tenant_id_for_dispatch, [shown]
-            ),
+            setup_pending=await _tenant_setup_pending(app_session, tenant_id_for_dispatch, [shown]),
         )
     return view
 
@@ -988,8 +954,7 @@ async def reanalyze_batch(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
-                    "Bu iş zaten bir yeniden analiz işi; yeniden analizin "
-                    "yeniden analizi yapılmaz."
+                    "Bu iş zaten bir yeniden analiz işi; yeniden analizin yeniden analizi yapılmaz."
                 ),
             )
         try:
@@ -1002,9 +967,7 @@ async def reanalyze_batch(
                 ip_address=_client_ip(request),
             )
         except NoReanalysisCandidatesError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         new_job_id = new_job.id
 
     return await dispatch_reanalysis(
@@ -1123,13 +1086,9 @@ async def generate_quality_report(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="batch job not found",
                 ) from exc
-            service = QualityReportService(
-                app_session, actor_user_id=current.user_id
-            )
+            service = QualityReportService(app_session, actor_user_id=current.user_id)
             try:
-                report = await service.generate_summary(
-                    job, tenant_id=tenant_id
-                )
+                report = await service.generate_summary(job, tenant_id=tenant_id)
             except NoCredentialsError:
                 deferred = HTTPException(
                     status_code=status.HTTP_412_PRECONDITION_FAILED,
@@ -1151,9 +1110,7 @@ async def generate_quality_report(
     except HTTPException:
         raise
     except Exception:
-        log.exception(
-            "quality report generate failed", extra={"job_id": str(job_id)}
-        )
+        log.exception("quality report generate failed", extra={"job_id": str(job_id)})
         raise
     if deferred is not None:
         raise deferred

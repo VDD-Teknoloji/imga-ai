@@ -26,12 +26,14 @@ from imga_api.services.twitter_brand_service import (
     sanitize_term,
 )
 from imga_api.services.twitter_import import (
-    TwitterFetchError,
     TwitterTweet,
     build_search_query,
     fetch_tweets,
     parse_search_terms,
+    read_bound,
 )
+from imga_api.services.x_api import TwitterFetchError, XApi
+from imga_api.services.x_budget import BudgetError, ReadBudget
 
 router = APIRouter(prefix="/twitter")
 
@@ -156,7 +158,7 @@ async def fetch(
     request: Request,
     session: Annotated[AsyncSession, Depends(get_admin_session)],
 ) -> dict[str, Any]:
-    key = request.app.state.settings.twitterapi_io_key
+    key = request.app.state.settings.x_api_bearer_token
     if not key:
         raise HTTPException(503, "twitter_unavailable")
     terms = parse_search_terms(body.term)
@@ -166,10 +168,15 @@ async def fetch(
     await bind_trial(session)
     start = asyncio.get_running_loop().time()
     deadline = start + 150
+    budget = ReadBudget(request.app.state.settings.x_trial_daily_read_limit)
     try:
         async with asyncio.timeout_at(deadline):
+            await budget.require_available()
             result = await fetch_tweets(
-                api_key=key,
+                provider=XApi(key),
+                period_days=7,
+                budget=budget,
+                read_limit=read_bound(body.count),
                 term=body.term,
                 count=min(200, 2 * body.count) if body.relevance_check else body.count,
                 exclude_handle=handle,
@@ -177,7 +184,13 @@ async def fetch(
                 strict_match=True,
                 deadline=start + 90,
             )
+            if result.provider_error in ("budget_unavailable", "daily_limit_reached"):
+                raise HTTPException(503, "twitter_unavailable")
+    except BudgetError as exc:
+        raise HTTPException(503, "twitter_unavailable") from exc
     except TwitterFetchError as exc:
+        if exc.code in ("budget_unavailable", "daily_limit_reached"):
+            raise HTTPException(503, "twitter_unavailable") from exc
         raise HTTPException(502, "twitter_failed") from exc
     except TimeoutError as exc:
         raise HTTPException(504, "twitter_timeout") from exc
@@ -223,11 +236,11 @@ async def fetch(
             "exhausted": result.exhausted,
             "oldest_tweet_at": result.oldest_tweet_at,
             "newest_tweet_at": result.newest_tweet_at,
-            # Match the application's privacy policy: no author identities or raw text.
+            # Public previews never include the author's handle, even in the URL.
             "tweets": [
                 {
                     "text": tweet.text,
-                    "url": tweet.url,
+                    "url": f"https://x.com/i/web/status/{tweet.id}" if tweet.id else None,
                     "created_at": tweet.created_at,
                     "like_count": tweet.like_count,
                     "retweet_count": tweet.retweet_count,

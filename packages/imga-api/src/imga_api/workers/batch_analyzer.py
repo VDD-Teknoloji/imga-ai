@@ -97,6 +97,7 @@ from imga_api.services.root_cause_autogen import mark_enqueued
 from imga_api.services.strategic_constants import terminology_directive
 from imga_api.services.tenant_config_service import TenantConfigService
 from imga_api.services.ticket_service import TicketService
+from imga_api.services.x_reviews import existing_post_ids, lock_x_reviews
 from imga_api.settings import BatchSettings
 from imga_api.workers.file_parser import (
     FileParseError,
@@ -940,6 +941,8 @@ async def _write_empty_reviews(
             source_url=parsed.source_url,
             content_type=None,  # boş metin hiçbir zaman soru olamaz
             source_meta=parsed.source_meta,
+            author_handle=parsed.author_handle,
+            customer_external_id=parsed.customer_external_id,
             **parsed.connector_fields,
         )
         if parsed.connection_id is not None and parsed.external_id is not None:
@@ -954,6 +957,22 @@ async def _write_empty_reviews(
                 fact_rows.append({"review_id": review_id, "tenant_id": tenant_id, **fact_row})
     await _upsert_review_facts(app_session, fact_rows)
     return skipped
+
+
+async def _count_existing_x_posts(
+    session: AsyncSession, tenant_id: UUID, job_id: UUID, skipped_urls: list[str]
+) -> int:
+    # A replay after a checkpoint failure may find its own committed rows.
+    already_written = set(
+        await session.scalars(
+            select(Review.source_url).where(
+                Review.tenant_id == tenant_id,
+                Review.batch_job_id == job_id,
+                Review.source_url.in_(skipped_urls),
+            )
+        )
+    )
+    return sum(url not in already_written for url in skipped_urls)
 
 
 async def _process_chunk(
@@ -1305,6 +1324,14 @@ async def _process_chunk(
         if connection_id is not None:
             existing = await written_connector_ids(app_session, tenant_id, connection_id, chunk)
 
+        # Two fetches can finish before either batch has written its first review.
+        x_ids = {row.x_post_id for row in valid_rows if row.x_post_id is not None}
+        existing_x: set[str] = set()
+        skipped_x_urls: list[str] = []
+        if x_ids:
+            await lock_x_reviews(app_session, tenant_id)
+            existing_x = await existing_post_ids(app_session, tenant_id, x_ids)
+
         # 2026-08-18 (migration 0042) WS2 — boş metinli satırlar burada
         # yazılır: BERT/LLM'e hiç girmediler, hash'e de girmediler
         # (yukarıdaki modül docstring'i). succeeded'a eklenir, failed'a
@@ -1349,6 +1376,14 @@ async def _process_chunk(
                 duplicates += 1
                 succeeded += 1
                 continue
+            x_id = parsed.x_post_id
+            if x_id is not None:
+                if x_id in existing_x:
+                    skipped_x_urls.append(parsed.source_url)
+                    duplicates += 1
+                    succeeded += 1
+                    continue
+                existing_x.add(x_id)
             text_hash = review_text_hash(parsed.text)
             # Tek an, üç dal: yorumun kendi tarihi yoksa review_date de
             # analyzed_at de aynı ingest anına düşsün.
@@ -1428,10 +1463,12 @@ async def _process_chunk(
             # reading "not in set" for the same hash. Lock held only
             # for the dict ops (μs); the heavy persistence work below
             # runs unlocked.
-            async with context.dedup_lock:
-                is_duplicate = text_hash in seen_hashes
-                if not is_duplicate:
-                    seen_hashes.add(text_hash)
+            is_duplicate = False
+            if x_id is None:
+                async with context.dedup_lock:
+                    is_duplicate = text_hash in seen_hashes
+                    if not is_duplicate:
+                        seen_hashes.add(text_hash)
 
             if is_duplicate and parsed.external_id is None:
                 dup_review_id = uuid4()
@@ -1473,6 +1510,7 @@ async def _process_chunk(
                     source_url=parsed.source_url,
                     content_type=content_type,
                     source_meta=parsed.source_meta,
+                    author_handle=parsed.author_handle,
                     customer_external_id=parsed.customer_external_id,
                     analysis_profile=analysis.analysis_profile,
                     analysis_language=analysis.analysis_language,
@@ -1520,6 +1558,7 @@ async def _process_chunk(
                     create_review = review_service.record_and_decide(
                         tenant_id=tenant_id,
                         text=parsed.text,
+                        deduplicate_by_text=x_id is None,
                         analysis=analysis,
                         actor_user_id=triggered_by_user_id,
                         nps_score=parsed.nps_score,
@@ -1600,6 +1639,7 @@ async def _process_chunk(
                         source_url=parsed.source_url,
                         content_type=content_type,
                         source_meta=parsed.source_meta,
+                        author_handle=parsed.author_handle,
                         customer_external_id=parsed.customer_external_id,
                         **(parsed.connector_fields if parsed.connection_id is None else {}),
                     )
@@ -1656,6 +1696,7 @@ async def _process_chunk(
                     source_url=parsed.source_url,
                     content_type=content_type,
                     source_meta=parsed.source_meta,
+                    author_handle=parsed.author_handle,
                     customer_external_id=parsed.customer_external_id,
                     analysis_profile=analysis.analysis_profile,
                     analysis_language=analysis.analysis_language,
@@ -1686,12 +1727,16 @@ async def _process_chunk(
                 if parsed.nps_score is not None:
                     rows_with_nps_in_chunk += 1
 
+        already_imported = 0
+        if skipped_x_urls:
+            already_imported = await _count_existing_x_posts(
+                app_session, tenant_id, job_id, skipped_x_urls
+            )
         await _upsert_review_facts(app_session, fact_rows)
 
     db_seconds = time.monotonic() - db_started_at
 
-    # Single progress write per chunk on the admin session (RLS still
-    # applied via FORCE; we set tenant context).
+    # Single progress write per chunk, including any X import corrections.
     await _commit_progress(
         job_id=job_id,
         tenant_id=tenant_id,
@@ -1702,6 +1747,7 @@ async def _process_chunk(
             failed_delta=failed,
             tickets_created_delta=tickets,
             duplicates_skipped_delta=duplicates,
+            x_already_imported_delta=already_imported,
             rows_with_nps_delta=rows_with_nps_in_chunk,
             error_entries=error_entries or None,
             checkpoint_row=chunk_checkpoint,
@@ -1744,7 +1790,12 @@ async def _commit_progress(
     context: WorkerContext,
     progress: BatchProgress,
 ) -> None:
-    async with context.admin_session_factory() as session, session.begin():
+    factory = (
+        context.app_session_factory
+        if progress.x_already_imported_delta
+        else context.admin_session_factory
+    )
+    async with factory() as session, session.begin():
         await set_current_tenant(session, tenant_id)
         audit = AuditService(session)
         service = BatchAnalyzeService(session, audit)

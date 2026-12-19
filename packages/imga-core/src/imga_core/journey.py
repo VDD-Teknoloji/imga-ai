@@ -7,8 +7,7 @@ duygudan TÜRETİLMEZ; ``experience_type`` ile aynı desende ayrı bir LLM
 alanıdır ("j"). Kodlar ``ck_reviews_journey_stage`` (migration 0052)
 ile birebir aynı — buradaki demet tek kaynak.
 
-Twitter çekimleri yazar kimliği taşımaz (KVKK, bkz. twitter_import);
-bu yüzden aşama müşteri başına değil yorum başına tutulur ve müşteri
+X gönderilerinde bilinen hesap adı saklanır. Aşama yorum başına tutulur ve müşteri
 kayıtlarına yalnız ``customer_external_id`` bağlı yorumlardan yayılır.
 """
 

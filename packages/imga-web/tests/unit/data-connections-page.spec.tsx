@@ -1,6 +1,14 @@
 import { expect, test } from "@playwright/test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { PathParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
+import {
+  AppRouterContext,
+  type AppRouterInstance,
+} from "next/dist/shared/lib/app-router-context.shared-runtime";
+import {
+  PathParamsContext,
+  PathnameContext,
+  SearchParamsContext,
+} from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { createRequire } from "node:module";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
@@ -12,6 +20,7 @@ import {
   type DataConnectionRun,
 } from "@/hooks/use-data-connections";
 import { useAuthStore } from "@/lib/auth-store";
+import { xAuthorKey, xBackfillKey, type XBackfillRun } from "@/hooks/use-x-authors";
 import type { Locale } from "@/lib/i18n/config";
 import { dictionaries } from "@/lib/i18n/dictionaries";
 
@@ -52,7 +61,16 @@ const connection: DataConnection = {
   last_run: run,
 };
 
-function renderPage(isSuperAdmin: boolean, locale: Locale = "tr") {
+const router: AppRouterInstance = {
+  back() {},
+  forward() {},
+  push() {},
+  replace() {},
+  refresh() {},
+  prefetch() {},
+};
+
+function renderPage(isSuperAdmin: boolean, locale: Locale = "tr", search = "") {
   const snapshot = useAuthStore.getInitialState();
   const { user, activeContext } = snapshot;
   snapshot.user = { id: "user-1", full_name: "", email: "", is_super_admin: isSuperAdmin };
@@ -67,7 +85,13 @@ function renderPage(isSuperAdmin: boolean, locale: Locale = "tr") {
     return renderToStaticMarkup(
       <PathParamsContext.Provider value={{ id: tenantId }}>
         <QueryClientProvider client={client}>
-          <DataConnectionsPage />
+          <AppRouterContext.Provider value={router}>
+            <PathnameContext.Provider value={`/admin/tenants/${tenantId}/data-connections`}>
+              <SearchParamsContext.Provider value={new URLSearchParams(search)}>
+                <DataConnectionsPage />
+              </SearchParamsContext.Provider>
+            </PathnameContext.Provider>
+          </AppRouterContext.Provider>
         </QueryClientProvider>
       </PathParamsContext.Provider>,
     );
@@ -81,6 +105,8 @@ test("direct page access as a Kurum administrator stops before connections mount
   const html = renderPage(false);
   expect(html).toContain(dictionaries.tr["admin.tenants.forbidden.title"]);
   expect(html).not.toContain("<form");
+  expect(html).not.toContain(dictionaries.tr["admin.x.backfill.title"]);
+  expect(html).not.toContain(dictionaries.tr["admin.x.visibility.title"]);
   expect(client.getQueryCache().getAll()).toHaveLength(0);
 });
 
@@ -132,6 +158,97 @@ test("a paused connection offers resume and disables manual sync", () => {
 });
 
 for (const locale of ["tr", "en"] as const) {
+  test(`X preview uses the handle in the URL and the route Kurum in ${locale}`, () => {
+    const row = {
+      id: "post-1",
+      date: run.started_at,
+      text: "visible review",
+      has_ticket: true,
+      source_url: "https://x.com/Test/status/123",
+    };
+    client.setQueryData(xAuthorKey(tenantId, "test"), {
+      count: 203,
+      customer_account_exists: true,
+      items: Array.from({ length: 200 }, (_, i) => ({ ...row, id: `post-${i}` })),
+    });
+    client.setQueryData(xAuthorKey("other-id", "test"), {
+      count: 1,
+      items: [{ ...row, text: "other review" }],
+    });
+    const html = renderPage(true, locale, "handle=%40Test");
+    const messages = dictionaries[locale];
+    for (const key of ["title", "hide", "restore", "ticket", "preview", "customerAccount"]) {
+      expect(html).toContain(messages[`admin.x.visibility.${key}`]);
+    }
+    expect(html).toContain(messages["admin.x.visibility.previewLimit"]!.replace("{shown}", "200"));
+    expect(html).toContain(
+      messages["admin.x.visibility.count"]!.replace("{handle}", "Test").replace("{count}", "203"),
+    );
+    expect(html).toContain('value="Test"');
+    expect(html).toContain(row.text);
+    expect(html).toContain(row.source_url);
+    expect(html).not.toContain("other review");
+    expect(renderPage(true, locale)).not.toContain(row.text);
+    expect(messages["admin.x.visibility.confirmHide"]).toContain("{count}");
+    client.setQueryData(xAuthorKey(tenantId, "test"), {
+      count: 1,
+      customer_account_exists: false,
+      items: [row],
+    });
+    const single = renderPage(true, locale, "handle=%40Test");
+    expect(single).not.toContain(messages["admin.x.visibility.customerAccount"]);
+    expect(single).not.toContain(
+      messages["admin.x.visibility.previewLimit"]!.replace("{shown}", "1"),
+    );
+  });
+
+  test(`shows the selected Kurum's X backfill counters and disables repeat starts in ${locale}`, () => {
+    const active: XBackfillRun = {
+      job_id: "backfill-id",
+      status: "running",
+      updated_at: run.started_at!,
+      checked: 91,
+      resolved: 63,
+      unresolved: 17,
+      not_found: 10,
+      unavailable: 7,
+      failed: 11,
+    };
+    client.setQueryData(xBackfillKey(tenantId), active);
+    client.setQueryData(xBackfillKey("other-id"), { ...active, checked: 999 });
+    const html = renderPage(true, locale);
+    const messages = dictionaries[locale];
+    expect(html).toContain(messages["admin.x.backfill.title"]);
+    expect(html).toContain(messages["admin.x.backfill.state.running"]);
+    expect(html).not.toContain(">999</dd>");
+    const counters = [
+      "checked",
+      "resolved",
+      "unresolved",
+      "failed",
+      "not_found",
+      "unavailable",
+    ] as const;
+    for (const field of counters) {
+      expect(html).toContain(messages[`admin.x.backfill.${field}`]);
+      expect(html).toContain(`>${active[field]}</dd>`);
+    }
+    const buttons = html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? [];
+    const start = buttons.find((b) => b.includes(messages["admin.x.backfill.start"]!));
+    expect(start).toMatch(/^<button\b[^>]*\bdisabled/);
+
+    client.setQueryData(xBackfillKey(tenantId), {
+      ...active,
+      status: "completed",
+      not_found: 0,
+      unavailable: 0,
+    });
+    const historical = renderPage(true, locale);
+    expect(historical).toContain(">17</dd>");
+    expect(historical).not.toContain(messages["admin.x.backfill.not_found"]);
+    expect(historical).not.toContain(messages["admin.x.backfill.unavailable"]);
+  });
+
   test(`renders every connection error in ${locale} and suppresses unknown provider text`, () => {
     const codes = [
       "source_not_configured",

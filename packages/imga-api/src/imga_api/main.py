@@ -110,6 +110,7 @@ from imga_api.routes.admin import (
     system_health as admin_system_health_routes,
 )
 from imga_api.routes.admin import tenants as admin_tenant_routes
+from imga_api.routes.admin import x_reviews as admin_x_reviews_routes
 from imga_api.schemas import (
     AnalyzeRequest,
     BatchAnalyzeRequest,
@@ -468,6 +469,7 @@ app.include_router(tenant_strategic_reports_routes.router)
 app.include_router(tenant_pending_webhooks_routes.router)
 app.include_router(admin_tenant_routes.router)
 app.include_router(admin_data_connections_routes.router)
+app.include_router(admin_x_reviews_routes.router)
 app.include_router(admin_digital_audits_routes.router)
 app.include_router(admin_engagement_bands_routes.router)
 app.include_router(admin_invitation_routes.router)

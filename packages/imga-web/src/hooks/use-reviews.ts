@@ -164,6 +164,8 @@ export function buildReviewFilterParams(filters: ReviewListFiltersExt): URLSearc
     params.set("has_ticket", String(filters.has_ticket));
   }
   if (filters.batch_job_id) params.set("batch_job_id", filters.batch_job_id);
+  if (filters.customer_external_id)
+    params.set("customer_external_id", filters.customer_external_id);
   if (filters.source_types?.length) {
     params.set("source_types", filters.source_types.join(","));
   }

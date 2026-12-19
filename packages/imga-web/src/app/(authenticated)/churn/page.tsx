@@ -406,7 +406,8 @@ function CustomerEditor({ initial, close }: { initial: CustomerRecord | null; cl
     if (!busy && (!dirty || window.confirm(t("intel.discard")))) close();
   }
   async function persist(remove = false) {
-    if (remove && !window.confirm(t("intel.deleteConfirm"))) return;
+    const isX = profile.external_id.startsWith("x-@");
+    if (remove && !window.confirm(t(isX ? "intel.deleteXConfirm" : "intel.deleteConfirm"))) return;
     setBusy(true);
     setError(null);
     try {
@@ -414,6 +415,13 @@ function CustomerEditor({ initial, close }: { initial: CustomerRecord | null; cl
         method: remove ? "DELETE" : "PUT",
         body: remove ? undefined : { expected_revision: initial?.revision ?? 0, profile },
       });
+      if (remove) {
+        for (const key of ["reviews", "reviews-summary", "review-detail"]) {
+          qc.removeQueries({ queryKey: [key], type: "inactive" });
+          void qc.invalidateQueries({ queryKey: [key] });
+        }
+      }
+      if (isX) void qc.invalidateQueries({ queryKey: ["admin-x-author", tenant] });
       await qc.invalidateQueries({ queryKey: ["intelligence", tenant] });
       close();
     } catch (cause) {

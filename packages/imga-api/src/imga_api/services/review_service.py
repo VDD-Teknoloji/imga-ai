@@ -155,6 +155,7 @@ class ReviewService:
         customer_tier: str | None = None,
         review_date: datetime | None = None,
         perspective_override: tuple[str, str] | None = None,
+        deduplicate_by_text: bool = True,
     ) -> ReviewBridgeResult:
         """Persist one review row and (on the CREATE branch) one ticket.
 
@@ -235,11 +236,13 @@ class ReviewService:
                 decision = ReviewDecision.SKIPPED_THRESHOLD
                 decision_reason = threshold.reason
             else:
-                existing_ticket_id = await self._find_dedup_ticket(
-                    tenant_id=tenant_id,
-                    text_hash=text_hash,
-                    now=moment,
-                )
+                existing_ticket_id = None
+                if deduplicate_by_text:
+                    existing_ticket_id = await self._find_dedup_ticket(
+                        tenant_id=tenant_id,
+                        text_hash=text_hash,
+                        now=moment,
+                    )
                 if existing_ticket_id is not None:
                     decision = ReviewDecision.SKIPPED_DEDUP
                     decision_reason = "text_hash_within_24h"
