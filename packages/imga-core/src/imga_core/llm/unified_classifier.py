@@ -266,9 +266,10 @@ def _build_prompt(
             parts.append(f"{i}: {single_line[:600]}")
     parts.append(
         '\nJSON dizisi döndür; her öğe {"i", "s", "sc", "c", "cc"} '
-        'alanlarını taşımalı. "w" ve "q" için true veya false yaz. Uygunsa "p" (alt kategori), "e" '
+        'alanlarını taşımalı, uygunsa "p" (alt kategori), "e" '
         '(deneyim: dijital|operasyonel) ve "j" (yolculuk aşaması: '
-        f"{JOURNEY_STAGE_CODES_INLINE}) alanlarını da ekle."
+        f"{JOURNEY_STAGE_CODES_INLINE}) alanlarını da ekle. "
+        'Ayrıca her öğeye "w" ve "q" (true|false) yaz.'
     )
     return "\n".join(parts)
 

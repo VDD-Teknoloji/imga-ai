@@ -42,6 +42,16 @@ def _keys() -> list[GeminiKey]:
     return [GeminiKey(id="k1", value="secret-1", label="test-key", priority=1)]
 
 
+def test_response_instruction_asks_for_experience_before_voice_and_question() -> None:
+    # Measured on the gold set: asking for "w" and "q" ahead of the optional
+    # fields made the model drop "e" on more than half of the rows.
+    prompt = _build_prompt(["Kargom gelmedi"], ["kargo"], ())
+    instruction = prompt[prompt.rindex("JSON dizisi döndür") :]
+    optional = instruction.index('uygunsa "p" (alt kategori), "e" (deneyim: dijital|operasyonel)')
+    assert optional < instruction.index('"w" ve "q"')
+    assert 'taşımalı, uygunsa "p"' in instruction
+
+
 def test_build_prompt_includes_few_shot_and_categories() -> None:
     prompt = _build_prompt(
         ["Kargo gecikti", "Harika ürün"],
@@ -572,12 +582,15 @@ def test_category_voice_and_question_rules_survive_overrides(override: str | Non
     assert "hiçbir etkin kategoriye uymuyorsa" in prompt
     assert "asıl konu başka markaysa" in prompt
     assert "konusu anlaşılamayacak kadar kısa" in prompt
-    assert '"musteri_hizmetleri" yalnızca destek' in prompt
+    assert '"musteri_hizmetleri" destek ya da hizmet birimiyle iletişim içindir' in prompt
+    assert "geri arama talebi" in prompt
     assert "p yalnızca seçilen ana kategorinin alt listesinden" in prompt
-    assert "w=true" in prompt and "mevcut veya eski çalışanı" in prompt
-    assert "Personelden yakınan müşteri" in prompt
+    assert "w=true" in prompt and "Kurumun kendi çalışanıysa" in prompt
+    assert "başka firma temsilcisinin iş yazışması" in prompt
+    assert "personelden yakınan müşteri" in prompt
     assert "q=true" in prompt and "bilgi isteyen ve yanıt bekleyen" in prompt
     assert "Sitem, alay ve retorik" in prompt
+    assert "q, s ve sc kararını etkilemez" in prompt
     if override:
         assert prompt.startswith(override)
 
