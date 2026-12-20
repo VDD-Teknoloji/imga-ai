@@ -39,7 +39,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -206,6 +206,9 @@ class LLMCallAuditor:
         *,
         error_type: str,
         error_message: str,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+        duration_ms: int | None = None,
     ) -> None:
         """Pre-empt the __aexit__ classifier when the caller has a
         better signal (e.g. a ``RateLimitError`` exception that
@@ -213,6 +216,12 @@ class LLMCallAuditor:
         self._success = False
         self._error_type = error_type
         self._error_message = error_message[:1024]
+        if input_tokens is not None:
+            self._input_tokens = input_tokens
+        if output_tokens is not None:
+            self._output_tokens = output_tokens
+        if duration_ms is not None:
+            self._duration_ms_override = duration_ms
 
     def mark_fallback_used(self, used: bool) -> None:
         """Sprint 9.4.3 A — callers that can only learn whether the
@@ -317,6 +326,32 @@ class LLMCallAuditor:
             )
 
 
+async def audit_question_confirmation(
+    session: AsyncSession, context: LLMCallContext, *, prompt: str, stats: dict[str, int]
+) -> None:
+    """One additional classification row per chunk or single request that sent candidates."""
+    candidates = stats.get("question_candidates", 0)
+    if not candidates:
+        return
+    answered = stats["question_answered"]
+    question_context = replace(context, prompt_template_key="question_confirm")
+    async with LLMCallAuditor(session, question_context, prompt=prompt) as auditor:
+        auditor.mark_fallback_used(answered < candidates)
+        usage = {
+            "input_tokens": stats["question_input_tokens"] or None,
+            "output_tokens": stats["question_output_tokens"] or None,
+            "duration_ms": stats["question_duration_ms"],
+        }
+        if answered:
+            auditor.record_success(**usage)
+        else:
+            auditor.record_failure(
+                error_type=ERROR_PARSE if stats["question_calls"] else ERROR_API,
+                error_message="No usable question confirmations",
+                **usage,
+            )
+
+
 def _classify_exception(exc: BaseException) -> str:
     """Map a raw exception to one of the registry's error_type
     values. Best-effort — unknown exceptions fall through to
@@ -370,4 +405,5 @@ __all__ = [
     "ERROR_TOKEN_LIMIT",
     "LLMCallAuditor",
     "LLMCallContext",
+    "audit_question_confirmation",
 ]

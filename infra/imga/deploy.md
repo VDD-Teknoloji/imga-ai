@@ -80,6 +80,7 @@ JWT_SECRET_KEY=$JWT_SECRET
 IMGA_AUDIT_RUNNER_TOKEN=<RUNNER_ILE_AYNI_GIZLI_TOKEN>
 IMGA_CORS_ORIGINS=https://app.imga.ai
 IMGA_LLM_FALLBACK_ENABLED=false
+IMGA_QUESTION_CONFIRM=true
 ENVIRONMENT=production
 LOG_LEVEL=info
 EOF
@@ -87,6 +88,12 @@ sudo chmod 600 /etc/imga/production/api.env
 
 unset JWT_SECRET
 ```
+
+Birleşik sınıflandırmada soru adayları varsayılan olarak aynı modelle ikinci
+kez değerlendirilir. MENA akışında bu tur çalışmaz. Kapatmak için ilgili
+ortamın `api.env` dosyasında `IMGA_QUESTION_CONFIRM` değerini `0`, `false` veya
+`off` yapıp `api` ve `api-worker` konteynerlerini yeniden oluşturun. İmajı
+yeniden derlemek gerekmez.
 
 ### 2.3. Staging — production'la birebir aynı yapı, farklı parolalarla
 

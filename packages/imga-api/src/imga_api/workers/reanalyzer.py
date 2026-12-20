@@ -626,7 +626,7 @@ async def _process_reanalysis_chunk(
             "tenant_id": str(tenant_id),
             "rows": len(ids),
             "rows_succeeded": succeeded,
-            "llm_calls": stats_sink.get("llm_calls", 0),
+            **stats_sink,
         },
     )
     return succeeded, len(chunk_ids) - succeeded

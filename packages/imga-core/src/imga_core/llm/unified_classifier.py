@@ -27,8 +27,9 @@ import json
 import logging
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any, TypeVar
 
 from imga_core.categories.taxonomy import ensure_fallback_category
 from imga_core.config import (
@@ -50,9 +51,14 @@ from imga_core.llm.errors import (
 )
 from imga_core.llm.key_rotation import GeminiKey, GeminiKeyRotator
 from imga_core.llm.prompts import CLASSIFICATION_RULES
+from imga_core.llm.question_confirmation import (
+    QUESTION_BATCH_SIZE,
+    QUESTION_SCHEMA,
+    build_question_prompt,
+    parse_question_answers,
+)
 
-if TYPE_CHECKING:
-    pass
+_Result = TypeVar("_Result")
 
 _logger = logging.getLogger(__name__)
 
@@ -440,6 +446,39 @@ class GeminiUnifiedEngine:
             )
         return ordered, stats
 
+    async def confirm_questions_async(
+        self, texts: list[str], stats: UnifiedBatchStats
+    ) -> dict[int, bool]:
+        """Confirm candidates only. A failed request leaves its own rows unanswered."""
+        semaphore = asyncio.Semaphore(self._concurrency)
+        answers: dict[int, bool] = {}
+
+        async def _one_call(offset: int) -> None:
+            chunk = texts[offset : offset + QUESTION_BATCH_SIZE]
+            prompt = build_question_prompt(chunk)
+            usage = UnifiedBatchStats()
+
+            def _generate(api_key: str) -> str:
+                if self._provider == "openrouter":
+                    return self._generate_raw_openrouter(api_key, prompt, usage, question=True)
+                return self._generate_raw_gemini(api_key, prompt, usage, question=True)
+
+            async with semaphore:
+                try:
+                    raw = await self._run_with_rotation(_generate, usage)
+                    parsed = parse_question_answers(raw, len(chunk))
+                    answers.update((offset + i, answer) for i, answer in parsed.items())
+                except Exception as exc:
+                    _logger.warning("Question confirmation failed: %s", type(exc).__name__)
+                finally:
+                    stats.calls += usage.calls
+                    stats.failed_calls += usage.failed_calls
+                    stats.input_tokens += usage.input_tokens
+                    stats.output_tokens += usage.output_tokens
+
+        await asyncio.gather(*(_one_call(i) for i in range(0, len(texts), QUESTION_BATCH_SIZE)))
+        return answers
+
     async def _call_with_rotation(
         self,
         chunk: list[str],
@@ -460,18 +499,20 @@ class GeminiUnifiedEngine:
             self._terminology,
         )
 
-        async def _operation(api_key: str) -> dict[int, UnifiedPrediction]:
+        def _generate(api_key: str) -> dict[int, UnifiedPrediction]:
+            return self._generate_sync(
+                api_key, prompt, chunk, available_categories, stats, perspective_options
+            )
+
+        return await self._run_with_rotation(_generate, stats)
+
+    async def _run_with_rotation(
+        self, generate: Callable[[str], _Result], stats: UnifiedBatchStats
+    ) -> _Result:
+        async def _operation(api_key: str) -> _Result:
             try:
                 return await asyncio.wait_for(
-                    asyncio.to_thread(
-                        self._generate_sync,
-                        api_key,
-                        prompt,
-                        chunk,
-                        available_categories,
-                        stats,
-                        perspective_options,
-                    ),
+                    asyncio.to_thread(generate, api_key),
                     timeout=self._hard_timeout,
                 )
             except TimeoutError as exc:
@@ -656,6 +697,8 @@ class GeminiUnifiedEngine:
         api_key: str,
         prompt: str,
         stats: UnifiedBatchStats,
+        *,
+        question: bool = False,
     ) -> str:
         from google import genai
         from google.genai import types as genai_types
@@ -676,7 +719,7 @@ class GeminiUnifiedEngine:
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=_RESPONSE_SCHEMA,
+                    response_schema=QUESTION_SCHEMA if question else _RESPONSE_SCHEMA,
                     temperature=0.1,
                 ),
             )
@@ -702,6 +745,8 @@ class GeminiUnifiedEngine:
         api_key: str,
         prompt: str,
         stats: UnifiedBatchStats,
+        *,
+        question: bool = False,
     ) -> str:
         # httpx + OpenRouter REST — sağlayıcı yardımcıları openrouter
         # modülünden paylaşılır (hata eşleme + usage şekli oradakiyle
@@ -727,9 +772,9 @@ class GeminiUnifiedEngine:
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
-                    "name": "imga_unified_batch",
+                    "name": "imga_question_confirm" if question else "imga_unified_batch",
                     "strict": False,
-                    "schema": _RESPONSE_SCHEMA,
+                    "schema": QUESTION_SCHEMA if question else _RESPONSE_SCHEMA,
                 },
             },
         }
@@ -805,8 +850,9 @@ class GeminiUnifiedEngine:
                 raw_usage.get("completion_tokens_details") if isinstance(raw_usage, dict) else None
             )
             _logger.info(
-                "openrouter unified call model=%s upstream=%s status=%s finish=%s "
+                "openrouter %s call model=%s upstream=%s status=%s finish=%s "
                 "input_tokens=%s output_tokens=%s reasoning_tokens=%s outcome=%s seconds=%.1f",
+                "question_confirm" if question else "unified",
                 self._model_name,
                 upstream if isinstance(upstream, str) and upstream else "-",
                 resp.status_code if resp is not None else "-",
