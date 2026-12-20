@@ -93,6 +93,7 @@ from imga_api.routes import tenant_trendyol as tenant_trendyol_routes
 from imga_api.routes import tenant_twitter as tenant_twitter_routes
 from imga_api.routes import tickets as tickets_routes
 from imga_api.routes.admin import audit_logs as admin_audit_logs_routes
+from imga_api.routes.admin import category_setup as admin_category_setup_routes
 from imga_api.routes.admin import data_connections as admin_data_connections_routes
 from imga_api.routes.admin import digital_audits as admin_digital_audits_routes
 from imga_api.routes.admin import (
@@ -468,6 +469,7 @@ app.include_router(tenant_llm_credentials_routes.router)
 app.include_router(tenant_strategic_reports_routes.router)
 app.include_router(tenant_pending_webhooks_routes.router)
 app.include_router(admin_tenant_routes.router)
+app.include_router(admin_category_setup_routes.router)
 app.include_router(admin_data_connections_routes.router)
 app.include_router(admin_x_reviews_routes.router)
 app.include_router(admin_digital_audits_routes.router)

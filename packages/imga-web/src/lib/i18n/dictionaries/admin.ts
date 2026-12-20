@@ -39,6 +39,17 @@ export const admin: Bundle = {
       "Süper-yönetici görünümü. Kurum oluştur, düzenle, davet gönder veya soft-delete.",
     "admin.tenants.new": "Yeni Kurum",
     "admin.tenants.loadError": "Kurum listesi yüklenemedi.",
+    "admin.categorySetup.title": "Kategori onayı bekleyen kurumlar",
+    "admin.categorySetup.desc":
+      "İlk analiz için kategori onayı gerekiyor. Kuruma geçip ana ve alt kategorileri seçin, kendi kategorilerinizi ekleyin ya da varsayılanlarla devam edin.",
+    "admin.categorySetup.noneWaiting": "Şu an verisi bekleyen kurum yok.",
+    "admin.categorySetup.waitingData": "{rows} kayıt ({batches} aktarım)",
+    "admin.categorySetup.waitingSince": "ilk veri {when}",
+    "admin.categorySetup.review": "Kuruma geç ve incele",
+    "admin.categorySetup.reviewActive": "Önerileri incele",
+    "admin.categorySetup.switched": "Etkin kurum: {name}",
+    "admin.categorySetup.idle":
+      "Henüz verisi olmayan kurumlar (ilk veri geldiğinde onay bekleyecek): {names}",
     "admin.tenants.col.created": "Oluşturuldu",
     // 2026-08-20 (C3/B7 süper-admin envanteri) — 5 yeni opsiyonel kolon.
     "admin.tenants.col.engagement": "Katılım",
@@ -497,6 +508,17 @@ export const admin: Bundle = {
       "Super Admin view. Create, edit, invite, or soft-delete organizations.",
     "admin.tenants.new": "New organization",
     "admin.tenants.loadError": "Failed to load the organization list.",
+    "admin.categorySetup.title": "Organizations awaiting category approval",
+    "admin.categorySetup.desc":
+      "The first analysis is waiting for category approval. Switch to an organization to select categories and subcategories, add your own, or continue with the defaults.",
+    "admin.categorySetup.noneWaiting": "No organization has data waiting right now.",
+    "admin.categorySetup.waitingData": "{rows} records ({batches} imports)",
+    "admin.categorySetup.waitingSince": "first data {when}",
+    "admin.categorySetup.review": "Switch and review",
+    "admin.categorySetup.reviewActive": "Review suggestions",
+    "admin.categorySetup.switched": "Active organization: {name}",
+    "admin.categorySetup.idle":
+      "Organizations with no data yet (will wait for approval when the first data arrives): {names}",
     "admin.tenants.col.created": "Created",
     "admin.tenants.col.engagement": "Engagement",
     "admin.tenants.col.reviewCount": "Rows",
