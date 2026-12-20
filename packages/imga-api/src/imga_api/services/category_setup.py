@@ -18,7 +18,7 @@ from uuid import UUID
 
 from imga_db.models import AnalyzeBatchJob, BatchJobStatus, CategoryTaxonomy, Tenant
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.workers.file_parser import iter_rows
@@ -149,6 +149,85 @@ async def list_queued_batches(session: AsyncSession, tenant_id: UUID) -> list[Pe
         )
         for job in rows
     ]
+
+
+@dataclass(frozen=True, slots=True)
+class AwaitingTenant:
+    tenant_id: UUID
+    name: str
+    slug: str
+    waiting_batches: int
+    waiting_rows: int
+    waiting_since: datetime | None
+
+
+async def list_tenants_awaiting_setup(session: AsyncSession) -> list[AwaitingTenant]:
+    """Kurulumu ``pending`` olan kurumlar; verisi bekleyenler önce.
+
+    ``category_setup_status`` ile aynı ölçütü kurumlar arası uygular,
+    bu yüzden RLS'i aşan (admin) oturum ister.
+    """
+    tenants = (
+        await session.execute(
+            select(Tenant.id, Tenant.name, Tenant.slug, Tenant.settings).where(
+                Tenant.deleted_at.is_(None)
+            )
+        )
+    ).all()
+    undecided = [t for t in tenants if _marker_status(t.settings) is None]
+    if not undecided:
+        return []
+    ids = [t.id for t in undecided]
+
+    analyzed = set(
+        (
+            await session.scalars(
+                select(AnalyzeBatchJob.tenant_id)
+                .where(
+                    AnalyzeBatchJob.tenant_id.in_(ids),
+                    AnalyzeBatchJob.succeeded_rows > 0,
+                )
+                .distinct()
+            )
+        ).all()
+    )
+    waiting = {
+        row.tenant_id: row
+        for row in (
+            await session.execute(
+                select(
+                    AnalyzeBatchJob.tenant_id,
+                    func.count().label("batches"),
+                    func.coalesce(func.sum(AnalyzeBatchJob.total_rows), 0).label("rows"),
+                    func.min(AnalyzeBatchJob.created_at).label("since"),
+                )
+                .where(
+                    AnalyzeBatchJob.tenant_id.in_(ids),
+                    AnalyzeBatchJob.status == BatchJobStatus.QUEUED,
+                )
+                .group_by(AnalyzeBatchJob.tenant_id)
+            )
+        ).all()
+    }
+
+    out: list[AwaitingTenant] = []
+    for tenant in undecided:
+        if tenant.id in analyzed:
+            continue
+        held = waiting.get(tenant.id)
+        out.append(
+            AwaitingTenant(
+                tenant_id=tenant.id,
+                name=tenant.name,
+                slug=tenant.slug,
+                waiting_batches=int(held.batches) if held else 0,
+                waiting_rows=int(held.rows) if held else 0,
+                waiting_since=held.since if held else None,
+            )
+        )
+    far_future = datetime.max.replace(tzinfo=UTC)
+    out.sort(key=lambda t: (t.waiting_since or far_future, t.name.casefold()))
+    return out
 
 
 async def record_category_setup_decision(

@@ -4,6 +4,7 @@ import { Building2, Cpu, MailPlus, Pencil, Percent, Plug, Plus, Trash2 } from "l
 import Link from "next/link";
 import { useState } from "react";
 
+import { CategorySetupPendingCard } from "@/components/admin/category-setup-pending-card";
 import { EngagementBandBadge } from "@/components/admin/engagement-band-badge";
 import { TenantCreateDialog } from "@/components/admin/tenant-create-dialog";
 import { TenantDeleteDialog } from "@/components/admin/tenant-delete-dialog";
@@ -84,6 +85,8 @@ function AdminTenantsBody() {
           {t("admin.tenants.new")}
         </Button>
       </header>
+
+      <CategorySetupPendingCard />
 
       {tenants.isLoading ? (
         <SkeletonTable />
@@ -199,7 +202,9 @@ function AdminTenantsBody() {
                         title={t("admin.connections.title")}
                       >
                         <Plug className="size-3.5" aria-hidden />
-                        <span className="sr-only sm:not-sr-only">{t("admin.connections.title")}</span>
+                        <span className="sr-only sm:not-sr-only">
+                          {t("admin.connections.title")}
+                        </span>
                       </Link>
                       <Button
                         size="sm"

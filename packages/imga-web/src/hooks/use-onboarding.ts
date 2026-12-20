@@ -19,6 +19,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { ADMIN_CATEGORY_SETUP_PENDING_KEY } from "@/hooks/use-admin-category-setup";
 import { apiRequest, ApiError } from "@/lib/api-client";
 import { useAuthStore } from "@/lib/auth-store";
 import type {
@@ -281,6 +282,7 @@ export function useDecideCategorySetup() {
       qc.invalidateQueries({ queryKey: ["tenant", "categories"] });
       qc.invalidateQueries({ queryKey: ["taxonomies"] });
       qc.invalidateQueries({ queryKey: ["company-taxonomies"] });
+      qc.invalidateQueries({ queryKey: ADMIN_CATEGORY_SETUP_PENDING_KEY });
       qc.invalidateQueries({ queryKey: ["batch-job"] });
       qc.invalidateQueries({ queryKey: ["batch-active"] });
       qc.invalidateQueries({ queryKey: ["batch-history"] });

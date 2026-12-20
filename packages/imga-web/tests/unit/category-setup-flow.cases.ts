@@ -62,11 +62,19 @@ const suggestion: SuggestCategoriesResponse = {
 interface Scenario {
   role?: UserTenantRole;
   suggestStatus?: number;
+  /** Süper yönetici için yalnız WAITING_TENANT listede veri bekletir. */
+  superAdmin?: boolean;
+  startWithoutTenant?: boolean;
+  queueCleared?: boolean;
 }
+
+const HOME_TENANT = "kurum-1";
+const WAITING_TENANT = "kurum-2";
 
 interface Calls {
   suggest: number;
   decide: DecideCategorySetupRequest[];
+  switched: string[];
 }
 
 const test = base.extend<{
@@ -74,25 +82,29 @@ const test = base.extend<{
 }>({
   openApp: async ({ context, page, auditOrigin }, provide) => {
     const unexpected: string[] = [];
-    await provide(async (path, { role = "tenant_admin", suggestStatus = 200 } = {}) => {
-      const calls: Calls = { suggest: 0, decide: [] };
+    await provide(async (path, scenario = {}) => {
+      const { role = "tenant_admin", suggestStatus = 200, superAdmin = false } = scenario;
+      const calls: Calls = { suggest: 0, decide: [], switched: [] };
+      let activeTenant = scenario.startWithoutTenant ? null : HOME_TENANT;
       let decided: "applied" | "skipped" | null = null;
-      const me: MeResponse = {
+      const me = (): MeResponse => ({
         user: {
           id: "user-1",
           full_name: "Deneme",
           email: "deneme@ornek.com",
-          is_super_admin: false,
+          is_super_admin: superAdmin,
         },
-        active_context: {
-          tenant_id: "kurum-1",
-          tenant_name: "Örnek Kurum",
-          tenant_slug: "ornek",
-          role,
-          language: "tr",
-        },
+        active_context: activeTenant
+          ? {
+              tenant_id: activeTenant,
+              tenant_name: activeTenant === HOME_TENANT ? "Örnek Kurum" : "Bekleyen Kurum",
+              tenant_slug: activeTenant === HOME_TENANT ? "ornek" : "bekleyen",
+              role,
+              language: "tr",
+            }
+          : { tenant_id: null, tenant_name: null, tenant_slug: null, role: null, language: "tr" },
         available_tenants: [],
-      };
+      });
       const job = (): BatchJob =>
         decided
           ? {
@@ -102,9 +114,11 @@ const test = base.extend<{
               awaiting_category_setup: false,
             }
           : queuedJob;
+      // Süper yönetici senaryosunda veri yalnız geçilen kurumda bekler.
+      const elsewhere = (): boolean => superAdmin && activeTenant !== WAITING_TENANT;
       const setup = (): CategorySetupResponse => ({
-        status: decided ?? "pending",
-        can_decide: role === "tenant_admin",
+        status: elsewhere() ? "skipped" : (decided ?? "pending"),
+        can_decide: superAdmin || role === "tenant_admin",
         categories: [
           {
             code: "kargo",
@@ -162,24 +176,59 @@ const test = base.extend<{
             is_active: true,
           },
         ],
-        pending_batches: decided
-          ? []
-          : [
-              {
-                job_id: JOB_ID,
-                file_name: queuedJob.file_name,
-                total_rows: queuedJob.total_rows,
-                created_at: queuedJob.created_at,
-              },
-            ],
+        pending_batches:
+          decided || elsewhere() || scenario.queueCleared
+            ? []
+            : [
+                {
+                  job_id: JOB_ID,
+                  file_name: queuedJob.file_name,
+                  total_rows: queuedJob.total_rows,
+                  created_at: queuedJob.created_at,
+                },
+              ],
       });
       await context.route("**/mock-api/**", async (route: Route) => {
         const request = route.request();
         const url = new URL(request.url());
         const path = url.pathname.replace("/mock-api", "");
         const method = request.method();
-        if (path === "/auth/me") return route.fulfill({ json: me });
-        if (path === "/tenants/me/onboarding/category-setup")
+        if (path === "/auth/me") return route.fulfill({ json: me() });
+        if (path === "/auth/switch-tenant" && method === "POST") {
+          activeTenant = (request.postDataJSON() as { tenant_id: string }).tenant_id;
+          calls.switched.push(activeTenant);
+          return route.fulfill({ json: {} });
+        }
+        if (path === "/admin/tenants" && method === "GET")
+          return route.fulfill({ json: { tenants: [] } });
+        if (path === "/admin/category-setup/pending" && method === "GET")
+          return route.fulfill({
+            json: {
+              tenants: [
+                ...(decided
+                  ? []
+                  : [
+                      {
+                        tenant_id: WAITING_TENANT,
+                        name: "Bekleyen Kurum",
+                        slug: "bekleyen",
+                        waiting_batches: 1,
+                        waiting_rows: queuedJob.total_rows,
+                        waiting_since: queuedJob.created_at,
+                      },
+                    ]),
+                {
+                  tenant_id: "kurum-3",
+                  name: "Verisiz Kurum",
+                  slug: "verisiz",
+                  waiting_batches: 0,
+                  waiting_rows: 0,
+                  waiting_since: null,
+                },
+              ],
+            },
+          });
+        if (path === "/tenants/me/onboarding/category-setup" && method === "GET" && activeTenant)
           return route.fulfill({ json: setup() });
         if (path === "/tenants/me/onboarding/suggest-categories" && method === "POST") {
           calls.suggest += 1;
@@ -229,7 +278,7 @@ test.describe("ilk analiz kategori kapısı", () => {
   // Sayfalar ilk istekte derlenir; senaryoların bekleme süresini yemesin.
   test.beforeAll(async ({ auditOrigin }, testInfo) => {
     testInfo.setTimeout(180_000);
-    for (const path of ["/analyze/upload", "/analyze/upload/history"]) {
+    for (const path of ["/analyze/upload", "/analyze/upload/history", "/admin/tenants"]) {
       const response = await fetch(`${auditOrigin}${path}`);
       if (!response.ok) throw new Error(`${path} derlenemedi (${response.status}).`);
     }
@@ -363,5 +412,88 @@ test.describe("ilk analiz kategori kapısı", () => {
 
     await expect(page.getByText("İlk analiz kategori onayı bekliyor")).toHaveCount(0);
     expect(calls.decide).toEqual([{ outcome: "skipped" }]);
+  });
+
+  test("süper yönetici bekleyen kurumu listede görür, kuruma geçip kararı verir", async ({
+    page,
+    openApp,
+  }) => {
+    const calls = await openApp("/admin/tenants", { superAdmin: true });
+
+    const card = page.getByRole("region", { name: "Kategori onayı bekleyen kurumlar" });
+    const waitingRows = card.getByRole("listitem");
+    await expect(waitingRows).toHaveCount(1);
+    await expect(waitingRows.getByText("Bekleyen Kurum", { exact: true })).toBeVisible();
+    await expect(card.getByText("854 kayıt (1 aktarım)")).toBeVisible();
+    await expect(card.getByText(/Henüz verisi olmayan kurumlar.*Verisiz Kurum/)).toBeVisible();
+    // Etkin kurumun kararı verilmiş: kendi şeridi yok.
+    await expect(page.getByText("İlk analiz kategori onayı bekliyor")).toHaveCount(0);
+
+    await card.getByRole("button", { name: "Kuruma geç ve incele" }).click();
+
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("Burs Süreci").first()).toBeVisible();
+    await expect(dialog.getByRole("checkbox", { name: "Ürün" })).toBeChecked();
+    expect(calls.switched).toEqual([WAITING_TENANT]);
+    expect(calls.suggest).toBe(1);
+
+    await dialog.getByRole("button", { name: "Varsayılan kategorilerle devam et" }).click();
+
+    await expect(waitingRows).toHaveCount(0);
+    await expect(card.getByText("Şu an verisi bekleyen kurum yok.")).toBeVisible();
+    expect(calls.decide).toEqual([{ outcome: "skipped" }]);
+  });
+
+  test("etkin kurumu olmayan süper yönetici listeden kuruma geçip seçimi tek istekte kaydeder", async ({
+    page,
+    openApp,
+  }) => {
+    const calls = await openApp("/admin/tenants", { superAdmin: true, startWithoutTenant: true });
+    const card = page.getByRole("region", { name: "Kategori onayı bekleyen kurumlar" });
+    await card.getByRole("button", { name: "Kuruma geç ve incele" }).click();
+
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("Burs Süreci").first()).toBeVisible();
+    await dialog.getByRole("checkbox", { name: "Ürün" }).uncheck();
+    await dialog.getByRole("button", { name: "Seçilenleri uygula ve analizi başlat" }).click();
+
+    await expect(card.getByText("Şu an verisi bekleyen kurum yok.")).toBeVisible();
+    expect(calls.switched).toEqual([WAITING_TENANT]);
+    expect(calls.decide).toEqual([
+      {
+        outcome: "applied",
+        selection: {
+          enabled_category_codes: ["teknik_destek", "diger"],
+          active_subcategory_codes: ["baglanti", "genel_yorum", "baska_marka_konu_disi"],
+          top_categories: [
+            {
+              code: "burs_sureci",
+              label_tr: "Burs Süreci",
+              description: "Burs başvurusu ve sonucu.",
+            },
+          ],
+          subcategories: [],
+        },
+      },
+    ]);
+  });
+
+  test("listede görünse de bekleyen verisi kalmayan kurum için öneri istenmez", async ({
+    page,
+    openApp,
+  }) => {
+    const calls = await openApp("/admin/tenants", {
+      superAdmin: true,
+      startWithoutTenant: true,
+      queueCleared: true,
+    });
+    const setup = page.waitForResponse("**/mock-api/tenants/me/onboarding/category-setup");
+    await page.getByRole("button", { name: "Kuruma geç ve incele" }).click();
+    await (await setup).finished();
+    await expect(page.getByRole("button", { name: "Önerileri incele" })).toBeVisible();
+    expect(calls.switched).toEqual([WAITING_TENANT]);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(calls.suggest).toBe(0);
+    expect(calls.decide).toEqual([]);
   });
 });

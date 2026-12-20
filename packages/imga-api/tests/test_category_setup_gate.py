@@ -551,3 +551,124 @@ async def test_decided_kurum_upload_is_not_flagged(
     body = _upload(batch_client, token, tmp_path)
     assert body["status"] == "queued"
     assert body["awaiting_category_setup"] is False
+
+
+_PENDING_LIST = "/admin/category-setup/pending"
+
+
+async def _super_token(
+    client: TestClient, admin_session: AsyncSession, seeded: tuple[User, UUID, str]
+) -> str:
+    user, tid, pw = seeded
+    async with admin_session.begin():
+        row = await admin_session.get(User, user.id)
+        assert row is not None
+        row.is_super_admin = True
+    return login_token(client, user.email, pw, tid)
+
+
+def _awaiting(client: TestClient, token: str) -> list[dict[str, Any]]:
+    response = client.get(_PENDING_LIST, headers=_auth(token))
+    assert response.status_code == 200, response.text
+    rows: list[dict[str, Any]] = response.json()["tenants"]
+    return rows
+
+
+async def test_super_admin_lists_kurums_awaiting_setup(
+    batch_client: TestClient,
+    pending_tenant: tuple[User, UUID, str],
+    semi_auto_tenant: tuple[User, UUID, str],
+    admin_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    user, tid, pw = pending_tenant
+    _super_user, decided_tid, _ = semi_auto_tenant
+    super_token = await _super_token(batch_client, admin_session, semi_auto_tenant)
+    token = login_token(batch_client, user.email, pw, tid)
+
+    # Verisi hiç gelmemiş ikinci bir kurum: listede kalır ama sona düşer.
+    idle_user, idle_tid, _ = await seed_tenant_with_admin(admin_session, category_setup=None)
+    try:
+        before = {row["tenant_id"]: row for row in _awaiting(batch_client, super_token)}
+        assert str(decided_tid) not in before
+        assert before[str(tid)]["waiting_batches"] == 0
+        assert before[str(tid)]["waiting_since"] is None
+
+        body = _upload(batch_client, token, tmp_path)
+        rows = _awaiting(batch_client, super_token)
+        ids = [r["tenant_id"] for r in rows]
+        row = rows[ids.index(str(tid))]
+        assert row["waiting_batches"] == 1
+        assert row["waiting_rows"] == body["total_rows"]
+        assert row["waiting_since"] is not None
+        idle = rows[ids.index(str(idle_tid))]
+        assert idle["waiting_batches"] == 0
+        assert idle["waiting_since"] is None
+        assert ids.index(str(tid)) < ids.index(str(idle_tid))
+    finally:
+        await cleanup_tenant(admin_session, idle_user.id, idle_tid)
+    # Liste, kurumun kendi ekranındaki durumla aynı şeyi söyler.
+    assert await _status(admin_session, tid) == "pending"
+    setup = batch_client.get("/tenants/me/onboarding/category-setup", headers=_auth(token))
+    assert len(setup.json()["pending_batches"]) == row["waiting_batches"]
+
+    decided = batch_client.post(
+        "/tenants/me/onboarding/category-setup/decide",
+        headers=_auth(token),
+        json={"outcome": "skipped"},
+    )
+    assert decided.status_code == 200, decided.text
+    after = {r["tenant_id"] for r in _awaiting(batch_client, super_token)}
+    assert str(tid) not in after
+
+
+async def test_awaiting_list_skips_analyzed_and_deleted_kurums(
+    batch_client: TestClient,
+    pending_tenant: tuple[User, UUID, str],
+    semi_auto_tenant: tuple[User, UUID, str],
+    admin_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    user, tid, pw = pending_tenant
+    super_token = await _super_token(batch_client, admin_session, semi_auto_tenant)
+    _upload(batch_client, login_token(batch_client, user.email, pw, tid), tmp_path)
+
+    def listed() -> bool:
+        return any(r["tenant_id"] == str(tid) for r in _awaiting(batch_client, super_token))
+
+    assert listed()
+
+    async with admin_session.begin():
+        await admin_session.execute(
+            text("UPDATE analyze_batch_jobs SET succeeded_rows = 1 WHERE tenant_id = :t"),
+            {"t": str(tid)},
+        )
+    assert await _status(admin_session, tid) == "not_required"
+    assert not listed()
+
+    async with admin_session.begin():
+        await admin_session.execute(
+            text("UPDATE analyze_batch_jobs SET succeeded_rows = 0 WHERE tenant_id = :t"),
+            {"t": str(tid)},
+        )
+        await admin_session.execute(
+            text("UPDATE tenants SET deleted_at = now() WHERE id = :t"), {"t": str(tid)}
+        )
+    try:
+        assert not listed()
+    finally:
+        async with admin_session.begin():
+            await admin_session.execute(
+                text("UPDATE tenants SET deleted_at = NULL WHERE id = :t"), {"t": str(tid)}
+            )
+    assert listed()
+
+
+async def test_awaiting_list_requires_super_admin(
+    batch_client: TestClient,
+    pending_tenant: tuple[User, UUID, str],
+) -> None:
+    user, tid, pw = pending_tenant
+    token = login_token(batch_client, user.email, pw, tid)
+    response = batch_client.get(_PENDING_LIST, headers=_auth(token))
+    assert response.status_code == 403
