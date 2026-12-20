@@ -1257,6 +1257,7 @@ async def _process_chunk(
             CALL_TYPE_CLASSIFICATION,
             LLMCallAuditor,
             LLMCallContext,
+            audit_question_confirmation,
         )
 
         # Anchor the audit row to the chunk via a stable digest of the
@@ -1318,6 +1319,9 @@ async def _process_chunk(
                 output_tokens=chunk_out if chunk_out else None,
                 duration_ms=chunk_duration if chunk_duration else None,
             )
+        await audit_question_confirmation(
+            app_session, audit_ctx, prompt=chunk_anchor, stats=classifier_stats
+        )
 
         # Snapshot the tenant's real automation_mode once per chunk.
         # The reviews CHECK constraint allows ONLY 'manual' / 'semi_auto' /
@@ -1783,6 +1787,7 @@ async def _process_chunk(
             "rows_succeeded": succeeded,
             "rows_failed": failed,
             "rows_with_llm_fallback": llm_fallback_count,
+            **classifier_stats,
             "tickets_created": tickets,
             "duplicates_skipped": duplicates,
             "bert_ms": round(bert_seconds * 1000, 2),

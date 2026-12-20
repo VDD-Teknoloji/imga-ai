@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -19,6 +21,7 @@ from imga_core.config import (
     SENTIMENT_POSITIVE_THRESHOLD,
 )
 from imga_core.language_policy import has_arabic_script
+from imga_core.llm.unified_classifier import UnifiedBatchStats
 from imga_core.models import AnalysisResult, CategoryClassification, OverrideHit, SentimentLabel
 from imga_core.overrides import (
     KnowledgeBase,
@@ -32,6 +35,7 @@ from imga_core.perspectives import (
     classify_company_perspective,
     classify_customer_perspective,
 )
+from imga_core.questions import QuestionDecision, is_question_candidate
 from imga_core.rules import RuleEngine
 from imga_core.summary import generate_heuristic_summary
 
@@ -40,9 +44,60 @@ if TYPE_CHECKING:
         FewShotExample,
         GeminiUnifiedEngine,
         PerspectiveOptions,
+        UnifiedPrediction,
     )
 
 _logger = logging.getLogger(__name__)
+
+
+async def _confirm_questions(
+    engine: GeminiUnifiedEngine,
+    texts: list[str],
+    predictions: list[UnifiedPrediction],
+    *,
+    multilingual: bool,
+    deadline: float | None,
+    stats_sink: dict[str, int] | None,
+) -> list[QuestionDecision]:
+    enabled = os.getenv("IMGA_QUESTION_CONFIRM", "true").strip().lower() not in {
+        "0",
+        "false",
+        "off",
+    }
+    indices = [
+        i
+        for i, prediction in enumerate(predictions)
+        if not multilingual and is_question_candidate(texts[i], prediction.genuine_question)
+    ]
+    answers: dict[int, bool] = {}
+    stats = UnifiedBatchStats()
+    if enabled and indices:
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout_at(deadline):
+                local = await engine.confirm_questions_async([texts[i] for i in indices], stats)
+            answers = {indices[i]: answer for i, answer in local.items()}
+        except Exception as exc:
+            # The manual request may run out of time after its main pass succeeded.
+            stats.failed_calls += 1
+            _logger.warning("Keeping main question decisions: %s", type(exc).__name__)
+        stats.duration_ms = int((time.monotonic() - started) * 1000)
+    if stats_sink is not None:
+        stats_sink.update(
+            question_candidates=len(indices) if enabled else 0,
+            question_answered=len(answers),
+            question_calls=stats.calls,
+            question_failed_calls=stats.failed_calls,
+            question_input_tokens=stats.input_tokens,
+            question_output_tokens=stats.output_tokens,
+            question_duration_ms=stats.duration_ms,
+        )
+
+    candidates = set(indices)
+    return [
+        QuestionDecision(p.genuine_question, i in candidates, answers.get(i))
+        for i, p in enumerate(predictions)
+    ]
 
 
 class AnalysisPipeline:
@@ -88,6 +143,8 @@ class AnalysisPipeline:
         category_descriptions: dict[str, str] | None = None,
         experience_sink: list[str | None] | None = None,
         journey_sink: list[str | None] | None = None,
+        question_sink: list[QuestionDecision] | None = None,
+        deadline: float | None = None,
     ) -> list[AnalysisResult]:
         """Sprint 11.0 — birleşik LLM yolu: sentiment + kategori tek
         Gemini batch çağrı setinden gelir; BERT ve keyword/LLM-fallback
@@ -120,24 +177,41 @@ class AnalysisPipeline:
         2026-10-14 — ``journey_sink`` aynı desenle modelin yolculuk
         aşaması kararını (``imga_core.journey.JOURNEY_STAGES`` | None)
         satır sırasına göre geri verir.
+
+        ``question_sink`` ölçüm için iki turun ayrı kararlarını döndürür.
+        Tekil istekte iki tur aynı süre sınırını paylaşır. Yalnız
+        ilk turun zaman aşımı klasik yola düşürür.
         """
         n = len(texts)
         if n == 0:
             return []
         normalized = [t if isinstance(t, str) else "" for t in texts]
 
+        mena = getattr(engine, "analysis_profile", "tr") == "mena"
+        multilingual_rows = [mena or has_arabic_script(text) for text in normalized]
         pre_overrides: list[OverrideHit | None] = [None] * n
         for i, text in enumerate(normalized):
-            if getattr(engine, "analysis_profile", "tr") != "mena" and not has_arabic_script(text):
+            if not multilingual_rows[i]:
                 pre_overrides[i] = self._pre_bert_lookup(text)
 
-        predictions, stats = await engine.classify_unified_batch_async(
+        async with asyncio.timeout_at(deadline):
+            predictions, stats = await engine.classify_unified_batch_async(
+                normalized,
+                available_categories=available_categories,
+                few_shot=few_shot,
+                perspective_options=perspective_options,
+                category_descriptions=category_descriptions,
+            )
+        questions = await _confirm_questions(
+            engine,
             normalized,
-            available_categories=available_categories,
-            few_shot=few_shot,
-            perspective_options=perspective_options,
-            category_descriptions=category_descriptions,
+            predictions,
+            multilingual=any(multilingual_rows),
+            deadline=deadline,
+            stats_sink=stats_sink,
         )
+        if question_sink is not None:
+            question_sink[:] = questions
         if perspective_sink is not None:
             perspective_sink.clear()
             perspective_sink.extend(p.perspective_code for p in predictions)
@@ -156,9 +230,7 @@ class AnalysisPipeline:
         results: list[AnalysisResult] = []
         for i, text in enumerate(normalized):
             unified = predictions[i]
-            multilingual = getattr(engine, "analysis_profile", "tr") == "mena" or has_arabic_script(
-                text
-            )
+            multilingual = multilingual_rows[i]
             categorization = CategoryClassification(
                 primary=unified.category,
                 primary_confidence=unified.category_confidence,
@@ -191,7 +263,7 @@ class AnalysisPipeline:
                     ),
                     categorization,
                     employee_voice=unified.employee_voice,
-                    genuine_question=unified.genuine_question,
+                    genuine_question=questions[i].genuine_question,
                 )
             )
         return results

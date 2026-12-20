@@ -140,6 +140,7 @@ services:
           tests/test_reviews_list.py \
           tests/test_reviews_summary.py \
           tests/test_employee_and_questions.py \
+          tests/test_question_confirmation.py \
           tests/test_root_cause_overview.py \
           tests/test_root_cause_autogen.py \
           tests/test_root_cause_context.py \
@@ -267,6 +268,7 @@ services:
           tests-core/test_key_rotation.py \
           tests-core/test_openrouter_provider.py \
           tests-core/test_unified_classifier.py \
+          tests-core/test_question_confirmation.py \
           tests-core/test_category_selection.py \
           tests-core/test_categories_lexicons.py \
           tests-core/test_metrics_pure_formulas.py \

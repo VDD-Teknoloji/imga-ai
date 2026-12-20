@@ -183,6 +183,7 @@ def _fake_unified(
         category_descriptions: dict[str, str] | None = None,
         experience_sink: list[str | None] | None = None,
         journey_sink: list[str | None] | None = None,
+        **_ignored: Any,
     ) -> list[AnalysisResult]:
         if perspective_sink is not None:
             perspective_sink.clear()

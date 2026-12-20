@@ -33,13 +33,10 @@ and ``workers/reanalyzer._process_reanalysis_chunk``:
                        and the correction semantic lookup.
   Faz 3 (short tx)  — semantic reads (pgvector, indexed — no external
                        API), only if Faz 2 produced a vector.
-  Faz 4 (no tx)     — classification. The unified attempt is capped at
-                       ``_MANUAL_UNIFIED_TIMEOUT_SECONDS`` via
-                       ``asyncio.wait_for`` so a single interactive
-                       request never rides the engine's own multi-
-                       minute rotation ladder; on timeout/failure it
-                       falls back to the classic pipeline (unchanged
-                       behaviour otherwise).
+  Faz 4 (no tx)     — classification. Both passes share the deadline
+                       set by ``_MANUAL_UNIFIED_TIMEOUT_SECONDS``. A main
+                       timeout uses the classic pipeline. A confirmation
+                       timeout keeps the successful main classification.
   (in-memory)       — apply the winning correction (exact > semantic)
                        to the analysis. Pure, no I/O.
   Faz 5 (write tx)  — audit row (retroactive, duration measured around
@@ -89,6 +86,7 @@ from imga_api.services.llm_audit_service import (
     CALL_TYPE_CLASSIFICATION,
     LLMCallAuditor,
     LLMCallContext,
+    audit_question_confirmation,
 )
 from imga_api.services.strategic_constants import terminology_directive
 from imga_api.workers.batch_analyzer import (
@@ -400,18 +398,8 @@ async def _load_recent_correction_examples(
     ]
 
 
-# 2026-08-18 (bulgu FX3) — manuel tek-yorum analizinde birleşik motoru
-# TEK TUR dener: rotasyon merdivenine (4 deneme × 240s OpenRouter hard-
-# timeout + 5/15/30s uykular, bkz. imga_core.llm.unified_classifier.
-# GeminiUnifiedEngine._call_with_rotation / _ROTATION_RETRY_DELAYS)
-# asla girmeden ~60s içinde ya sonuç ya da klasik fallback. imga-core
-# bu dalga donduruldu — motor imzasında retry sayısını kapatan bir
-# parametre yok (yalnız modül-özel sabitler), bu yüzden tavan burada
-# (route katmanında, asyncio.wait_for ile) uygulanır. Tek yorumluk
-# interaktif bir istek için 4×240s retry merdiveni anlamsız — ~17
-# dakika bağlantı/transaction tutma riskini taşır (bkz. modül
-# docstring'i). Fonksiyon gövdesinde okunur (parametre varsayılanı
-# DEĞİL) ki testler ``monkeypatch.setattr`` ile değiştirebilsin.
+# Tekil istekte motorun tüm rotasyonunu dakikalarca beklememek için
+# süreyi iki tura ortak sınırlıyoruz. Soru teyidi kalan süreyi kullanır.
 _MANUAL_UNIFIED_TIMEOUT_SECONDS = 60.0
 
 
@@ -423,6 +411,7 @@ async def _classify_manual_analysis(
     *,
     allow_classic: bool = True,
     available_categories: list[str] | None = None,
+    stats_sink: dict[str, int] | None = None,
 ) -> tuple[AnalysisResult, bool, str, str, str | None, str | None, str | None]:
     """Sınıflandırma: birleşik motor mevcutsa öncelik onun (few-shot
     enjeksiyonu YALNIZ bu yoldan mümkün — ``HybridClassifier``'ın
@@ -446,19 +435,18 @@ async def _classify_manual_analysis(
         experience_sink: list[str | None] = []
         journey_sink: list[str | None] = []
         try:
-            results = await asyncio.wait_for(
-                pipeline.analyze_batch_unified_async(
-                    [text],
-                    engine=unified.engine,
-                    available_categories=unified.available_categories,
-                    few_shot=few_shot,
-                    perspective_options=unified.perspective_options,
-                    category_descriptions=unified.category_descriptions,
-                    perspective_sink=perspective_sink,
-                    experience_sink=experience_sink,
-                    journey_sink=journey_sink,
-                ),
-                timeout=_MANUAL_UNIFIED_TIMEOUT_SECONDS,
+            results = await pipeline.analyze_batch_unified_async(
+                [text],
+                engine=unified.engine,
+                available_categories=unified.available_categories,
+                few_shot=few_shot,
+                perspective_options=unified.perspective_options,
+                category_descriptions=unified.category_descriptions,
+                perspective_sink=perspective_sink,
+                experience_sink=experience_sink,
+                journey_sink=journey_sink,
+                stats_sink=stats_sink,
+                deadline=asyncio.get_running_loop().time() + _MANUAL_UNIFIED_TIMEOUT_SECONDS,
             )
             return (
                 results[0],
@@ -648,6 +636,7 @@ async def tenant_analyze(
     # LLM call already ran outside the transaction; this block is a
     # no-op body whose only job is to flip the auditor flags").
     classify_started = time.monotonic()
+    classifier_stats: dict[str, int] = {}
     (
         analysis,
         llm_used,
@@ -663,6 +652,7 @@ async def tenant_analyze(
         few_shot,
         allow_classic=not multilingual,
         available_categories=codes,
+        stats_sink=classifier_stats,
     )
     classify_duration_ms = int((time.monotonic() - classify_started) * 1000)
 
@@ -688,7 +678,14 @@ async def tenant_analyze(
         auditor = LLMCallAuditor(app_session, audit_ctx, prompt=body.text)
         async with auditor:
             auditor.mark_fallback_used(not llm_used)
-            auditor.record_success(duration_ms=classify_duration_ms)
+            auditor.record_success(
+                input_tokens=classifier_stats.get("llm_total_input_tokens") or None,
+                output_tokens=classifier_stats.get("llm_total_output_tokens") or None,
+                duration_ms=classifier_stats.get("llm_duration_ms", classify_duration_ms),
+            )
+        await audit_question_confirmation(
+            app_session, audit_ctx, prompt=body.text, stats=classifier_stats
+        )
 
         # 2026-08-18 (bulgu) — LLM'in KENDİ perspektif/deneyim
         # tahminini okumak için etiket sözlüğü gerekir: unified
