@@ -280,7 +280,10 @@ export const analyze: Bundle = {
     "analyze.twitter.period.30": "Son 30 gün",
     "analyze.twitter.period.90": "Son 90 gün",
     "analyze.twitter.period.365": "Son 1 yıl",
-    "analyze.twitter.costGuard": "En çok {limit} gönderi okunur (yaklaşık {cost} USD).",
+    "analyze.twitter.costGuard":
+      "En fazla {limit} gönderi okunur. Toplam ücret en çok {cost} USD olur.",
+    "analyze.twitter.authorCostHelp":
+      "X, yazar bilgileri için ayrıca ücret alabilir. Bu ücret tahmine dahildir.",
     "analyze.twitter.dailyRemaining": "Bugün Kurum için X’ten {remaining} gönderi daha okunabilir.",
     "analyze.twitter.dailyInsufficient":
       "Kurumun bugünkü kotasından {remaining} gönderi kaldı. X her arama için en az {minimum} gönderilik kota gerektirir.",
@@ -740,7 +743,10 @@ export const analyze: Bundle = {
     "analyze.twitter.period.30": "Last 30 days",
     "analyze.twitter.period.90": "Last 90 days",
     "analyze.twitter.period.365": "Last year",
-    "analyze.twitter.costGuard": "Up to {limit} posts will be read (about {cost} USD).",
+    "analyze.twitter.costGuard":
+      "Up to {limit} posts will be read. The total cost is at most {cost} USD.",
+    "analyze.twitter.authorCostHelp":
+      "X may charge separately for author information. This estimate includes that charge.",
     "analyze.twitter.dailyRemaining": "Your organization can read {remaining} more X posts today.",
     "analyze.twitter.dailyInsufficient":
       "Your organization has {remaining} reads left today. X requires at least {minimum} reads for each search.",
@@ -753,7 +759,7 @@ export const analyze: Bundle = {
       "Could not verify your organization’s daily X read allowance. Please try again later.",
     "analyze.twitter.accessDenied":
       "The X application does not have access to this search endpoint. Contact your administrator.",
-    "analyze.twitter.configFailed": "Could not load the price per post from X.",
+    "analyze.twitter.configFailed": "Could not load X read prices.",
     "analyze.twitter.tokenRejected":
       "X rejected the access token. Ask your administrator to renew it.",
     "analyze.twitter.creditsExhausted":

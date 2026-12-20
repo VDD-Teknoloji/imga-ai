@@ -297,6 +297,32 @@ async def test_fetch_tweets_counts_strict_matches_only_when_requested(
     assert [tweet.text for tweet in result.tweets] == (texts[-1:] if strict else texts)
 
 
+@pytest.mark.parametrize("strict", [True, False])
+async def test_reply_relevance_uses_leading_mentions_without_expanded_targets(strict: bool) -> None:
+    page = {
+        "data": [
+            {"id": "1", "text": "@Destek @Kargo Paket teslim edilmedi"},
+            {"id": "2", "text": "@Baska Paket teslim edilmedi"},
+            {"id": "3", "text": "@Baska Marka ürünü kusurlu"},
+        ],
+        "meta": {},
+    }
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=page))
+    result = await fetch_tweets(
+        provider=XApi("stub", transport=transport),
+        period_days=7,
+        term="marka",
+        exclude_handle="destek",
+        count=10,
+        strict_match=strict,
+        include_authors=not strict,
+    )
+    assert [tweet.id for tweet in result.tweets] == ["1", "3"]
+    assert result.filtered_out == 1
+    assert result.tweets[0].leading_mentions == ["@Destek", "@Kargo"]
+    assert result.tweets[0].text == "Paket teslim edilmedi"
+
+
 # --- birim: #işbirliği/#reklam ön-filtresi ---------------------------
 
 
@@ -384,8 +410,9 @@ async def test_post_id_filters_progress_and_accounting() -> None:
     assert result.tweets[0].author_id == "42"
     assert progress[0].tweets_found == 2
     assert progress[0].excluded_collab == progress[0].filtered_out == 1
-    meta = result.accounting(requested=10, accepted=1, price=0.01)
-    assert meta["estimated_cost_usd"] == 0.1
+    meta = result.accounting(requested=10, accepted=1, price_per_post=0.01, price_per_user=0.012)
+    assert meta["distinct_authors"] == 2
+    assert meta["estimated_cost_usd"] == 0.124
     assert meta["endpoint"] == "recent"
     assert meta["dropped"] == {
         "already_imported": 1,
@@ -408,7 +435,10 @@ async def test_late_rate_limit_keeps_paid_results_and_retry_time() -> None:
             return httpx.Response(429, headers={"retry-after": "40"})
         return httpx.Response(
             200,
-            json={"data": [{"id": "123", "text": "Kargo gelmedi"}], "meta": {"next_token": "next"}},
+            json={
+                "data": [{"id": "123", "text": "Kargo gelmedi", "author_id": "42"}],
+                "meta": {"next_token": "next"},
+            },
         )
 
     result = await fetch_tweets(
@@ -417,7 +447,8 @@ async def test_late_rate_limit_keeps_paid_results_and_retry_time() -> None:
         count=10,
         period_days=7,
     )
-    meta = result.accounting(10, len(result.tweets), 0.01)
+    meta = result.accounting(10, len(result.tweets), 0.01, 0.02)
+    assert meta["distinct_authors"] == 0
     assert meta["accepted"] == meta["fetched"] == 1
     assert meta["estimated_cost_usd"] == 0.01
     assert meta["provider_error"] == "rate_limited"
@@ -431,7 +462,11 @@ async def test_read_guard_accounts_for_every_paid_post() -> None:
         return httpx.Response(
             200,
             json={
-                "data": [{"id": str(i + n * 10), "text": "diğer"} for i in range(10)],
+                "data": [
+                    {"id": str(i + n * 10), "text": "diğer", "author_id": str(i % 2 + n)}
+                    for i in range(10)
+                ],
+                "includes": {"users": [{"id": str(n)}, {"id": str(n + 1)}]},
                 "meta": {"next_token": str(n + 1)},
             },
         )
@@ -442,10 +477,11 @@ async def test_read_guard_accounts_for_every_paid_post() -> None:
         count=10,
         period_days=7,
     )
-    meta = result.accounting(10, 0, 0.005)
+    meta = result.accounting(10, 0, 0.005, 0.01)
     assert meta["bound_reached"] is True
     assert meta["fetched"] == meta["read_limit"] == 30
-    assert meta["estimated_cost_usd"] == 0.15
+    assert meta["distinct_authors"] == 4
+    assert meta["estimated_cost_usd"] == 0.19
     assert result.dropped["relevance"] == 30
 
 
@@ -622,13 +658,17 @@ async def test_twitter_import_requires_configuration(
     assert r.status_code == 503, r.text
     assert "IMGA_X_API_BEARER_TOKEN" in r.text
     app.state.settings = replace(
-        app.state.settings, x_api_bearer_token="stub", x_api_price_per_post_usd=0.012
+        app.state.settings,
+        x_api_bearer_token="stub",
+        x_api_price_per_post_usd=0.012,
+        x_api_price_per_user_usd=0.019,
     )
     config = batch_client.get(
         "/tenants/me/analyze/twitter-import/config", headers={"Authorization": f"Bearer {token}"}
     )
     values = config.json()
     assert values["configured"] is True and values["price_per_post_usd"] == 0.012
+    assert values["price_per_user_usd"] == 0.019
     assert values["daily_limit"] == values["daily_remaining"] == 10_000
     assert datetime.fromisoformat(values["reset_at"]).hour == 0
     assert _post(batch_client, token, {"term": "Ornekmarka", "period_days": 8}).status_code == 422
@@ -644,9 +684,13 @@ async def test_twitter_import_happy_path(
     user, tid, pw = semi_auto_tenant
     token = login_token(batch_client, user.email, pw, tid)
     _enable_key(batch_client)
+    app.state.settings = replace(
+        app.state.settings, x_api_price_per_post_usd=0.007, x_api_price_per_user_usd=0.023
+    )
 
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.url.path.endswith("/all")
+        assert request.url.params["expansions"] == "author_id"
         assert request.url.params["query"] == build_search_query("Ornekmarka", None)
         return httpx.Response(
             200,
@@ -757,6 +801,7 @@ async def test_twitter_import_happy_path(
     assert job.import_meta == meta
     assert meta["fetched"] == meta["accepted"] + sum(meta["dropped"].values())
     assert meta["accepted"] == 2
+    assert meta["distinct_authors"] == 1 and meta["estimated_cost_usd"] == 0.044
     assert meta["period_days"] == 90 and not meta["daily_limit_reached"]
     config = batch_client.get(
         "/tenants/me/analyze/twitter-import/config", headers={"Authorization": f"Bearer {token}"}
@@ -772,6 +817,7 @@ async def test_twitter_import_happy_path(
     second = _get_job(batch_client, token, repeated.json()["job_id"]).json()["import_meta"]
     assert second["accepted"] == 0
     assert second["dropped"]["already_imported"] == 2
+    assert second["distinct_authors"] == 1 and second["estimated_cost_usd"] == 0.044
     assert second["fetched"] == sum(second["dropped"].values())
 
 

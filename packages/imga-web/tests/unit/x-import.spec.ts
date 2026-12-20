@@ -43,14 +43,19 @@ test("the import result URL selects the exact batch even after it finishes", () 
   }
 });
 
-test("the read cap and server's unit price produce the localized pre-import estimate", () => {
-  expect(
-    translate("tr")("analyze.twitter.costGuard", estimateXImport(200, 0.005, "tr", 10000)),
-  ).toBe("En çok 600 gönderi okunur (yaklaşık 3,00 USD).");
-  expect(estimateXImport(1200, 0.006, "en", 10000)).toEqual({ limit: "3,000", cost: "18.00" });
-  expect(estimateXImport(250, 0.005, "tr", 320)).toEqual({ limit: "320", cost: "1,60" });
-  expect(estimateXImport(100, 0.005, "tr", 9)).toEqual({ limit: "0", cost: "0,00" });
-  expect(estimateXImport(100, 0.005, "tr", 10)).toEqual({ limit: "10", cost: "0,05" });
+test("the X upper bound allows one author per post and respects both read caps", () => {
+  const tr = estimateXImport(200, 0.005, 0.01, "tr", 10000);
+  expect(translate("tr")("analyze.twitter.costGuard", tr)).toBe(
+    "En fazla 600 gönderi okunur. Toplam ücret en çok 9,00 USD olur.",
+  );
+  const en = estimateXImport(1200, 0.006, 0.002, "en", 10000);
+  expect(translate("en")("analyze.twitter.costGuard", en)).toBe(
+    "Up to 3,000 posts will be read. The total cost is at most 24.00 USD.",
+  );
+  expect(estimateXImport(250, 0.005, 0.01, "tr", 320)).toEqual({ limit: "320", cost: "4,80" });
+  expect(estimateXImport(100, 0.005, 0.01, "tr", 9)).toEqual({ limit: "0", cost: "0,00" });
+  expect(estimateXImport(100, 0.005, 0.01, "tr", 10)).toEqual({ limit: "10", cost: "0,15" });
+  expect(estimateXImport(100, 0.005, 0, "en", 10)).toEqual({ limit: "10", cost: "0.05" });
 });
 
 const meta: XImportMeta = {
@@ -62,11 +67,12 @@ const meta: XImportMeta = {
   requested: 200,
   pages: 3,
   fetched: 240,
+  distinct_authors: 80,
   dropped: { relevance: 120, already_imported: 30, duplicate: 0 },
   accepted: 90,
   oldest_at: "2026-09-20T12:00:00Z",
   newest_at: "2026-12-19T12:00:00Z",
-  estimated_cost_usd: 1.2,
+  estimated_cost_usd: 2,
   read_limit: 600,
   bound_reached: false,
 };
@@ -77,7 +83,7 @@ test("X accounting includes nonzero drop reasons, date span, cost and an explici
     "X'ten 240 gönderi okundu · 150 elendi (alaka dışı 120, zaten kayıtlı 30) · 90 kaydedildi",
   );
   expect(summary).toMatch(/Eyl.*Ara.*2026/);
-  expect(summary).toContain("1,20 USD");
+  expect(summary).toContain("Yaklaşık 2,00 USD");
   expect(summary).not.toContain("okuma sınırına");
   const empty = formatXImportSummary(
     {
@@ -94,6 +100,7 @@ test("X accounting includes nonzero drop reasons, date span, cost and an explici
     translate("en"),
   );
   expect(empty).toContain("240 excluded (already imported 240) · 0 saved");
+  expect(empty).toContain("About 2.00 USD");
   expect(empty).toContain("read limit of 240");
   expect(empty).not.toContain("Invalid Date");
 });
@@ -193,6 +200,7 @@ test("both languages cover X errors, counters, period choices and customer filte
       "queryInfo",
       "periodLabel",
       "costGuard",
+      "authorCostHelp",
     ]) {
       expect(t(`analyze.twitter.${key}`)).toBeTruthy();
     }

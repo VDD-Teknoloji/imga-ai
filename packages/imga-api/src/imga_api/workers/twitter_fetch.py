@@ -430,6 +430,7 @@ async def process_twitter_fetch_job(
     *,
     provider: SearchProvider,
     price_per_post: float,
+    price_per_user: float,
     daily_limit: int,
     scheduler: AsyncIOScheduler | None = None,
 ) -> None:
@@ -448,6 +449,7 @@ async def process_twitter_fetch_job(
             context,
             provider=provider,
             price_per_post=price_per_post,
+            price_per_user=price_per_user,
             budget=ReadBudget(daily_limit, tenant_id, job_id),
             scheduler=scheduler,
         )
@@ -470,6 +472,7 @@ async def _run(
     *,
     provider: SearchProvider,
     price_per_post: float,
+    price_per_user: float,
     budget: ReadBudget,
     scheduler: AsyncIOScheduler | None = None,
 ) -> None:
@@ -587,7 +590,7 @@ async def _run(
         ai_check_skipped=ai_check_skipped,
     )
 
-    meta = result.accounting(payload.count, len(tweets), price_per_post)
+    meta = result.accounting(payload.count, len(tweets), price_per_post, price_per_user)
     dir_id = job_id
     job_dir = context.settings.upload_dir / str(tenant_id) / str(dir_id)
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -786,6 +789,7 @@ async def process_twitter_fetch_task(
             worker_context,
             provider=XApi(settings.x_api_bearer_token),
             price_per_post=settings.x_api_price_per_post_usd,
+            price_per_user=settings.x_api_price_per_user_usd,
             daily_limit=settings.x_daily_read_limit,
         )
     except Exception:

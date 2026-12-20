@@ -152,13 +152,19 @@ def _select_tweets(
     }
 
 
+def _budget_error(code: str) -> HTTPException:
+    detail = "twitter_quota_reached" if code == "daily_limit_reached" else "twitter_unavailable"
+    return HTTPException(503, detail)
+
+
 @router.post("/fetch")
 async def fetch(
     body: SearchInput,
     request: Request,
     session: Annotated[AsyncSession, Depends(get_admin_session)],
 ) -> dict[str, Any]:
-    key = request.app.state.settings.x_api_bearer_token
+    settings = request.app.state.settings
+    key = settings.x_api_bearer_token
     if not key:
         raise HTTPException(503, "twitter_unavailable")
     terms = parse_search_terms(body.term)
@@ -168,13 +174,15 @@ async def fetch(
     await bind_trial(session)
     start = asyncio.get_running_loop().time()
     deadline = start + 150
-    budget = ReadBudget(request.app.state.settings.x_trial_daily_read_limit)
+    budget = ReadBudget(settings.x_trial_daily_read_limit)
+    period_days = settings.x_trial_period_days
     try:
         async with asyncio.timeout_at(deadline):
             await budget.require_available()
             result = await fetch_tweets(
                 provider=XApi(key),
-                period_days=7,
+                period_days=period_days,
+                include_authors=False,
                 budget=budget,
                 read_limit=read_bound(body.count),
                 term=body.term,
@@ -185,12 +193,12 @@ async def fetch(
                 deadline=start + 90,
             )
             if result.provider_error in ("budget_unavailable", "daily_limit_reached"):
-                raise HTTPException(503, "twitter_unavailable")
+                raise _budget_error(result.provider_error)
     except BudgetError as exc:
-        raise HTTPException(503, "twitter_unavailable") from exc
+        raise _budget_error(exc.code) from exc
     except TwitterFetchError as exc:
         if exc.code in ("budget_unavailable", "daily_limit_reached"):
-            raise HTTPException(503, "twitter_unavailable") from exc
+            raise _budget_error(exc.code) from exc
         raise HTTPException(502, "twitter_failed") from exc
     except TimeoutError as exc:
         raise HTTPException(504, "twitter_timeout") from exc
@@ -227,6 +235,7 @@ async def fetch(
             "handle": handle,
             "query": build_search_query(body.term, handle),
             "requested": body.count,
+            "period_days": period_days,
             "fetched_total": result.fetched_total,
             "pages": result.pages,
             "filtered_out": result.filtered_out,

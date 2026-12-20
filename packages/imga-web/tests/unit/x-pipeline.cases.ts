@@ -125,6 +125,7 @@ const batch: BatchJob = {
     requested: 100,
     pages: 3,
     fetched: 240,
+    distinct_authors: 80,
     dropped: {
       already_imported: 31,
       duplicate: 9,
@@ -140,7 +141,7 @@ const batch: BatchJob = {
     accepted: 90,
     oldest_at: "2026-09-20T10:00:00Z",
     newest_at: date,
-    estimated_cost_usd: 1.2,
+    estimated_cost_usd: 2,
     read_limit: 300,
     bound_reached: false,
     daily_limit_reached: false,
@@ -278,6 +279,7 @@ function formApi(route: Route, path: string, calls: Calls) {
       json: {
         configured: true,
         price_per_post_usd: 0.005,
+        price_per_user_usd: 0.01,
         daily_limit: 10000,
         daily_remaining: 320,
         reset_at: "2026-12-20T00:00:00Z",
@@ -415,10 +417,17 @@ test.describe("X içe aktarma ve yazar işlemleri", () => {
     const count = page.locator("#twitter-count");
     await count.click();
     await page.getByRole("option", { name: "100 gönderi", exact: true }).click();
-    await expect(page.getByText("En çok 300 gönderi okunur (yaklaşık 1,50 USD).")).toBeVisible();
+    await expect(
+      page.getByText("En fazla 300 gönderi okunur. Toplam ücret en çok 4,50 USD olur."),
+    ).toBeVisible();
+    await expect(
+      page.getByText("X, yazar bilgileri için ayrıca ücret alabilir. Bu ücret tahmine dahildir."),
+    ).toBeVisible();
     await count.click();
     await page.getByRole("option", { name: "200 gönderi", exact: true }).click();
-    await expect(page.getByText("En çok 320 gönderi okunur (yaklaşık 1,60 USD).")).toBeVisible();
+    await expect(
+      page.getByText("En fazla 320 gönderi okunur. Toplam ücret en çok 4,80 USD olur."),
+    ).toBeVisible();
     await page.getByLabel("Arama terimleri").fill("örnek arama");
     await page.getByRole("button", { name: "Çek ve Analiz Et", exact: true }).click();
     await expect(
@@ -462,7 +471,7 @@ test.describe("X içe aktarma ve yazar işlemleri", () => {
     expect([Number(fetched), Number(dropped), Number(accepted)]).toEqual([240, 150, 90]);
     expect(total).toBe(Number(dropped));
     expect(Number(accepted) + total).toBe(Number(fetched));
-    await expect(summary).toContainText("Yaklaşık 1,20 USD");
+    await expect(summary).toContainText("Yaklaşık 2,00 USD");
     await page.locator("summary").filter({ hasText: "X sorgusu" }).click();
     await expect(page.getByText(/Son 90 gün · x \/ all · Arama başlangıcı/)).toBeVisible();
     await expect(page.getByText(/Hedef 100 · Okuma sınırı 300 · 3 sayfa/)).toBeVisible();

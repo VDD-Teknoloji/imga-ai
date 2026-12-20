@@ -86,8 +86,9 @@ services:
       target: runtime
     container_name: imga-prod-api
     restart: unless-stopped
-    # Shared X settings from api.env: IMGA_X_API_BEARER_TOKEN, IMGA_X_API_PRICE_PER_POST_USD
-    # IMGA_X_DAILY_READ_LIMIT and IMGA_X_TRIAL_DAILY_READ_LIMIT also come from api.env.
+    # Shared X settings from api.env: IMGA_X_API_BEARER_TOKEN, IMGA_X_API_PRICE_PER_POST_USD,
+    # IMGA_X_API_PRICE_PER_USER_USD, IMGA_X_DAILY_READ_LIMIT, IMGA_X_TRIAL_DAILY_READ_LIMIT
+    # and IMGA_X_TRIAL_PERIOD_DAYS.
     env_file: /etc/imga/production/api.env
     # Sprint 8.3.6: Fernet master key + Redis URL injected via env, so the
     # encryption helper and the SWOT cache pick them up without leaking
@@ -170,8 +171,9 @@ services:
       target: runtime
     container_name: imga-prod-api-worker
     restart: unless-stopped
-    # Shared X settings from api.env: IMGA_X_API_BEARER_TOKEN, IMGA_X_API_PRICE_PER_POST_USD
-    # IMGA_X_DAILY_READ_LIMIT and IMGA_X_TRIAL_DAILY_READ_LIMIT also come from api.env.
+    # Shared X settings from api.env: IMGA_X_API_BEARER_TOKEN, IMGA_X_API_PRICE_PER_POST_USD,
+    # IMGA_X_API_PRICE_PER_USER_USD, IMGA_X_DAILY_READ_LIMIT, IMGA_X_TRIAL_DAILY_READ_LIMIT
+    # and IMGA_X_TRIAL_PERIOD_DAYS.
     env_file: /etc/imga/production/api.env
     # Sprint 9.0.5-A R7 follow-up — py-spy stack-dump kapasitesi.
     # Docker default cap set ptrace'i kısıtlıyor; SDK timeout / circuit
