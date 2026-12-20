@@ -24,7 +24,8 @@ from imga_api.services.twitter_brand_service import (
     RelevanceVerdict,
 )
 from imga_api.services.twitter_import import TwitterFetchResult, TwitterTweet, build_search_query
-from imga_api.services.x_api import XApi
+from imga_api.services.x_api import TwitterFetchError, XApi
+from imga_api.settings import Settings
 
 KEY = "local-twitter-contract-key"
 HEADERS = {"Authorization": f"Bearer {KEY}"}
@@ -45,6 +46,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
         imga_api_trial_key=KEY,
         x_api_bearer_token="stub-provider-key",
         x_trial_daily_read_limit=2000,
+        x_trial_period_days=7,
     )
     app.include_router(router)
     app.dependency_overrides[get_admin_session] = lambda: AsyncMock()
@@ -158,6 +160,7 @@ def test_fetch_applies_shared_relevance_and_returns_safe_details(
     assert result.status_code == 200, result.text
     assert fetcher.call_args.kwargs["max_pages"] == 20
     assert fetcher.call_args.kwargs["period_days"] == 7
+    assert fetcher.call_args.kwargs["include_authors"] is False
     assert fetcher.call_args.kwargs["read_limit"] == 30
     assert fetcher.call_args.kwargs["count"] == 20
     assert fetcher.call_args.kwargs["strict_match"] is True
@@ -177,6 +180,7 @@ def test_fetch_applies_shared_relevance_and_returns_safe_details(
     assert data["details"]["ai_check_skipped"] is False
     assert data["details"]["candidates"] == 2
     assert data["details"]["pages"] == 1
+    assert data["details"]["period_days"] == 7
     assert data["details"]["exhausted"] is False
     assert data["details"]["unjudged"] == 0
     assert data["details"]["judge_breakdown"] == {"brand_content": 0, "other_entity": 1, "noise": 0}
@@ -317,6 +321,83 @@ def test_fetch_without_judge_call(
     assert details["removed_samples"] == []
 
 
+def test_trial_period_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    for value, expected in [("", 7), ("1", 1), ("30", 30)]:
+        monkeypatch.setenv("IMGA_X_TRIAL_PERIOD_DAYS", value)
+        assert Settings.from_env().x_trial_period_days == expected
+    for invalid in ["0", "-1", "31", "1.5", "NaN"]:
+        monkeypatch.setenv("IMGA_X_TRIAL_PERIOD_DAYS", invalid)
+        with pytest.raises(ValueError):
+            Settings.from_env()
+
+
+@pytest.mark.parametrize(
+    ("days", "endpoint"), [(1, "recent"), (7, "recent"), (8, "all"), (30, "all")]
+)
+def test_trial_search_window_and_author_free_request(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, days: int, endpoint: str
+) -> None:
+    client.app.state.settings.x_trial_period_days = days
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/" + endpoint)
+        params = request.url.params
+        assert ("start_time" in params) == (days != 7)
+        assert "expansions" not in params and "user.fields" not in params
+        assert "author_id" not in params["tweet.fields"]
+        assert "in_reply_to_user_id" not in params["tweet.fields"]
+        posts = [
+            {"id": "123", "text": "@KaracaOnline Ürün çok iyi"},
+            {"id": "456", "text": "@Baska Ürün çok iyi"},
+        ]
+        return httpx.Response(200, json={"meta": {}, "data": posts})
+
+    monkeypatch.setattr(
+        adapter, "XApi", lambda _: XApi("stub", transport=httpx.MockTransport(respond))
+    )
+    result = client.post(
+        "/public/trial/twitter/fetch", headers=HEADERS, json={**BODY, "relevance_check": False}
+    )
+    assert result.status_code == 200
+    details = result.json()["details"]
+    assert type(details["period_days"]) is int and details["period_days"] == days
+    assert result.json()["texts"] == ["Ürün çok iyi"]
+    assert details["tweets"][0]["url"] == "https://x.com/i/web/status/123"
+    assert "author" not in result.text and "leading_mentions" not in result.text
+
+
+def test_unconfigured_trial_is_unavailable(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.app.state.settings.x_api_bearer_token = None
+    fetcher = AsyncMock()
+    monkeypatch.setattr(adapter, "fetch_tweets", fetcher)
+    result = client.post("/public/trial/twitter/fetch", headers=HEADERS, json=BODY)
+    assert result.status_code == 503 and result.json()["detail"] == "twitter_unavailable"
+    fetcher.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("code", "detail"),
+    [
+        ("daily_limit_reached", "twitter_quota_reached"),
+        ("budget_unavailable", "twitter_unavailable"),
+    ],
+)
+@pytest.mark.parametrize("partial", [True, False])
+def test_budget_errors_during_search(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, code: str, detail: str, partial: bool
+) -> None:
+    fetcher = AsyncMock()
+    if partial:
+        fetcher.return_value = TwitterFetchResult([], 10, 1, False, provider_error=code)
+    else:
+        fetcher.side_effect = TwitterFetchError(code)
+    monkeypatch.setattr(adapter, "fetch_tweets", fetcher)
+    result = client.post("/public/trial/twitter/fetch", headers=HEADERS, json=BODY)
+    assert result.status_code == 503 and result.json()["detail"] == detail
+
+
 def test_global_trial_budget_and_offline_refusal(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -340,7 +421,7 @@ def test_global_trial_budget_and_offline_refusal(
     assert first.status_code == 200
     assert first.json()["details"]["fetched_total"] == 10
     second = client.post(url, headers=HEADERS, json={**BODY, "term": "başka"})
-    assert second.status_code == 503 and second.json()["detail"] == "twitter_unavailable"
+    assert second.status_code == 503 and second.json()["detail"] == "twitter_quota_reached"
     broken = AsyncMock()
     broken.get.side_effect = ConnectionError()
     monkeypatch.setattr(x_budget, "get_redis_client", lambda: broken)

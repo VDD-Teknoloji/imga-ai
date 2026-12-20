@@ -150,6 +150,7 @@ class TwitterFetchJobStatusResponse(BaseModel):
 class TwitterConfig(BaseModel):
     configured: bool
     price_per_post_usd: float
+    price_per_user_usd: float
     daily_limit: int
     daily_remaining: int
     reset_at: datetime
@@ -177,6 +178,7 @@ async def twitter_config(
     return TwitterConfig(
         configured=bool(settings.x_api_bearer_token),
         price_per_post_usd=settings.x_api_price_per_post_usd,
+        price_per_user_usd=settings.x_api_price_per_user_usd,
         daily_limit=settings.x_daily_read_limit,
         daily_remaining=balance.remaining,
         reset_at=balance.reset_at,
@@ -402,6 +404,7 @@ async def _enqueue(
             kwargs={
                 "provider": XApi(settings.x_api_bearer_token),
                 "price_per_post": settings.x_api_price_per_post_usd,
+                "price_per_user": settings.x_api_price_per_user_usd,
                 "daily_limit": settings.x_daily_read_limit,
                 "scheduler": request.app.state.batch_scheduler,
             },

@@ -506,10 +506,14 @@ function TwitterImportPageInner() {
                         estimateXImport(
                           Number(count),
                           budget.price_per_post_usd,
+                          budget.price_per_user_usd,
                           locale,
                           budget.daily_remaining,
                         ),
                       )}
+                    </p>
+                    <p className="text-muted-foreground text-sm font-normal">
+                      {t("analyze.twitter.authorCostHelp")}
                     </p>
                     <p className="text-muted-foreground text-sm font-normal">
                       {t(

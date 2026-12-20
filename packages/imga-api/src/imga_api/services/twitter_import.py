@@ -93,8 +93,11 @@ class TwitterFetchResult:
     period_days: int = 90
     provider_error: str | None = None
     retry_at: datetime | None = None
+    distinct_authors: int = 0
 
-    def accounting(self, requested: int, accepted: int, price: float) -> dict[str, object]:
+    def accounting(
+        self, requested: int, accepted: int, price_per_post: float, price_per_user: float
+    ) -> dict[str, object]:
         return {
             "provider": self.provider,
             "provider_error": self.provider_error,
@@ -105,6 +108,7 @@ class TwitterFetchResult:
             "requested": requested,
             "pages": self.pages,
             "fetched": self.fetched_total,
+            "distinct_authors": self.distinct_authors,
             "dropped": {
                 **self.dropped,
                 "relevance": self.filtered_out,
@@ -114,7 +118,10 @@ class TwitterFetchResult:
             "accepted": accepted,
             "oldest_at": self.oldest_tweet_at.isoformat() if self.oldest_tweet_at else None,
             "newest_at": self.newest_tweet_at.isoformat() if self.newest_tweet_at else None,
-            "estimated_cost_usd": float(Decimal(str(price)) * self.fetched_total),
+            "estimated_cost_usd": float(
+                Decimal(str(price_per_post)) * self.fetched_total
+                + Decimal(str(price_per_user)) * self.distinct_authors
+            ),
             "read_limit": read_bound(requested),
             "bound_reached": self.bound_reached,
             "daily_limit_reached": self.daily_limit_reached,
@@ -440,6 +447,7 @@ async def fetch_tweets(
     max_pages: int | None = None,
     read_limit: int | None = None,
     budget: ReadBudget | None = None,
+    include_authors: bool = True,
     strict_match: bool = False,
     deadline: float | None = None,
 ) -> TwitterFetchResult:
@@ -448,6 +456,7 @@ async def fetch_tweets(
     terms = parse_search_terms(term)
     tweets: list[TwitterTweet] = []
     seen: set[str] = set()
+    author_ids: set[str] = set()
     dropped = dict.fromkeys(
         (
             "already_imported",
@@ -473,6 +482,7 @@ async def fetch_tweets(
         query=query,
         period_days=period_days,
         budget=budget,
+        include_authors=include_authors,
         start_time=start_time,
         read_limit=read_bound(count) if read_limit is None else min(read_limit, read_bound(count)),
         page_size=count,
@@ -489,6 +499,7 @@ async def fetch_tweets(
                 )
                 pages += 1
                 fetched_total += len(page.posts)
+                author_ids.update(page.author_ids)
                 for post in page.posts:
                     if post.created_at is not None:
                         if oldest is None or post.created_at < oldest:
@@ -561,6 +572,7 @@ async def fetch_tweets(
         retry_at=retry_at,
         tweets=tweets,
         fetched_total=fetched_total,
+        distinct_authors=len(author_ids),
         pages=pages,
         exhausted=page.exhausted,
         filtered_out=dropped["relevance"],

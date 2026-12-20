@@ -35,7 +35,10 @@ def redis() -> Any:
 
 def _request(limit: int = 100) -> Any:
     settings = SimpleNamespace(
-        x_api_bearer_token="fixture", x_api_price_per_post_usd=0.005, x_daily_read_limit=limit
+        x_api_bearer_token="fixture",
+        x_api_price_per_post_usd=0.005,
+        x_api_price_per_user_usd=0.01,
+        x_daily_read_limit=limit,
     )
     state = SimpleNamespace(settings=settings, arq_pool=AsyncMock())
     return SimpleNamespace(app=SimpleNamespace(state=state), client=None)
@@ -176,7 +179,7 @@ async def test_partial_pages_charge_returned_posts_including_filtered_ones(redis
         period_days=7,
         budget=budget,
     )
-    meta = result.accounting(20, 0, 0.005)
+    meta = result.accounting(20, 0, 0.005, 0.01)
     assert sizes == [20, 15]
     assert meta["daily_limit_reached"] and not meta["bound_reached"]
     assert meta["fetched"] == 21 == meta["accepted"] + sum(meta["dropped"].values())
@@ -211,4 +214,19 @@ def test_read_settings(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     for invalid in ["-1", "1.5", "NaN"]:
         monkeypatch.setenv(name, invalid)
         with pytest.raises(ValueError):
+            Settings.from_env()
+
+
+@pytest.mark.parametrize(
+    ("name", "default"),
+    [("IMGA_X_API_PRICE_PER_POST_USD", 0.005), ("IMGA_X_API_PRICE_PER_USER_USD", 0.01)],
+)
+def test_x_price_settings(name: str, default: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    field = name.removeprefix("IMGA_").lower()
+    for value, expected in [("", default), ("0", 0), ("0.0125", 0.0125)]:
+        monkeypatch.setenv(name, value)
+        assert getattr(Settings.from_env(), field) == expected
+    for invalid in ["-0.001", "NaN", "inf", "-inf"]:
+        monkeypatch.setenv(name, invalid)
+        with pytest.raises(ValueError, match=name):
             Settings.from_env()

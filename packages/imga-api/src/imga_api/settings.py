@@ -23,8 +23,10 @@ from imga_core.config import (
 from pydantic import SecretStr
 
 DEFAULT_X_API_PRICE_PER_POST_USD = 0.005
+DEFAULT_X_API_PRICE_PER_USER_USD = 0.010
 DEFAULT_X_DAILY_READ_LIMIT = 10_000
 DEFAULT_X_TRIAL_DAILY_READ_LIMIT = 2_000
+DEFAULT_X_TRIAL_PERIOD_DAYS = 7
 
 
 def _load_dotenv() -> None:
@@ -183,8 +185,10 @@ class Settings:
     environment: str = "development"
     x_api_bearer_token: str | None = field(default=None, repr=False)
     x_api_price_per_post_usd: float = DEFAULT_X_API_PRICE_PER_POST_USD
+    x_api_price_per_user_usd: float = DEFAULT_X_API_PRICE_PER_USER_USD
     x_daily_read_limit: int = DEFAULT_X_DAILY_READ_LIMIT
     x_trial_daily_read_limit: int = DEFAULT_X_TRIAL_DAILY_READ_LIMIT
+    x_trial_period_days: int = DEFAULT_X_TRIAL_PERIOD_DAYS
     source_messai_dsn: SecretStr | None = None
     source_asakai_dsn: SecretStr | None = None
     audit_runner_url: str = ""
@@ -197,8 +201,14 @@ class Settings:
     audits_dir: Path = Path("/var/imga/audits")
 
     def __post_init__(self) -> None:
-        if not isfinite(self.x_api_price_per_post_usd) or self.x_api_price_per_post_usd < 0:
-            raise ValueError("IMGA_X_API_PRICE_PER_POST_USD must be finite and non-negative")
+        for name, price in (
+            ("IMGA_X_API_PRICE_PER_POST_USD", self.x_api_price_per_post_usd),
+            ("IMGA_X_API_PRICE_PER_USER_USD", self.x_api_price_per_user_usd),
+        ):
+            if not isfinite(price) or price < 0:
+                raise ValueError(f"{name} must be finite and non-negative")
+        if type(self.x_trial_period_days) is not int or not 1 <= self.x_trial_period_days <= 30:
+            raise ValueError("IMGA_X_TRIAL_PERIOD_DAYS must be an integer between 1 and 30")
         for name, limit in (
             ("IMGA_X_DAILY_READ_LIMIT", self.x_daily_read_limit),
             ("IMGA_X_TRIAL_DAILY_READ_LIMIT", self.x_trial_daily_read_limit),
@@ -352,11 +362,17 @@ class Settings:
             x_api_price_per_post_usd=float(
                 os.environ.get("IMGA_X_API_PRICE_PER_POST_USD") or DEFAULT_X_API_PRICE_PER_POST_USD
             ),
+            x_api_price_per_user_usd=float(
+                os.environ.get("IMGA_X_API_PRICE_PER_USER_USD") or DEFAULT_X_API_PRICE_PER_USER_USD
+            ),
             x_daily_read_limit=int(
                 os.environ.get("IMGA_X_DAILY_READ_LIMIT") or DEFAULT_X_DAILY_READ_LIMIT
             ),
             x_trial_daily_read_limit=int(
                 os.environ.get("IMGA_X_TRIAL_DAILY_READ_LIMIT") or DEFAULT_X_TRIAL_DAILY_READ_LIMIT
+            ),
+            x_trial_period_days=int(
+                os.environ.get("IMGA_X_TRIAL_PERIOD_DAYS") or DEFAULT_X_TRIAL_PERIOD_DAYS
             ),
             source_messai_dsn=_secret("IMGA_SOURCE_MESSAI_DSN"),
             source_asakai_dsn=_secret("IMGA_SOURCE_ASAKAI_DSN"),

@@ -25,6 +25,7 @@ async def _search(
     page_size: int = 20,
     read_limit: int = 90,
     token: str = "fixture-value",
+    include_authors: bool = True,
 ) -> list[SearchPage]:
     provider: SearchProvider = XApi(token, transport=httpx.MockTransport(respond))
     return [
@@ -35,6 +36,7 @@ async def _search(
             start_time=datetime.now(UTC) - timedelta(days=days),
             read_limit=read_limit,
             page_size=page_size,
+            include_authors=include_authors,
         )
     ]
 
@@ -76,7 +78,8 @@ async def test_empty_page_does_not_end_pagination() -> None:
         assert params["max_results"] == "100"
         assert params["sort_order"] == "recency"
         assert params["start_time"].endswith("Z")
-        assert params["expansions"] == "author_id,in_reply_to_user_id"
+        assert params["expansions"] == "author_id"
+        assert "in_reply_to_user_id" not in params["tweet.fields"]
         assert params["user.fields"] == "id,username,name"
         assert "post.fields" not in params
         assert "note_tweet" in params["tweet.fields"]
@@ -94,7 +97,6 @@ async def test_empty_page_does_not_end_pagination() -> None:
                         "note_tweet": {"text": "@Foo @Bar\nmarka hakkındaki yorum"},
                         "author_id": "7",
                         "lang": "tr",
-                        "in_reply_to_user_id": "6",
                         "created_at": "2026-01-01T00:00:00.000Z",
                         "referenced_tweets": [{"type": "replied_to", "id": "42"}],
                         "public_metrics": {
@@ -108,7 +110,6 @@ async def test_empty_page_does_not_end_pagination() -> None:
                 ],
                 "includes": {
                     "users": [
-                        {"id": "6", "username": "Foo"},
                         {"id": "7", "username": "Test_User", "name": "Example"},
                     ]
                 },
@@ -120,6 +121,7 @@ async def test_empty_page_does_not_end_pagination() -> None:
     assert not first.exhausted and not first.posts
     assert last.exhausted and not last.bound_reached
     assert last.provider == "x_api_v2" and last.endpoint == "recent"
+    assert last.author_ids == {"7"}
     post, repost = last.posts
     assert post.text == "@Foo @Bar\nmarka hakkındaki yorum"
     assert post.leading_mentions == ["@Foo", "@Bar"]
@@ -139,13 +141,46 @@ async def test_empty_page_does_not_end_pagination() -> None:
     assert repost.url == "https://x.com/i/web/status/456"
 
 
-async def test_fields_fallback_is_sticky_across_clients() -> None:
+async def test_post_without_includes_gets_reply_target_from_text() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert "expansions" not in request.url.params
+        assert "user.fields" not in request.url.params
+        return httpx.Response(
+            200,
+            json={
+                "data": [{"id": "123", "text": "@Destek @Birim Paketim gelmedi"}],
+                "meta": {"result_count": 1},
+            },
+        )
+
+    [page] = await _search(respond, include_authors=False)
+    [post] = page.posts
+    assert not page.author_ids
+    assert post.author_id is post.author_handle is post.author_name is None
+    assert post.url == "https://x.com/i/web/status/123"
+    assert post.in_reply_to == "Destek"
+    assert post.leading_mentions == ["@Destek", "@Birim"]
+    assert x_api.clean_tweet_text(post.text) == "Paketim gelmedi"
+
+
+@pytest.mark.parametrize("include_authors", [True, False])
+async def test_fields_fallback_is_sticky_across_clients(include_authors: bool) -> None:
     calls = 0
 
     def respond(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
         params = request.url.params
+        style = "tweet" if calls == 1 else "post"
+        fields = params[f"{style}.fields"].split(",")
+        assert "in_reply_to_user_id" not in fields
+        if include_authors:
+            assert "author_id" in fields
+            assert params["expansions"] == "author_id"
+            assert params["user.fields"] == "id,username,name"
+        else:
+            assert "author_id" not in fields
+            assert "expansions" not in params and "user.fields" not in params
         if calls == 1:
             assert "tweet.fields" in params
             return httpx.Response(400, json={"errors": [{"parameters": {"tweet.fields": []}}]})
@@ -169,7 +204,7 @@ async def test_fields_fallback_is_sticky_across_clients() -> None:
         )
 
     for _ in range(2):
-        [page] = await _search(respond)
+        [page] = await _search(respond, include_authors=include_authors)
         [post] = page.posts
         assert post.is_retweet and post.text == "full" and post.retweet_count == 4
     assert calls == 3

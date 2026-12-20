@@ -70,6 +70,7 @@ class SearchPage:
     provider: str = "x_api_v2"
     daily_limit_reached: bool = False
     budget_unavailable: bool = False
+    author_ids: frozenset[str] = frozenset()
 
 
 class SearchProvider(Protocol):
@@ -81,19 +82,22 @@ class SearchProvider(Protocol):
         period_days: int,
         read_limit: int,
         page_size: int,
+        include_authors: bool = True,
         budget: ReadBudget | None = None,
     ) -> AsyncGenerator[SearchPage, None]: ...
 
 
-def _fields(style: str) -> dict[str, str]:
-    return {
+def _fields(style: str, include_authors: bool) -> dict[str, str]:
+    author = "author_id," if include_authors else ""
+    fields = {
         f"{style}.fields": (
-            "id,text,created_at,author_id,in_reply_to_user_id,lang,public_metrics,"
-            f"referenced_{style}s,note_{style}"
-        ),
-        "expansions": "author_id,in_reply_to_user_id",
-        "user.fields": "id,username,name",
+            f"id,text,created_at,{author}lang,public_metrics,referenced_{style}s,note_{style}"
+        )
     }
+    if include_authors:
+        fields["expansions"] = "author_id"
+        fields["user.fields"] = "id,username,name"
+    return fields
 
 
 def _mapping(value: object) -> dict[str, object]:
@@ -141,6 +145,7 @@ def _post(item: dict[str, object], users: dict[str, dict[str, object]]) -> XPost
     )
     metrics = _mapping(item.get("public_metrics"))
     refs = item.get("referenced_tweets") or item.get("referenced_posts")
+    mentions = leading_mentions(text)
     return XPost(
         id=post_id,
         text=text,
@@ -154,8 +159,8 @@ def _post(item: dict[str, object], users: dict[str, dict[str, object]]) -> XPost
         retweet_count=_count(metrics.get("retweet_count", metrics.get("repost_count"))),
         reply_count=_count(metrics.get("reply_count")),
         view_count=_count(metrics.get("impression_count", metrics.get("view_count"))),
-        in_reply_to=_handle(users.get(str(item.get("in_reply_to_user_id")), {})),
-        leading_mentions=leading_mentions(text),
+        in_reply_to=mentions[0][1:] if mentions else None,
+        leading_mentions=mentions,
         is_retweet=isinstance(refs, list)
         and any(_mapping(ref).get("type") in ("retweeted", "reposted") for ref in refs),
     )
@@ -187,7 +192,7 @@ async def _pace_archive() -> None:
 
 
 async def _request(
-    client: httpx.AsyncClient, endpoint: str, params: dict[str, str]
+    client: httpx.AsyncClient, endpoint: str, params: dict[str, str], include_authors: bool
 ) -> dict[str, object]:
     global _field_style
     style = _field_style
@@ -196,7 +201,9 @@ async def _request(
         if endpoint == "all":
             await _pace_archive()
         try:
-            response = await client.get(endpoint, params={**params, **_fields(style)})
+            response = await client.get(
+                endpoint, params={**params, **_fields(style, include_authors)}
+            )
         except httpx.HTTPError:
             raise TwitterFetchError() from None
         try:
@@ -250,6 +257,7 @@ class XApi:
         period_days: int,
         read_limit: int,
         page_size: int,
+        include_authors: bool = True,
         budget: ReadBudget | None = None,
     ) -> AsyncGenerator[SearchPage, None]:
         if not self._token:
@@ -290,7 +298,7 @@ class XApi:
                 budget_unavailable = False
                 actual = 0
                 try:
-                    payload = await _request(client, endpoint, params)
+                    payload = await _request(client, endpoint, params, include_authors)
                     data = payload.get("data", [])
                     if not isinstance(data, list) or len(data) > maximum:
                         raise TwitterFetchError()
@@ -302,17 +310,25 @@ class XApi:
                         except BudgetError:
                             # Ücretli sayfayı koru, sayaç doğrulanmadan devam etme.
                             budget_unavailable = True
-                included = _mapping(payload.get("includes")).get("users")
+                included = (
+                    _mapping(payload.get("includes")).get("users") if include_authors else None
+                )
                 users = {
                     str(user["id"]): user
                     for user in (included if isinstance(included, list) else [])
                     if isinstance(user, dict) and "id" in user
                 }
+                posts = [_post(_mapping(item), users) for item in data]
                 remaining -= len(data)
                 token = _string(_mapping(payload["meta"]).get("next_token"))
                 daily_stop = daily_left is not None and daily_left < MIN_PAGE_SIZE
                 yield SearchPage(
-                    posts=[_post(_mapping(item), users) for item in data],
+                    posts=posts,
+                    author_ids=frozenset(
+                        post.author_id
+                        for post in posts
+                        if post.author_id and post.author_id in users
+                    ),
                     endpoint=endpoint,
                     exhausted=not token,
                     bound_reached=remaining < MIN_PAGE_SIZE and (remaining == 0 or bool(token)),

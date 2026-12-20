@@ -17,6 +17,7 @@ import { formatXImportSummary, type XPeriod } from "@/lib/x-import";
 
 interface TwitterImportConfig {
   price_per_post_usd: number;
+  price_per_user_usd: number;
   configured: boolean;
   daily_remaining: number;
   daily_limit: number;

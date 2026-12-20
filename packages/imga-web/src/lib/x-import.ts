@@ -30,12 +30,14 @@ export const X_MIN_READS = 10;
 
 export function estimateXImport(
   count: number,
-  unitPrice: number,
+  postPrice: number,
+  userPrice: number,
   locale: Locale,
   remaining: number,
 ) {
   const limit = remaining < X_MIN_READS ? 0 : Math.min(3 * count, 3000, remaining);
-  return { limit: limit.toLocaleString(locale), cost: formatXCost(limit * unitPrice, locale) };
+  const cost = limit * (postPrice + userPrice);
+  return { limit: limit.toLocaleString(locale), cost: formatXCost(cost, locale) };
 }
 
 export function formatXProviderError(

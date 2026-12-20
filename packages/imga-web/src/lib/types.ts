@@ -371,6 +371,7 @@ export interface XImportMeta {
   requested: number;
   pages: number;
   fetched: number;
+  distinct_authors?: number;
   dropped: Record<string, number>;
   accepted: number;
   oldest_at: string | null;

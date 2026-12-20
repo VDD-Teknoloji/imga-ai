@@ -74,8 +74,9 @@ services:
       target: runtime
     container_name: imga-staging-api
     restart: unless-stopped
-    # Shared X settings from api.env: IMGA_X_API_BEARER_TOKEN, IMGA_X_API_PRICE_PER_POST_USD
-    # IMGA_X_DAILY_READ_LIMIT and IMGA_X_TRIAL_DAILY_READ_LIMIT also come from api.env.
+    # Shared X settings from api.env: IMGA_X_API_BEARER_TOKEN, IMGA_X_API_PRICE_PER_POST_USD,
+    # IMGA_X_API_PRICE_PER_USER_USD, IMGA_X_DAILY_READ_LIMIT, IMGA_X_TRIAL_DAILY_READ_LIMIT
+    # and IMGA_X_TRIAL_PERIOD_DAYS.
     env_file: /etc/imga/staging/api.env
     # Sprint 8.3.6 — same encryption + Redis wiring as production.
     # Staging shares the master key file path on the host but the
@@ -133,8 +134,9 @@ services:
       target: runtime
     container_name: imga-staging-api-worker
     restart: unless-stopped
-    # Shared X settings from api.env: IMGA_X_API_BEARER_TOKEN, IMGA_X_API_PRICE_PER_POST_USD
-    # IMGA_X_DAILY_READ_LIMIT and IMGA_X_TRIAL_DAILY_READ_LIMIT also come from api.env.
+    # Shared X settings from api.env: IMGA_X_API_BEARER_TOKEN, IMGA_X_API_PRICE_PER_POST_USD,
+    # IMGA_X_API_PRICE_PER_USER_USD, IMGA_X_DAILY_READ_LIMIT, IMGA_X_TRIAL_DAILY_READ_LIMIT
+    # and IMGA_X_TRIAL_PERIOD_DAYS.
     env_file: /etc/imga/staging/api.env
     # Sprint 9.0.5-A R7 follow-up — production ile mirror; py-spy
     # stack dump için ptrace cap. Detay için production compose'a bak.
