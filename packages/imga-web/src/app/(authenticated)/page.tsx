@@ -209,16 +209,11 @@ function DashboardInner() {
     date_to: customDateTo || undefined,
     batch_job_id: batchJobId || undefined,
   };
-  // 2026-08-18 (Dalga 3, WS2) — include_flagged yalnız ham analitik
-  // uçlarına gider (dist/byCategory/experience). useExecutiveOverview
-  // her zaman temiz veri döner (backend FX2: 7 yüzeyde quality_flag IS
-  // NULL sabit filtre, include_flagged param'ı hiç kabul etmiyor) — bu
-  // yüzden AKSİYON/SORUNLAR/KANIT/DERİNLİK bölümleri toggle'dan etkilenmez.
   const queryFilters: AnalyticsQueryFilters = {
     ...filters,
     include_flagged: includeFlagged || undefined,
   };
-  const overview = useExecutiveOverview(filters);
+  const overview = useExecutiveOverview(queryFilters);
   const dist = useSentimentDistribution(queryFilters);
   const byCategory = useSentimentByCategory(queryFilters, 10);
   // Deneyim dağılımı yalnız tarih aralığı alır — uç henüz
@@ -232,6 +227,7 @@ function DashboardInner() {
   const reviewSummary = useReviewSummary({
     date_from: filters.date_from,
     date_to: filters.date_to,
+    include_flagged: includeFlagged,
   });
 
   const sentimentCounts = toSentimentCounts(dist.data);
@@ -347,7 +343,7 @@ function DashboardInner() {
               aksiyon. Sayfanın aktif dönemi taşınır; yeni bir filtre
               eklenmiyor. RootCauseCards kendi rise-in'ini uygular. */}
           <RootCauseCards
-            filters={filters}
+            filters={queryFilters}
             categories={byCategory.data}
             period={period ?? t("dashboard.period.last90")}
           />
@@ -395,9 +391,8 @@ function DashboardInner() {
           {/* KOÇ — veri kalitesi sinyali (eski ClassificationQualityChip'in
               yerine; bkz. data-quality-coach.tsx). */}
           <DataQualityCoach
-            summary={reviewSummary.data}
-            isLoading={reviewSummary.isLoading}
-            isError={reviewSummary.isError}
+            questionCount={reviewSummary.data?.question_count ?? 0}
+            includeFlagged={includeFlagged}
             dateFrom={filters.date_from}
             dateTo={filters.date_to}
           />
@@ -408,6 +403,7 @@ function DashboardInner() {
           <FailingProcessesCard
             summary={reviewSummary.data}
             summaryLoading={reviewSummary.isLoading}
+            includeFlagged={includeFlagged}
             dateFrom={filters.date_from}
             dateTo={filters.date_to}
           />

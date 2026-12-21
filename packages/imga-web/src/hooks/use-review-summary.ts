@@ -28,6 +28,7 @@ export interface ReviewSummaryQuality {
   clean: number;
   duplicate: number;
   empty: number;
+  off_topic?: number;
   informational: number;
   meaningless: number;
 }

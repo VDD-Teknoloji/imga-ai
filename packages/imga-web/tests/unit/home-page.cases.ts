@@ -114,10 +114,10 @@ const responses = {
   },
 };
 
-const test = base.extend<{ openHome: () => Promise<void> }>({
+const test = base.extend<{ openHome: (withOffTopic?: boolean) => Promise<void> }>({
   openHome: async ({ context, page, auditOrigin }, provide) => {
     const unexpected: string[] = [];
-    await provide(async () => {
+    await provide(async (withOffTopic = false) => {
       await page.clock.setFixedTime(new Date("2026-12-19T12:00:00Z"));
       await page.emulateMedia({ reducedMotion: "reduce" });
       await context.route("**/*", async (route) => {
@@ -127,6 +127,21 @@ const test = base.extend<{ openHome: () => Promise<void> }>({
           if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
           if (url.pathname.startsWith("/mock-api/")) {
             const path = url.pathname.slice("/mock-api".length);
+            if (
+              withOffTopic &&
+              path === "/tenants/me/reviews/summary" &&
+              url.searchParams.get("include_flagged") !== "false"
+            ) {
+              const summary = responses[path];
+              return route.fulfill({
+                json: {
+                  ...summary,
+                  total: 110,
+                  quality: { ...summary.quality, off_topic: 10 },
+                  question_count: 10,
+                },
+              });
+            }
             if (Object.hasOwn(responses, path)) {
               return route.fulfill({ json: responses[path as keyof typeof responses] });
             }
@@ -185,6 +200,36 @@ test.describe("ana sayfa", () => {
     testInfo.setTimeout(180_000);
     const response = await fetch(`${auditOrigin}/`);
     if (!response.ok) throw new Error(`Ana sayfa derlenemedi (${response.status}).`);
+  });
+
+  test("veri kalitesi seçimi yönetici özeti, kök neden ve yorum sayılarını birlikte yeniler", async ({
+    page,
+    openHome,
+  }) => {
+    const paths = [
+      "/tenants/me/executive/overview",
+      "/tenants/me/insights/root-cause/overview",
+      "/tenants/me/operations/summary",
+    ];
+    const requests = new Map<string, string | null>();
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      const path = url.pathname.slice("/mock-api".length);
+      if (paths.includes(path)) requests.set(path, url.searchParams.get("include_flagged"));
+    });
+    await openHome(true);
+    const flags = () => paths.map((path) => requests.get(path));
+    await expect.poll(flags).toEqual([null, null, null]);
+    const quality = page.getByRole("region", { name: "Veri kalitesi koçu" });
+    const questions = page.getByRole("region", { name: "Müşteri soruları" });
+    await expect(quality).toContainText("%9 kadarı boş, anlamsız, kopya veya konu dışı (10 yorum)");
+    await expect(page.getByText("3 yorumda resmî şikâyet veya dava tehdidi var")).toBeVisible();
+    await expect(questions).toHaveCount(0);
+    await page.getByRole("switch", { name: "Düşük kaliteli veriyi dahil et" }).click();
+    await expect.poll(flags).toEqual(["true", "true", "true"]);
+    await expect(questions).toContainText("Müşterileriniz 10 soru sordu.");
+    await expect(quality).toContainText("konu dışı (10 yorum)");
+    await expect(page).toHaveURL(/include_flagged=1/);
   });
 
   test("dönem, deneyim skoru, tehdit ve yolculuk bağlantıları masaüstü ve mobilde", async ({

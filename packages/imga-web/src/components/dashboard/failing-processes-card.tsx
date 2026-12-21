@@ -37,18 +37,27 @@ import { useTranslation } from "@/lib/i18n/use-translation";
 const SLA_VIOLATION_THRESHOLD_PCT = 10;
 
 interface Props {
-  /** page.tsx'in tek useReviewSummary çağrısından prop olarak akar —
-   *  DataQualityCoach ile aynı sorgu, ikinci bir istek açılmaz. */
   summary: ReviewSummaryResponse | undefined;
   summaryLoading: boolean;
+  includeFlagged: boolean;
   dateFrom?: string;
   dateTo?: string;
 }
 
-export function FailingProcessesCard({ summary, summaryLoading, dateFrom, dateTo }: Props) {
+export function FailingProcessesCard({
+  summary,
+  summaryLoading,
+  includeFlagged,
+  dateFrom,
+  dateTo,
+}: Props) {
   const { t } = useTranslation();
   const trendAlerts = useTrendAlerts("active");
-  const operations = useOperationsSummary({ date_from: dateFrom, date_to: dateTo });
+  const operations = useOperationsSummary({
+    date_from: dateFrom,
+    date_to: dateTo,
+    include_flagged: includeFlagged,
+  });
 
   // Görev notu: "loading = render nothing (no skeleton in the rail)" —
   // üç sinyal kaynağından biri hâlâ ilk yüklemesindeyse kart hiç
@@ -71,7 +80,7 @@ export function FailingProcessesCard({ summary, summaryLoading, dateFrom, dateTo
 
   const ops = operations.data;
   if (ops) {
-    const insightsHref = operationsHref(dateFrom, dateTo);
+    const insightsHref = operationsHref(dateFrom, dateTo, includeFlagged);
     if (
       ops.facts_coverage.sla_resolution > 0 &&
       ops.sla.resolution.violation_rate_pct >= SLA_VIOLATION_THRESHOLD_PCT
@@ -104,7 +113,7 @@ export function FailingProcessesCard({ summary, summaryLoading, dateFrom, dateTo
     lines.push({
       key: "viral",
       text: t("dashboard.failingProcesses.viral", { n: summary.viral_negative_count }),
-      href: "/reviews?sources=twitter&sentiment_labels=NEGATIF&order_by=engagement",
+      href: `/reviews?sources=twitter&sentiment_labels=NEGATIF&order_by=engagement${includeFlagged ? "" : "&include_flagged=false"}`,
     });
   }
 
@@ -139,9 +148,14 @@ export function FailingProcessesCard({ summary, summaryLoading, dateFrom, dateTo
 /** /insights'ın operasyon sekmesine, sayfanın aktif dönemi taşınarak
  *  gider (insights/page.tsx tab + date_from/date_to URL state'ini
  *  okuyor). */
-function operationsHref(dateFrom: string | undefined, dateTo: string | undefined): string {
+function operationsHref(
+  dateFrom: string | undefined,
+  dateTo: string | undefined,
+  includeFlagged: boolean,
+): string {
   const params = new URLSearchParams();
   params.set("tab", "operations");
+  if (includeFlagged) params.set("include_flagged", "1");
   if (dateFrom) params.set("date_from", dateFrom);
   if (dateTo) params.set("date_to", dateTo);
   return `/insights?${params.toString()}`;

@@ -54,6 +54,7 @@ const SENTIMENT_BAR_CLASS: Record<string, string> = {
 const QUALITY_FLAG_LABEL_KEYS: Record<string, string> = {
   duplicate: "reviews.qualityFilter.duplicate",
   empty: "reviews.qualityFilter.empty",
+  off_topic: "reviews.qualityFilter.offTopic",
   informational: "reviews.qualityFilter.informational",
   meaningless: "reviews.qualityFilter.meaningless",
 };
@@ -645,6 +646,7 @@ function QualityLineBlock({ quality }: { quality: ReviewSummaryQuality }) {
     ["clean", quality.clean],
     ["duplicate", quality.duplicate],
     ["empty", quality.empty],
+    ["off_topic", quality.off_topic ?? 0],
     ["informational", quality.informational],
     ["meaningless", quality.meaningless],
   ];

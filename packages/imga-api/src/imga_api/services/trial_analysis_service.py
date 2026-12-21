@@ -45,12 +45,15 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from imga_core import AnalysisPipeline
+from imga_core.llm.prompts import classic_diger_options
 from imga_core.models import AnalysisResult
 from imga_core.text_utils import normalize_turkish
-from imga_db.models import Category, TrialAnalysis
+from imga_db.models import Category, CategoryTaxonomy, TrialAnalysis
+from imga_db.seeds.default_company_taxonomy import DEFAULT_COMPANY_TAXONOMY
 from sqlalchemy import CursorResult, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from imga_api.services.data_quality import classification_quality_flag
 from imga_api.workers.file_parser import (
     FileParseError,
     UnsupportedFormatError,
@@ -183,10 +186,22 @@ async def run_trial_analysis(
     # via env-configured keys; no per-tenant key lookup needed for
     # the trial path (the trial tenant doesn't need to manage its
     # own keys).
-    results = await pipeline.analyze_batch_async(texts)
+    codes = await _trial_diger_codes(session)
+    with classic_diger_options(codes):
+        results = await pipeline.analyze_batch_async(texts)
 
     # Step 4: aggregate.
-    customer_results = [result for result in results if not result.employee_voice]
+    customer_results = []
+    for result in results:
+        category = result.categorization
+        llm = category.llm_result if category else None
+        perspective = llm.perspective_code if llm else result.company_perspective
+        if not classification_quality_flag(
+            category.primary if category else None,
+            perspective if perspective in codes else None,
+            result.employee_voice,
+        ):
+            customer_results.append(result)
     payload = _build_response_payload(customer_results)
 
     # Step 5: persist. The route already cleared any expired row +
@@ -339,6 +354,24 @@ def _extract_texts(file_path: Path, *, text_column: str) -> list[str]:
             continue
         texts.append(stripped)
     return texts
+
+
+async def _trial_diger_codes(session: AsyncSession) -> frozenset[str]:
+    rows = (
+        await session.execute(
+            select(
+                CategoryTaxonomy.code,
+                CategoryTaxonomy.primary_category_code,
+                CategoryTaxonomy.is_active,
+            ).where(CategoryTaxonomy.tenant_id == TRIAL_TENANT_ID)
+        )
+    ).all()
+    if rows:
+        return frozenset(code for code, parent, active in rows if active and parent == "diger")
+    # The public demo tenant predates taxonomy seeding and uses the global defaults.
+    return frozenset(
+        row["code"] for row in DEFAULT_COMPANY_TAXONOMY if row["primary_category_code"] == "diger"
+    )
 
 
 def _build_response_payload(

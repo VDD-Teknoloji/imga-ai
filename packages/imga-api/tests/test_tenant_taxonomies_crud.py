@@ -24,6 +24,7 @@ from uuid import UUID
 import pytest
 from fastapi.testclient import TestClient
 from imga_db.models import User
+from imga_db.seeds import DEFAULT_COMPANY_TAXONOMY
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,7 +48,7 @@ async def test_list_taxonomies_returns_seeded_rows(
     r = batch_client.get("/tenants/me/taxonomies", headers=_auth(token))
     assert r.status_code == 200, r.text
     data = r.json()
-    assert len(data) == 22
+    assert len(data) == len(DEFAULT_COMPANY_TAXONOMY)
     # All rows arrive marked is_default_seed=True since they came from
     # the platform seed at tenant creation.
     assert all(row["is_default_seed"] for row in data)

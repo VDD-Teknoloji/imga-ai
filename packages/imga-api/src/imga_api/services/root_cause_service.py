@@ -74,6 +74,7 @@ from imga_api.services.llm_provider_factory import (
     resolve_model_name,
 )
 from imga_api.services.pii_mask import mask_pii, mask_pii_list
+from imga_api.services.review_scope import customer_reviews
 from imga_api.services.strategic_constants import (
     company_size_label,
     industry_label,
@@ -164,6 +165,7 @@ async def pick_top_categories(
     date_from: datetime | None,
     date_to: datetime | None,
     limit: int,
+    include_flagged: bool = False,
 ) -> list[CategoryPerspectivePick]:
     """Top-``limit`` negative categories in the window, each paired
     with its worst company-perspective bucket.
@@ -178,7 +180,7 @@ async def pick_top_categories(
         stmt = (
             stmt.where(Review.tenant_id == tenant_id)
             .where(Review.deleted_at.is_(None))
-            .where(Review.quality_flag.is_(None))
+            .where(customer_reviews(include_flagged=include_flagged))
         )
         if date_from is not None:
             stmt = stmt.where(Review.review_date >= date_from)
@@ -260,6 +262,7 @@ async def total_negative_count(
     *,
     date_from: datetime | None,
     date_to: datetime | None,
+    include_flagged: bool = False,
 ) -> int:
     """Denominator for card ``share_pct`` — ALL negatives in the
     window, 'belirsiz' included (mirrors ``_top_problems``: the
@@ -269,7 +272,7 @@ async def total_negative_count(
         .select_from(Review)
         .where(Review.tenant_id == tenant_id)
         .where(Review.deleted_at.is_(None))
-        .where(Review.quality_flag.is_(None))
+        .where(customer_reviews(include_flagged=include_flagged))
         .where(Review.sentiment_label == LABEL_NEGATIVE)
     )
     if date_from is not None:

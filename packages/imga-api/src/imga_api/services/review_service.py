@@ -56,7 +56,11 @@ from sqlalchemy import null, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.services.audit_service import AuditService
-from imga_api.services.data_quality import quality_flag_for_text, review_content_type
+from imga_api.services.data_quality import (
+    classification_quality_flag,
+    quality_flag_for_text,
+    review_content_type,
+)
 from imga_api.services.review_scope import CUSTOMER_VOICE_OVERRIDE, customer_reviews, is_employee
 from imga_api.services.tenant_config_service import FIXED_GLOBAL_CODES, TenantConfigService
 from imga_api.services.ticket_routing_service import (
@@ -285,7 +289,9 @@ class ReviewService:
             analysis_profile=analysis.analysis_profile,
             analysis_language=analysis.analysis_language,
             employee_voice=bool(analysis.employee_voice),
-            quality_flag="employee" if analysis.employee_voice else None,
+            quality_flag=classification_quality_flag(
+                primary_code, perspective_code, analysis.employee_voice
+            ),
             content_type=review_content_type(analysis),
             text_hash=text_hash,
             sentiment_label=analysis.sentiment_label,
@@ -372,6 +378,8 @@ class ReviewService:
             review.text,
             employee_voice=False,
             analysis_profile=review.analysis_profile,
+            primary_category=review.primary_category,
+            perspective_code=review.company_perspective_code,
             existing=old_flag,
         )
         review.overrides_applied = [

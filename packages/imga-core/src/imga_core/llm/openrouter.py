@@ -38,8 +38,9 @@ from imga_core.llm.errors import (
 from imga_core.llm.gemini import _strip_markdown_fences
 from imga_core.llm.key_rotation import GeminiKey
 from imga_core.llm.prompts import (
-    CLASSIFICATION_RESPONSE_SCHEMA,
     build_classification_prompt,
+    classification_response_schema,
+    parse_diger_perspective,
 )
 from imga_core.llm.rotating_gemini import RotatingGeminiProvider
 from imga_core.models import LLMClassificationResult
@@ -123,7 +124,7 @@ class OpenRouterProvider(LLMProvider):
             "model": self._model_name,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.1,
-            "response_format": _structured_response_format(CLASSIFICATION_RESPONSE_SCHEMA),
+            "response_format": _structured_response_format(classification_response_schema()),
         }
         try:
             with httpx.Client(timeout=httpx.Timeout(self._timeout)) as client:
@@ -185,6 +186,7 @@ class OpenRouterProvider(LLMProvider):
             primary=primary,
             confidence=max(0.0, min(1.0, float(confidence))),
             employee_voice=data.get("w") is True,
+            perspective_code=parse_diger_perspective(primary, data.get("p")),
             genuine_question=parse_question(data.get("q")),
             reasoning=cast(str, reasoning),
             provider=self.PROVIDER_NAME,

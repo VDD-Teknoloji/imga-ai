@@ -181,8 +181,8 @@ def test_heuristic_normalize_turkish_match_case_insensitive() -> None:
 # ---- Default seed contract ---------------------------------------
 
 
-def test_default_taxonomy_module_export_has_22_entries() -> None:
-    assert len(DEFAULT_COMPANY_TAXONOMY) == 22
+def test_default_taxonomy_module_export_has_25_entries() -> None:
+    assert len(DEFAULT_COMPANY_TAXONOMY) == 25
 
 
 def test_default_taxonomy_codes_are_unique_ascii_snake_case() -> None:
@@ -198,7 +198,13 @@ def test_default_taxonomy_codes_are_unique_ascii_snake_case() -> None:
 
 def test_default_taxonomy_reserves_general_comments_for_other() -> None:
     other = [e for e in DEFAULT_COMPANY_TAXONOMY if e["primary_category_code"] == "diger"]
-    assert {e["code"] for e in other} == {"genel_yorum", "baska_marka_konu_disi"}
+    assert {e["code"]: e["label_tr"] for e in other} == {
+        "genel_yorum": "Genel yorum",
+        "baska_marka_konu_disi": "Başka marka ya da konu dışı",
+        "marka_itibari": "Marka itibarı ve güven",
+        "fiyat_karsilastirma": "Fiyat ve rakip karşılaştırması",
+        "sektor_geneli": "Sektör geneli eleştiri",
+    }
     assert all(not e["keywords"] for e in other)
     assert not any(e["code"] == "general_other" for e in DEFAULT_COMPANY_TAXONOMY)
 
@@ -246,7 +252,7 @@ async def test_get_taxonomies_endpoint_returns_seeded_rows_ordered(
     body = r.json()
     assert len(body) == len(DEFAULT_COMPANY_TAXONOMY)
     assert body[0]["code"] == "shipment_not_arrived"
-    assert body[-1]["code"] == "baska_marka_konu_disi"
+    assert body[-1]["code"] == "sektor_geneli"
     # is_default_seed flag is True on every row out of seed.
     assert all(row["is_default_seed"] for row in body)
 

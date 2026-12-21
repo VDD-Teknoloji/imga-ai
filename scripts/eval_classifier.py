@@ -69,6 +69,7 @@ async def main() -> None:
     from sqlalchemy import text as sql_text
 
     from imga_api.services.correction_store import load_correction_store
+    from imga_api.services.data_quality import classification_quality_flag
     from imga_api.services.llm_credentials import load_active_llm_keys
     from imga_api.services.llm_provider_factory import resolve_model_name
     from imga_api.workers.batch_analyzer import _load_taxonomy_payload
@@ -158,7 +159,8 @@ async def main() -> None:
     )
 
     s_hit = c_hit = e_hit = e_total = band_exact = band_adjacent = 0
-    belirsiz = diger = employees = genuine_questions = 0
+    belirsiz = diger = employees = genuine_questions = off_topic = 0
+    diger_subcategories: Counter[str] = Counter()
     s_conf: Counter[tuple[str, str]] = Counter()
     with open(args.out, "w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh)
@@ -187,7 +189,13 @@ async def main() -> None:
             c_hit += p.category == gc
             if p.category == "belirsiz":
                 belirsiz += 1
-            diger += p.category == "diger"
+            if p.category == "diger":
+                diger += 1
+                diger_subcategories[p.perspective_code or "(yok)"] += 1
+                flag = classification_quality_flag(
+                    p.category, p.perspective_code, p.employee_voice
+                )
+                off_topic += flag == "off_topic"
             employees += p.employee_voice is True
             genuine_questions += p.genuine_question is True
             d = band_distance(band_of(gsc), band_of(p.sentiment_score))
@@ -224,6 +232,10 @@ async def main() -> None:
         flush=True,
     )
     print(f"DIGER     : {diger}/{n} = {diger / n:.3f}", flush=True)
+    print(f"OFF_TOPIC : {off_topic}/{n} = {off_topic / n:.3f}", flush=True)
+    print("DIGER alt kategorileri:", flush=True)
+    for code, count in diger_subcategories.most_common():
+        print(f"  {code}: {count}/{diger} = {count / diger:.3f}", flush=True)
     print(f"CALISAN   : {employees}/{n} = {employees / n:.3f}", flush=True)
     print(
         f"GERCEK SORU: {genuine_questions}/{n} = {genuine_questions / n:.3f}",

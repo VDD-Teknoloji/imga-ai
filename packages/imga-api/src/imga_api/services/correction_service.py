@@ -47,6 +47,7 @@ from imga_db.models import Category, CategoryTaxonomy, Review, ReviewCorrection
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from imga_api.services.data_quality import quality_flag_for_text
 from imga_api.services.review_scope import customer_reviews
 
 VALID_SENTIMENTS = ("POZITIF", "NEGATIF", "NÖTR")
@@ -206,6 +207,15 @@ class CorrectionService:
         if new_experience is not None:
             review.experience_type = new_experience
         review.company_perspective_code = effective_perspective
+        review.quality_flag = quality_flag_for_text(
+            review.text,
+            employee_voice=review.employee_voice,
+            analysis_profile=review.analysis_profile,
+            primary_category=effective_category,
+            perspective_code=effective_perspective,
+            existing=review.quality_flag,
+            corrected=True,
+        )
 
         detail = (
             f"Kullanıcı düzeltmesi: {old_sentiment}/{old_category}"

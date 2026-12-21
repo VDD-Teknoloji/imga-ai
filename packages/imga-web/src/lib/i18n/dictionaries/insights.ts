@@ -95,7 +95,7 @@ export const insights: Bundle = {
     // Paylaşılan bileşen (/insights + ana sayfa filtre çubuğu).
     "insights.filter.includeFlaggedLabel": "Düşük kaliteli veriyi dahil et",
     "insights.filter.includeFlaggedAria": "Düşük kaliteli veriyi dahil et",
-    "insights.filter.includeFlaggedBadge": "tekrar/boş/bilgilendirme satırları dahil",
+    "insights.filter.includeFlaggedBadge": "Konu dışı ve diğer düşük kaliteli veriler dahil",
 
     // --- /insights: ortak durum metinleri ---
     "insights.state.loadError": "Veri yüklenemedi: {message}",
@@ -336,6 +336,7 @@ export const insights: Bundle = {
     "reviews.qualityFilter.validOnly": "Yalnız geçerli",
     "reviews.qualityFilter.duplicate": "Tekrar",
     "reviews.qualityFilter.empty": "Boş",
+    "reviews.qualityFilter.offTopic": "Konu dışı",
     "reviews.qualityFilter.informational": "Bilgilendirme",
     "reviews.qualityFilter.meaningless": "Anlamsız",
     "reviews.qualityFilter.employee": "Çalışan geri bildirimi",
@@ -677,7 +678,7 @@ export const insights: Bundle = {
     // Shared component (/insights + dashboard filter bar).
     "insights.filter.includeFlaggedLabel": "Include low-quality data",
     "insights.filter.includeFlaggedAria": "Include low-quality data",
-    "insights.filter.includeFlaggedBadge": "includes duplicate/empty/informational rows",
+    "insights.filter.includeFlaggedBadge": "Includes off-topic and other low-quality data",
 
     // --- /insights: shared state messages ---
     "insights.state.loadError": "Failed to load data: {message}",
@@ -921,6 +922,7 @@ export const insights: Bundle = {
     "reviews.qualityFilter.validOnly": "Valid only",
     "reviews.qualityFilter.duplicate": "Duplicate",
     "reviews.qualityFilter.empty": "Empty",
+    "reviews.qualityFilter.offTopic": "Off topic",
     "reviews.qualityFilter.informational": "Informational",
     "reviews.qualityFilter.meaningless": "Meaningless",
     "reviews.qualityFilter.employee": "Employee feedback",

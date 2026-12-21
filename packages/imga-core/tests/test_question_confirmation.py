@@ -99,6 +99,15 @@ def test_prompt_definition_and_single_line_limit() -> None:
     assert prompt.split("Mesajlar:\n")[1].splitlines() == ["0: İlk satır", "1: " + "ğ" * 600]
 
 
+def test_prompt_distinguishes_peer_questions_from_jabs_ads_and_complaints() -> None:
+    examples = QUESTION_PROMPT.split("Örnekler (true):")[1]
+    positive, negative = examples.split("Örnekler (false):")
+    assert "Hangi satıcıdan aldınız?" in positive
+    assert "İki satır yanıt vermek mi fazla geldi? Bravo!" in negative
+    assert "Yeni kulaklık mı arıyorsunuz? Tüm mağazalarımızda" in negative
+    assert "İzinsiz aradılar." in negative and "Buna nasıl izin veriyorsunuz?" in negative
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -126,7 +135,7 @@ async def test_pipeline_merges_by_original_index_and_counts_rotated_calls(
     main = [True, False, False, True, None]
     post = Mock(
         side_effect=[
-            _response([{"i": i, "q": q} for i, q in enumerate(main)], 100),
+            _response([{"i": i, "q": q, "e": "dijital"} for i, q in enumerate(main)], 100),
             httpx.Response(429),
             _response([{"i": 1, "g": True}, {"i": 0, "g": False}, {"i": 3, "g": 1}], 40),
         ]
