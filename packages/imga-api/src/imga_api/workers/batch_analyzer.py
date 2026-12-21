@@ -98,10 +98,17 @@ from imga_api.services.root_cause_autogen import mark_enqueued
 from imga_api.services.strategic_constants import terminology_directive
 from imga_api.services.tenant_config_service import FIXED_GLOBAL_CODES, TenantConfigService
 from imga_api.services.ticket_service import TicketService
-from imga_api.services.x_reviews import existing_post_ids, lock_x_reviews
+from imga_api.services.twitter_import import RepeatKey, repeat_key
+from imga_api.services.x_reviews import (
+    can_flag_duplicate,
+    existing_post_ids,
+    lock_x_reviews,
+    repeat_clusters,
+)
 from imga_api.settings import BatchSettings
 from imga_api.workers.file_parser import (
     FileParseError,
+    ParsedRow,
     UnknownColumnError,
     iter_rows,
     peek_date_column_found,
@@ -968,6 +975,36 @@ async def _write_empty_reviews(
     return skipped
 
 
+async def _x_repeat_decisions(
+    session: AsyncSession, tenant_id: UUID, rows: list[ParsedRow], existing: set[str]
+) -> tuple[set[int], dict[int, list[Review]]]:
+    """Recheck under the X writer lock, including posts saved since the fetch."""
+    candidates: dict[RepeatKey, list[ParsedRow]] = {}
+    for row in rows:
+        if not row.x_post_id or row.x_post_id in existing:
+            continue
+        x = (row.source_meta or {}).get("x")
+        author_id = x.get("author_id") if isinstance(x, dict) else None
+        key = repeat_key(row.text, row.author_handle, author_id)
+        if key:
+            candidates.setdefault(key, []).append(row)
+    stored = await repeat_clusters(session, tenant_id, keys=set(candidates), lock=True)
+    skip: set[int] = set()
+    superseded: dict[int, list[Review]] = {}
+    unknown = datetime.max.replace(tzinfo=UTC)
+    for key, posts in candidates.items():
+        posts.sort(key=lambda post: post.review_date or unknown)
+        first = posts[0]
+        skip.update(post.row_number for post in posts[1:])
+        previous = stored.get(key)
+        if previous:
+            if first.review_date is None or previous[0].review_date <= first.review_date:
+                skip.add(first.row_number)
+            else:
+                superseded[first.row_number] = [r for r in previous if can_flag_duplicate(r)]
+    return skip, superseded
+
+
 async def _count_existing_x_posts(
     session: AsyncSession, tenant_id: UUID, job_id: UUID, skipped_urls: list[str]
 ) -> int:
@@ -1343,9 +1380,16 @@ async def _process_chunk(
         x_ids = {row.x_post_id for row in valid_rows if row.x_post_id is not None}
         existing_x: set[str] = set()
         skipped_x_urls: list[str] = []
+        repeat_rows: set[int] = set()
+        superseded: dict[int, list[Review]] = {}
+        flagged: list[str] = []
+        x_duplicates = 0
         if x_ids:
             await lock_x_reviews(app_session, tenant_id)
             existing_x = await existing_post_ids(app_session, tenant_id, x_ids)
+            repeat_rows, superseded = await _x_repeat_decisions(
+                app_session, tenant_id, valid_rows, existing_x
+            )
 
         # 2026-08-18 (migration 0042) WS2 — boş metinli satırlar burada
         # yazılır: BERT/LLM'e hiç girmediler, hash'e de girmediler
@@ -1399,6 +1443,11 @@ async def _process_chunk(
                     succeeded += 1
                     continue
                 existing_x.add(x_id)
+                if parsed.row_number in repeat_rows:
+                    x_duplicates += 1
+                    duplicates += 1
+                    succeeded += 1
+                    continue
             text_hash = review_text_hash(parsed.text)
             # Tek an, üç dal: yorumun kendi tarihi yoksa review_date de
             # analyzed_at de aynı ingest anına düşsün.
@@ -1740,6 +1789,24 @@ async def _process_chunk(
                 if parsed.nps_score is not None and not analysis.employee_voice:
                     rows_with_nps_in_chunk += 1
 
+            # Older history may arrive last. Only supersede a stored post once
+            # its earlier replacement has actually been written.
+            for later in superseded.get(parsed.row_number, ()):
+                later.quality_flag = "duplicate"
+                flagged.append(str(later.id))
+
+        if flagged:
+            from imga_api.workers import reanalyzer
+
+            await audit.log(
+                action="reviews.dedupe_x",
+                resource_type="batch_job",
+                resource_id=job_id,
+                tenant_id=tenant_id,
+                actor_user_id=triggered_by_user_id,
+                details={"flagged": len(flagged), "review_ids": flagged},
+            )
+            await reanalyzer._bust_snapshot_cache(app_session, tenant_id)
         already_imported = 0
         if skipped_x_urls:
             already_imported = await _count_existing_x_posts(
@@ -1747,6 +1814,8 @@ async def _process_chunk(
             )
         await _upsert_review_facts(app_session, fact_rows)
 
+    if flagged:
+        await reanalyzer._bust_redis_caches(tenant_id)
     db_seconds = time.monotonic() - db_started_at
 
     # Single progress write per chunk, including any X import corrections.
@@ -1761,6 +1830,7 @@ async def _process_chunk(
             tickets_created_delta=tickets,
             duplicates_skipped_delta=duplicates,
             x_already_imported_delta=already_imported,
+            x_duplicate_delta=x_duplicates,
             rows_with_nps_delta=rows_with_nps_in_chunk,
             error_entries=error_entries or None,
             checkpoint_row=chunk_checkpoint,

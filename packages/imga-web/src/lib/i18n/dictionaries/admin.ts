@@ -68,6 +68,26 @@ export const admin: Bundle = {
 
     // --- Veri bağlantıları ------------------------------------------------
     "admin.connections.title": "Veri bağlantıları",
+    "admin.batches.title": "Yüklemeler",
+    "admin.batches.empty": "Henüz yükleme yok.",
+    "admin.batches.loadError": "Yüklemeler alınamadı.",
+    "admin.batches.changeError":
+      "İşlem tamamlanamadı. Yükleme durumunu kontrol edip tekrar deneyin.",
+    "admin.batches.deleted": "Kaldırıldı",
+    "admin.batches.remove": "Kaldır",
+    "admin.batches.restore": "Geri getir",
+    "admin.batches.confirm": "“{file}” ({count} satır) kaldırılsın mı?",
+    "admin.batches.help":
+      "Bu yükleme geçmişten kalkar ve içindeki görünür yorumlar gizlenir. Yüklemeyi daha sonra geri getirebilirsiniz.",
+    "admin.batches.move": "Yorumları başka bir yüklemeye taşı",
+    "admin.batches.from": "Başlangıç tarihi (dahil, yerel saat)",
+    "admin.batches.into": "Hedef yükleme",
+    "admin.batches.choose": "Yükleme seçin",
+    "admin.batches.moveHelp":
+      "Bu tarihten itibaren yazılan görünür yorumlar hedefe taşınır. Yüklemeyi geri getirseniz de taşınan yorumlar hedefte kalır.",
+    "admin.batches.removed": "Yükleme kaldırıldı. {removed} yorum gizlendi, {moved} yorum taşındı.",
+    "admin.batches.restored":
+      "Yükleme ve {restored} yorum geri getirildi. Taşınan yorumlar hedefte kaldı.",
     "admin.x.backfill.title": "X yazarlarını tamamla",
     "admin.x.backfill.help":
       "Yazar bilgisi eksik yorumların herkese açık X gönderilerini kontrol eder. Kullanıcı adını ve baştaki etiketlemeleri ekler. Yorum metni değişmez.",
@@ -536,6 +556,26 @@ export const admin: Bundle = {
 
     // --- Veri bağlantıları ------------------------------------------------
     "admin.connections.title": "Data connections",
+    "admin.batches.title": "Uploads",
+    "admin.batches.empty": "No uploads yet.",
+    "admin.batches.loadError": "Could not load uploads.",
+    "admin.batches.changeError":
+      "Could not complete the action. Check the upload status and try again.",
+    "admin.batches.deleted": "Removed",
+    "admin.batches.remove": "Remove",
+    "admin.batches.restore": "Restore",
+    "admin.batches.confirm": "Remove “{file}” ({count} rows)?",
+    "admin.batches.help":
+      "This removes the upload from history and hides its visible reviews. You can restore it later.",
+    "admin.batches.move": "Move reviews to another upload",
+    "admin.batches.from": "Start date (inclusive, local time)",
+    "admin.batches.into": "Destination upload",
+    "admin.batches.choose": "Select an upload",
+    "admin.batches.moveHelp":
+      "Visible reviews dated on or after this day move to the destination. They stay there even if you restore the original upload.",
+    "admin.batches.removed": "Upload removed. {removed} reviews hidden and {moved} moved.",
+    "admin.batches.restored":
+      "Upload restored with {restored} reviews. Any moved reviews stayed in the destination upload.",
     "admin.x.backfill.title": "Fill in missing X authors",
     "admin.x.backfill.help":
       "Check public X posts for reviews missing author details. This adds the author’s handle and leading mentions and leaves the review text unchanged.",

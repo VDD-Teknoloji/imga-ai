@@ -122,6 +122,46 @@ async def _run_backfill(
     return result["checked"], result["resolved"], result["unresolved"], result["failed"]
 
 
+async def test_backfill_preserves_detached_handles_until_text_repair(
+    batch_client: TestClient,
+    admin_headers: dict[str, str],
+    admin_session: AsyncSession,
+    semi_auto_tenant: tuple[User, UUID, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, tid, _ = semi_auto_tenant
+    body = "üzerinden aldığım ürün gelmedi"
+    async with admin_session.begin():
+        await set_current_tenant(admin_session, tid)
+        legacy = _seed_review(
+            admin_session,
+            tid,
+            "301",
+            text=body,
+            source_meta={"x": {"leading_mentions": ["@marka"]}},
+        )
+        current = _seed_review(admin_session, tid, "302", text=f"@marka {body}")
+
+    def embed(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "author_url": "https://x.com/Writer",
+                "html": f"<blockquote><p>@marka {body}</p></blockquote>",
+            },
+        )
+
+    monkeypatch.setattr(x_backfill, "XEmbed", lambda: XEmbed(transport=httpx.MockTransport(embed)))
+    assert await _run_backfill(batch_client, admin_headers, tid) == (2, 2, 0, 0)
+    async with admin_session.begin():
+        await set_current_tenant(admin_session, tid)
+        for identifier, expected in ((legacy, ["@marka"]), (current, [])):
+            row = await admin_session.get(Review, identifier, populate_existing=True)
+            assert row and row.source_meta and row.author_handle == "Writer"
+            metadata = row.source_meta["x"]
+            assert isinstance(metadata, dict) and metadata["leading_mentions"] == expected
+
+
 async def test_backfill_preserves_reviews_retries_and_records_last_run(
     batch_client: TestClient,
     admin_headers: dict[str, str],

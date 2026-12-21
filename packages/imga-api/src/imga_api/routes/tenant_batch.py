@@ -316,6 +316,12 @@ async def _tenant_setup_pending(
     return await category_setup_pending(session, tenant_id)
 
 
+def _public_import_meta(meta: dict[str, object] | None) -> dict[str, object] | None:
+    # Transfer history contains admin and removed batch IDs. A non-X upload
+    # with only this history must still have a null import summary.
+    return {key: value for key, value in (meta or {}).items() if key != "moved_in"} or None
+
+
 def _job_view(job: Any, *, setup_pending: bool = False) -> BatchJobResponse:
     """Project an AnalyzeBatchJob ORM row onto the wire shape. Status
     casts to its enum's value so JSON gets the lowercase string."""
@@ -333,7 +339,7 @@ def _job_view(job: Any, *, setup_pending: bool = False) -> BatchJobResponse:
         eta = max(1, int(remaining * 0.15))
 
     return BatchJobResponse(
-        import_meta=getattr(job, "import_meta", None),
+        import_meta=_public_import_meta(getattr(job, "import_meta", None)),
         job_id=job.id,
         status=str(job.status),
         file_name=job.file_name,
@@ -777,7 +783,7 @@ async def get_batch(
         audit = AuditService(app_session)
         service = BatchAnalyzeService(app_session, audit)
         try:
-            job = await service.get_job(job_id)
+            job = await service.get_job(job_id, include_removed=current.is_super_admin)
         except BatchJobNotFoundError as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="batch job not found"
@@ -1050,7 +1056,7 @@ async def get_quality_report(
         audit = AuditService(app_session)
         batch_service = BatchAnalyzeService(app_session, audit)
         try:
-            job = await batch_service.get_job(job_id)
+            job = await batch_service.get_job(job_id, include_removed=current.is_super_admin)
         except BatchJobNotFoundError as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

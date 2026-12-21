@@ -39,7 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.auth_deps import CurrentUser, bind_tenant, require_role
 from imga_api.db_deps import get_app_session
-from imga_api.routes.tenant_batch import _client_ip, _require_active_tenant
+from imga_api.routes.tenant_batch import _client_ip, _public_import_meta, _require_active_tenant
 from imga_api.services.llm_credentials import NoCredentialsError
 from imga_api.services.twitter_brand_service import (
     BrandPlanError,
@@ -452,12 +452,18 @@ async def get_twitter_fetch_job(
     if snapshot.batch_job_id is not None:
         async with app_session.begin():
             await bind_tenant(app_session, current)
-            meta = await app_session.scalar(
-                select(AnalyzeBatchJob.import_meta).where(
-                    AnalyzeBatchJob.tenant_id == tenant_id,
-                    AnalyzeBatchJob.id == snapshot.batch_job_id,
+            batch = (
+                await app_session.execute(
+                    select(AnalyzeBatchJob.import_meta).where(
+                        AnalyzeBatchJob.tenant_id == tenant_id,
+                        AnalyzeBatchJob.id == snapshot.batch_job_id,
+                        AnalyzeBatchJob.deleted_at.is_(None),
+                    )
                 )
-            )
-            if meta:
-                result.import_meta = meta
+            ).one_or_none()
+            if batch is None:
+                # A completed fetch in Redis can outlive the upload it links to.
+                raise HTTPException(status_code=404, detail="twitter import job not found")
+            result.import_meta = batch.import_meta or result.import_meta
+    result.import_meta = _public_import_meta(result.import_meta)
     return result

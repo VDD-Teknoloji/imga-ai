@@ -163,6 +163,60 @@ async def test_post_without_includes_gets_reply_target_from_text() -> None:
     assert x_api.clean_tweet_text(post.text) == "Paketim gelmedi"
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "@marka 'dan aldığım ürün eksik",
+        "@marka dan aldığım ürün eksik",
+        "@a @b @c ile ortak çalışıyoruz",
+        "@marka üzerinden aldığım ürünü iade ettim",
+        "@marka tarafından gönderildi",
+        "@marka ‘a soruyorum",
+        "@marka ’nın ürünü",
+        "@marka `den aldım",
+        "@marka  İLE,\nortak çalışma https://example.org/1",
+        "@marka İÇİN… önerilerim var",
+        "@marka YÜZÜNDEN! geç kaldım",
+    ],
+)
+def test_bound_mentions_stay_in_the_text(raw: str) -> None:
+    assert x_api.clean_tweet_text(raw) == raw
+    assert x_api.leading_mentions(raw) == []
+
+
+@pytest.mark.parametrize(
+    ("raw", "mentions", "body"),
+    [
+        ("@marka siparişim gelmedi", ["@marka"], "siparişim gelmedi"),
+        ("@marka @kargo ürün nerede", ["@marka", "@kargo"], "ürün nerede"),
+        ("@marka iletişim  sorunu https://example.org/1", ["@marka"], "iletişim sorunu"),
+    ],
+)
+def test_normal_replies_are_still_stripped(raw: str, mentions: list[str], body: str) -> None:
+    assert x_api.clean_tweet_text(raw) == body
+    assert x_api.leading_mentions(raw) == mentions
+    assert x_api.repaired_tweet_text(body, mentions) is None
+
+
+async def test_reply_target_survives_bound_mention_without_expansions() -> None:
+    raw = "@Marka 'dan aldığım ürün kusurlu"
+    [page] = await _search(
+        lambda _: httpx.Response(200, json={"data": [{"id": "7", "text": raw}], "meta": {}}),
+        include_authors=False,
+    )
+    [post] = page.posts
+    assert post.in_reply_to == "Marka"
+    assert post.leading_mentions == [] and x_api.clean_tweet_text(post.text) == raw
+
+
+def test_repair_requires_a_bound_word_and_a_valid_mention_list() -> None:
+    body = "tarafından gönderildi"
+    assert x_api.repaired_tweet_text(body, ["@a", "@b"]) == f"@a @b {body}"
+    for invalid in (None, "@a", [], [""], ["@a", 5], ["@a extra"]):
+        assert x_api.repaired_tweet_text(body, invalid) is None
+    assert x_api.repaired_tweet_text("@a " + body, ["@a"]) is None
+
+
 @pytest.mark.parametrize("include_authors", [True, False])
 async def test_fields_fallback_is_sticky_across_clients(include_authors: bool) -> None:
     calls = 0

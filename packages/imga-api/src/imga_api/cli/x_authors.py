@@ -8,30 +8,22 @@ import sys
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from arq import create_pool
 from arq.connections import ArqRedis
 from imga_db import create_engine, create_session_factory
-from imga_db.models import User
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from imga_api.cache.redis_client import close_redis_client
+from imga_api.cli._operator import OperatorParser, required, resolve_actor
 from imga_api.schemas import XAuthorHandle
 
 if TYPE_CHECKING:
     from imga_api.services import x_authors
     from imga_api.workers import x_backfill
-
-
-class _Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> NoReturn:
-        # Never echo unknown arguments or values into shell logs.
-        self.print_usage(sys.stderr)
-        self.exit(2, "invalid_arguments\n")
 
 
 def _handle(value: str) -> str:
@@ -48,25 +40,21 @@ def _count(value: str) -> int:
     return count
 
 
-def _required(value: str) -> str:
-    if not value.strip():
-        raise argparse.ArgumentTypeError("empty_value")
-    return value.strip()
-
-
 def build_parser() -> argparse.ArgumentParser:
-    parser = _Parser(description=__doc__, allow_abbrev=False)
+    parser = OperatorParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("backfill", "status", "list", "hide", "restore"):
+    for name in ("backfill", "status", "list", "hide", "restore", "dedupe", "repair-text"):
         command = commands.add_parser(name, allow_abbrev=False)
-        command.add_argument("--tenant-slug", type=_required, required=True)
+        command.add_argument("--tenant-slug", type=required, required=True)
         if name == "backfill":
             command.add_argument("--retry-unresolved", action="store_true")
             command.add_argument("--wait", action="store_true")
         if name in ("list", "hide", "restore"):
             command.add_argument("--handle", type=_handle, required=True)
-        if name in ("hide", "restore"):
-            command.add_argument("--actor-email", type=_required, required=True)
+        if name in ("hide", "restore", "dedupe", "repair-text"):
+            command.add_argument("--actor-email", type=required, required=True)
+        if name in ("dedupe", "repair-text"):
+            command.add_argument("--apply", action="store_true")
         if name == "hide":
             command.add_argument("--expected-count", type=_count, required=True)
     return parser
@@ -150,19 +138,23 @@ async def _backfill(db: AsyncSession, tenant_id: UUID, args: argparse.Namespace)
 async def _change(db: AsyncSession, tenant_id: UUID, args: argparse.Namespace) -> int:
     from imga_api.services import x_authors
 
-    actor = await db.scalar(
-        select(User.id)
-        .where(
-            func.lower(User.email) == args.actor_email.lower(),
-            User.deleted_at.is_(None),
-            User.is_active.is_(True),
-            User.is_super_admin.is_(True),
-        )
-        .with_for_update(read=True)
-    )
+    actor = await resolve_actor(db, args.actor_email)
     if actor is None:
         print("super_admin_required", file=sys.stderr)
         return 1
+    if args.command == "repair-text":
+        count = await x_authors.repair_text(db, tenant_id, actor, apply=args.apply)
+        label = "repaired" if args.apply else "would_repair"
+        print(f"{label}={count}")
+        return 0
+    if args.command == "dedupe":
+        clusters = await x_authors.dedupe(db, tenant_id, actor, apply=args.apply)
+        label = "flagged" if args.apply else "would_flag"
+        for group in clusters:
+            print(f"kept={group.kept} size={group.size} {label}={group.eligible}")
+        total = sum(group.eligible for group in clusters)
+        print(f"clusters={len(clusters)} {label}={total}")
+        return 0
     hide = args.command == "hide"
     try:
         result = await x_authors.change_visibility(

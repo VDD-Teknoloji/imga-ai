@@ -7,15 +7,27 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from imga_db.models import CustomerAccount, Review, Tenant
+from imga_core.categorizers import apply_company_heuristic
+from imga_core.text_utils import review_text_hash
+from imga_db.models import AnalyzeBatchJob, CustomerAccount, Review, Tenant
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, null, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from imga_api.services.audit_service import AuditService
-from imga_api.services.x_reviews import lock_x_reviews, save_x_metadata, x_metadata
-from imga_api.workers import reanalyzer
+from imga_api.services.data_quality import detect_content_type, quality_flag_for_text
+from imga_api.services.review_scope import is_employee
+from imga_api.services.x_api import repaired_tweet_text
+from imga_api.services.x_reviews import (
+    can_flag_duplicate,
+    lock_x_reviews,
+    repeat_clusters,
+    save_x_metadata,
+    visible_x_reviews,
+    x_metadata,
+)
+from imga_api.workers import batch_analyzer, reanalyzer
 from imga_api.workers.x_backfill import BackfillRun, latest_run, record_run
 
 if TYPE_CHECKING:
@@ -178,7 +190,16 @@ async def change_visibility(
     )
     if restore:
         stmt = stmt.where(
-            Review.deleted_at.is_not(None), Review.source_meta["x"]["hidden_at"].astext.is_not(None)
+            Review.deleted_at.is_not(None),
+            Review.source_meta["x"]["hidden_at"].astext.is_not(None),
+            # An author can be hidden before the parent upload is removed.
+            ~select(AnalyzeBatchJob.id)
+            .where(
+                AnalyzeBatchJob.tenant_id == tenant_id,
+                AnalyzeBatchJob.id == Review.batch_job_id,
+                AnalyzeBatchJob.deleted_at.is_not(None),
+            )
+            .exists(),
         )
     else:
         stmt = stmt.where(Review.deleted_at.is_(None))
@@ -212,12 +233,138 @@ async def change_visibility(
         actor_user_id=actor,
         details={"handle": handle, "review_ids": ids, "linked_tickets": len(tickets)},
     )
-    if ids:
-        await reanalyzer._bust_snapshot_cache(db, tenant_id)
     account_exists = await _account_exists(db, tenant_id, handle)
-    await db.commit()
-    if ids:
-        await reanalyzer._bust_redis_caches(tenant_id)
+    await commit_review_changes(db, tenant_id, changed=bool(ids))
     return AuthorChange(
         count=len(ids), linked_tickets=len(tickets), customer_account_exists=account_exists
     )
+
+
+async def commit_review_changes(db: AsyncSession, tenant_id: UUID, *, changed: bool = True) -> None:
+    if changed:
+        await reanalyzer._bust_snapshot_cache(db, tenant_id)
+    await db.commit()
+    if changed:
+        await reanalyzer._bust_redis_caches(tenant_id)
+
+
+class RepeatCluster(BaseModel):
+    kept: UUID
+    size: int
+    eligible: int
+
+
+async def dedupe(
+    db: AsyncSession, tenant_id: UUID, actor: UUID, *, apply: bool = False
+) -> list[RepeatCluster]:
+    if apply:
+        await lock_x_reviews(db, tenant_id)
+    groups = await repeat_clusters(db, tenant_id, lock=apply)
+    clusters: list[RepeatCluster] = []
+    changed_ids: list[str] = []
+    for rows in groups.values():
+        if len(rows) < 2:
+            continue
+        eligible = [row for row in rows[1:] if can_flag_duplicate(row)]
+        clusters.append(RepeatCluster(kept=rows[0].id, size=len(rows), eligible=len(eligible)))
+        if apply:
+            for row in eligible:
+                row.quality_flag = "duplicate"
+                changed_ids.append(str(row.id))
+    if apply:
+        await AuditService(db).log(
+            action="reviews.dedupe_x",
+            resource_type="tenant",
+            resource_id=tenant_id,
+            tenant_id=tenant_id,
+            actor_user_id=actor,
+            details={
+                "clusters": len(clusters),
+                "flagged": len(changed_ids),
+                "review_ids": changed_ids,
+            },
+        )
+        await commit_review_changes(db, tenant_id, changed=bool(changed_ids))
+    return clusters
+
+
+async def repair_text(
+    db: AsyncSession, tenant_id: UUID, actor: UUID, *, apply: bool = False
+) -> int:
+    if apply:
+        await lock_x_reviews(db, tenant_id)
+    stmt = (
+        visible_x_reviews(tenant_id)
+        .where(Review.source_meta["x"]["leading_mentions"].astext != "[]")
+        .order_by(Review.id)
+    )
+    if apply:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+
+    ids: list[str] = []
+    batches: set[UUID] = set()
+    taxonomy = None
+    for review in await db.scalars(stmt):
+        x = x_metadata(review)
+        restored = repaired_tweet_text(review.text, x.get("leading_mentions"))
+        if restored is None:
+            continue
+        ids.append(str(review.id))
+        if not apply:
+            continue
+        review.text = restored
+        review.text_hash = review_text_hash(restored)
+        x["leading_mentions"] = []
+        save_x_metadata(review, x)
+        review.category_explanation = None
+        review.content_type = detect_content_type(
+            restored, analysis_profile=review.analysis_profile or "tr"
+        )
+        corrected = any(
+            isinstance(entry, dict) and entry.get("layer") in reanalyzer._CORRECTION_LAYERS
+            for entry in review.overrides_applied or []
+        )
+        review.quality_flag = quality_flag_for_text(
+            restored,
+            employee_voice=is_employee(review),
+            analysis_profile=review.analysis_profile,
+            existing=review.quality_flag if review.quality_flag != "empty" else None,
+            corrected=corrected,
+        )
+        # As at import, the keyword fallback must not displace a model or human decision.
+        if (
+            not corrected
+            and not review.company_perspective_code
+            and review.analysis_profile != "mena"
+        ):
+            if taxonomy is None:
+                taxonomy = await batch_analyzer._load_taxonomy_payload(db, tenant_id)
+            hit = apply_company_heuristic(
+                restored, taxonomy.heuristic_entries, primary_category=review.primary_category
+            )
+            if hit:
+                review.company_perspective_code = hit.code
+        if review.batch_job_id:
+            batches.add(review.batch_job_id)
+
+    if apply:
+        if batches:
+            await db.execute(
+                update(AnalyzeBatchJob)
+                .where(
+                    AnalyzeBatchJob.tenant_id == tenant_id,
+                    AnalyzeBatchJob.id.in_(batches),
+                    AnalyzeBatchJob.quality_summary.is_not(None),
+                )
+                .values(quality_summary=null())
+            )
+        await AuditService(db).log(
+            action="reviews.repair_x_text",
+            resource_type="tenant",
+            resource_id=tenant_id,
+            tenant_id=tenant_id,
+            actor_user_id=actor,
+            details={"repaired": len(ids), "review_ids": ids},
+        )
+        await commit_review_changes(db, tenant_id, changed=bool(ids))
+    return len(ids)

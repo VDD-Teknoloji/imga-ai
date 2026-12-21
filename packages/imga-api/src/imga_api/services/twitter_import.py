@@ -5,11 +5,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import unicodedata
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from itertools import groupby
+
+from imga_core.text_utils import normalize_turkish
 
 from imga_api.services.smart_parser.base import normalize_header
 from imga_api.services.x_api import SearchProvider, TwitterFetchError, XPost, clean_tweet_text
@@ -316,6 +320,25 @@ def build_search_query(term: str, exclude_handle: str | None) -> str:
 
 
 _HASHTAG_RE = re.compile(r"#(\w+)")
+
+RepeatKey = tuple[str, str]
+
+
+def repeat_key(text: str, author_handle: str | None, author_id: object) -> RepeatKey | None:
+    handle = (author_handle or "").strip().removeprefix("@").lower()
+    identifier = str(author_id).strip() if isinstance(author_id, (str, int)) else ""
+    if not handle and not identifier:
+        return None
+    lowered = normalize_turkish(unicodedata.normalize("NFC", text))
+    body = _STRICT_URL_RE.sub(" ", lowered)
+    body = _HASHTAG_RE.sub("", _MENTION_RE.sub("", body))
+    letters = "".join(letter for letter, _ in groupby(c for c in body if c.isalpha()))
+    if len(letters) < 20:
+        return None
+    # Shorter complaints must match in full. Longer ones can have different endings.
+    return ("@" + handle if handle else identifier, letters[:80])
+
+
 # Türkçe-aware fold sonrası (bkz. normalize_header) tam eşleşme —
 # startswith DEĞİL: "#reklamsız" ("reklam yok" anlamında, markayla
 # ilgili meşru bir gönderi olabilir) "reklam" ile başlar ama
@@ -411,7 +434,6 @@ def _drop_reason(
     terms: SearchTerms,
     handle: str | None,
     strict_match: bool,
-    full: bool,
 ) -> str | None:
     if not post.id:
         return "invalid"
@@ -432,7 +454,7 @@ def _drop_reason(
         return "relevance"
     if len(clean_tweet_text(post.text)) < MIN_TEXT_LENGTH:
         return "too_short"
-    return "over_target" if full else None
+    return None
 
 
 async def fetch_tweets(
@@ -443,6 +465,7 @@ async def fetch_tweets(
     period_days: int = 90,
     exclude_handle: str | None = None,
     lookup_existing: Callable[[set[str]], Awaitable[set[str]]] | None = None,
+    lookup_repeats: Callable[[set[RepeatKey]], Awaitable[dict[RepeatKey, datetime]]] | None = None,
     on_page: Callable[[TwitterFetchProgress], Awaitable[None]] | None = None,
     max_pages: int | None = None,
     read_limit: int | None = None,
@@ -455,6 +478,7 @@ async def fetch_tweets(
     query = build_search_query(term, exclude_handle)
     terms = parse_search_terms(term)
     tweets: list[TwitterTweet] = []
+    positions: dict[RepeatKey, int] = {}
     seen: set[str] = set()
     author_ids: set[str] = set()
     dropped = dict.fromkeys(
@@ -500,6 +524,7 @@ async def fetch_tweets(
                 pages += 1
                 fetched_total += len(page.posts)
                 author_ids.update(page.author_ids)
+                candidates: list[tuple[XPost, RepeatKey | None]] = []
                 for post in page.posts:
                     if post.created_at is not None:
                         if oldest is None or post.created_at < oldest:
@@ -513,28 +538,56 @@ async def fetch_tweets(
                         terms,
                         exclude_handle,
                         strict_match,
-                        len(tweets) >= count,
                     )
                     if reason:
                         dropped[reason] += 1
                         continue
-                    tweets.append(
-                        TwitterTweet(
-                            id=post.id,
-                            text=clean_tweet_text(post.text),
-                            created_at=post.created_at,
-                            url=post.url,
-                            raw_text=_WS_RE.sub(" ", post.text).strip(),
-                            author_handle=post.author_handle,
-                            author_id=post.author_id,
-                            author_name=post.author_name,
-                            leading_mentions=post.leading_mentions,
-                            like_count=post.like_count,
-                            retweet_count=post.retweet_count,
-                            reply_count=post.reply_count,
-                            view_count=post.view_count,
-                        )
+                    key = repeat_key(
+                        clean_tweet_text(post.text), post.author_handle, post.author_id
                     )
+                    candidates.append((post, key))
+                keys = {key for _, key in candidates if key is not None}
+                stored = await lookup_repeats(keys) if keys and lookup_repeats else {}
+                for post, key in candidates:
+                    position = positions.get(key) if key else None
+                    if (
+                        key
+                        and key in stored
+                        and (post.created_at is None or stored[key] <= post.created_at)
+                    ):
+                        dropped["duplicate"] += 1
+                        continue
+                    if position is not None:
+                        # Search pages are newest-first. Replace the winner in place,
+                        # even if the last paid page has already filled the target.
+                        dropped["duplicate"] += 1
+                        date = tweets[position].created_at
+                        if post.created_at is None or (date and date <= post.created_at):
+                            continue
+                    elif len(tweets) >= count:
+                        dropped["over_target"] += 1
+                        continue
+                    tweet = TwitterTweet(
+                        id=post.id,
+                        text=clean_tweet_text(post.text),
+                        created_at=post.created_at,
+                        url=post.url,
+                        raw_text=_WS_RE.sub(" ", post.text).strip(),
+                        author_handle=post.author_handle,
+                        author_id=post.author_id,
+                        author_name=post.author_name,
+                        leading_mentions=post.leading_mentions,
+                        like_count=post.like_count,
+                        retweet_count=post.retweet_count,
+                        reply_count=post.reply_count,
+                        view_count=post.view_count,
+                    )
+                    if position is not None:
+                        tweets[position] = tweet
+                    else:
+                        if key:
+                            positions[key] = len(tweets)
+                        tweets.append(tweet)
                 if on_page is not None:
                     try:
                         await on_page(

@@ -34,6 +34,7 @@ from imga_api.services.connection_sync import (
     active_run,
     create_manual_run,
     finish_run,
+    visible_batch_id,
 )
 from imga_api.services.source_record import SourceRecord
 from imga_api.services.trendyol_connection_lock import lock_trendyol_connection
@@ -386,14 +387,14 @@ class _ReviewMultipart(MultiPartParser):
         super().on_part_data(data, start, end)
 
 
-def _status(run: DataSyncRun) -> RunStatus:
+def _status(run: DataSyncRun, batch_id: UUID | None) -> RunStatus:
     return RunStatus(
         status=run.status,
         stage=run.status,
         fetched=FetchedCounts.model_validate(run.stats.get("fetched", {})),
         new_count=run.new_count,
         skipped_existing_count=run.skipped_existing_count,
-        batch_job_id=run.batch_job_id,
+        batch_job_id=batch_id,
         error_code=run.error_code,
         partial=bool(run.stats.get("partial", False)),
         stats=RunStats.model_validate(
@@ -407,8 +408,8 @@ async def read_run(job_id: UUID, current: Member, db: Session) -> RunStatus:
     tenant_id = _require_active_tenant(current)
     async with db.begin():
         await bind_tenant(db, current)
-        run = await db.scalar(
-            select(DataSyncRun)
+        rows = await db.execute(
+            select(DataSyncRun, visible_batch_id)
             .join(DataConnection)
             .where(
                 DataSyncRun.id == job_id,
@@ -417,9 +418,10 @@ async def read_run(job_id: UUID, current: Member, db: Session) -> RunStatus:
                 DataConnection.tenant_id == tenant_id,
             )
         )
-        if run is None:
+        row = rows.one_or_none()
+        if row is None:
             raise RouteError(404, "run_not_found")
-        return _status(run)
+        return _status(row[0], row[1])
 
 
 @router.get("/runs")
@@ -431,8 +433,8 @@ async def list_runs(
     tenant_id = _require_active_tenant(current)
     async with db.begin():
         await bind_tenant(db, current)
-        runs = await db.scalars(
-            select(DataSyncRun)
+        runs = await db.execute(
+            select(DataSyncRun, visible_batch_id)
             .join(DataConnection)
             .where(
                 DataSyncRun.tenant_id == tenant_id,
@@ -444,11 +446,11 @@ async def list_runs(
         )
         return [
             RunHistoryItem(
-                **_status(run).model_dump(),
+                **_status(run, batch_id).model_dump(),
                 job_id=run.id,
                 trigger=run.trigger,
                 started_at=run.started_at,
                 finished_at=run.finished_at,
             )
-            for run in runs
+            for run, batch_id in runs.tuples()
         ]

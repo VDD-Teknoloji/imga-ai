@@ -94,6 +94,7 @@ class BatchProgress:
     quality_informational_delta: int = 0
     quality_meaningless_delta: int = 0
     x_already_imported_delta: int = 0
+    x_duplicate_delta: int = 0
 
 
 class BatchAnalyzeService:
@@ -166,11 +167,13 @@ class BatchAnalyzeService:
     # Read
     # ------------------------------------------------------------------
 
-    async def get_job(self, job_id: UUID, *, lock: bool = False) -> AnalyzeBatchJob:
+    async def get_job(
+        self, job_id: UUID, *, lock: bool = False, include_removed: bool = False
+    ) -> AnalyzeBatchJob:
         job = await self._session.get(
             AnalyzeBatchJob, job_id, with_for_update=lock, populate_existing=lock
         )
-        if job is None:
+        if job is None or (job.deleted_at is not None and not include_removed):
             raise BatchJobNotFoundError(f"batch job {job_id} not found")
         return job
 
@@ -183,7 +186,7 @@ class BatchAnalyzeService:
     ) -> list[AnalyzeBatchJob]:
         stmt = (
             select(AnalyzeBatchJob)
-            .where(AnalyzeBatchJob.tenant_id == tenant_id)
+            .where(AnalyzeBatchJob.tenant_id == tenant_id, AnalyzeBatchJob.deleted_at.is_(None))
             .order_by(desc(AnalyzeBatchJob.created_at))
             .limit(limit)
             .offset(offset)
@@ -336,7 +339,7 @@ class BatchAnalyzeService:
         job_id: UUID,
         progress: BatchProgress,
     ) -> AnalyzeBatchJob:
-        overlap = progress.x_already_imported_delta
+        overlap = progress.x_already_imported_delta + progress.x_duplicate_delta
         job = await self.get_job(job_id, lock=bool(overlap))
         # Commit late X duplicates with the checkpoint, so replaying a chunk
         # after a failed progress write cannot subtract the same posts twice.
@@ -344,15 +347,19 @@ class BatchAnalyzeService:
             if progress.checkpoint_row <= job.last_checkpoint_row:
                 return job
             meta = job.import_meta
-            dropped, accepted = meta["dropped"], meta["accepted"]
+            dropped, accepted = meta.get("dropped"), meta.get("accepted")
             if isinstance(dropped, dict) and isinstance(accepted, int):
+                counts = dict(dropped)
+                for reason, delta in (
+                    ("already_imported", progress.x_already_imported_delta),
+                    ("duplicate", progress.x_duplicate_delta),
+                ):
+                    if delta:
+                        counts[reason] = counts.get(reason, 0) + delta
                 job.import_meta = {
                     **meta,
                     "accepted": accepted - overlap,
-                    "dropped": {
-                        **dropped,
-                        "already_imported": dropped.get("already_imported", 0) + overlap,
-                    },
+                    "dropped": counts,
                 }
         job.processed_rows += progress.processed_delta
         job.succeeded_rows += progress.succeeded_delta

@@ -50,15 +50,15 @@ from imga_api.workers.batch_analyzer import (
 
 _logger = logging.getLogger("imga-api.routes.batch.progress")
 
-router = APIRouter(
-    prefix="/tenants/me/analyze/batch", tags=["Analyze"]
-)
+router = APIRouter(prefix="/tenants/me/analyze/batch", tags=["Analyze"])
 
-_AnyMember = Depends(require_role(
-    UserTenantRole.TENANT_ADMIN,
-    UserTenantRole.ANALYST,
-    UserTenantRole.VIEWER,
-))
+_AnyMember = Depends(
+    require_role(
+        UserTenantRole.TENANT_ADMIN,
+        UserTenantRole.ANALYST,
+        UserTenantRole.VIEWER,
+    )
+)
 
 
 # Cloudflare proxies kill idle connections at ~100s. 30s ping keeps
@@ -102,7 +102,7 @@ async def _load_initial_snapshot(
     async with session.begin():
         await bind_tenant(session, current)
         row = await session.get(AnalyzeBatchJob, job_id)
-        if row is None:
+        if row is None or (row.deleted_at is not None and not current.is_super_admin):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="batch job not found",
@@ -173,7 +173,7 @@ async def stream_batch_progress(
                         ),
                         timeout=_PING_INTERVAL_SECONDS + 1.0,
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     yield {"event": "ping", "data": ""}
                     continue
 
@@ -197,9 +197,7 @@ async def stream_batch_progress(
                     continue
 
                 status_value = str(snapshot.get("status", ""))
-                is_terminal = status_value in {
-                    s.value for s in _TERMINAL_STATUSES
-                }
+                is_terminal = status_value in {s.value for s in _TERMINAL_STATUSES}
                 event_name = "complete" if is_terminal else "progress"
                 yield {"event": event_name, "data": json.dumps(snapshot)}
 
@@ -209,9 +207,7 @@ async def stream_batch_progress(
                 # complete event, give the worker a brief window to
                 # publish the canonical terminal snapshot then bail.
                 if terminal_observed_at is not None:
-                    elapsed = (
-                        asyncio.get_event_loop().time() - terminal_observed_at
-                    )
+                    elapsed = asyncio.get_event_loop().time() - terminal_observed_at
                     if elapsed > _TERMINAL_LINGER_SECONDS:
                         return
         except Exception:

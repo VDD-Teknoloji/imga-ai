@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from imga_api.auth_deps import CurrentUser, require_super_admin
 from imga_api.db_deps import get_admin_session
 from imga_api.routes.trendyol_common import ErrorBody, RouteError, TrendyolRoute
-from imga_api.services.connection_sync import active_run, finish_run
+from imga_api.services.connection_sync import active_run, finish_run, visible_batch_id
 from imga_api.services.internal_connections import (
     Interval,
     SourceAccountConflictError,
@@ -81,7 +81,7 @@ class RunAccepted(BaseModel):
     job_id: UUID
 
 
-def _run(row: DataSyncRun) -> RunSummary:
+def _run(row: DataSyncRun, batch_id: UUID | None) -> RunSummary:
     fetched = row.stats.get("profiles_fetched")
     imported = row.stats.get("profiles_imported")
     return RunSummary(
@@ -96,12 +96,14 @@ def _run(row: DataSyncRun) -> RunSummary:
         profiles_fetched=fetched if isinstance(fetched, int) else 0,
         profiles_imported=imported if isinstance(imported, int) else 0,
         has_more=row.stats.get("has_more") is True,
-        batch_job_id=row.batch_job_id,
+        batch_job_id=batch_id,
         error_code=row.error_code,
     )
 
 
-def _summary(row: DataConnection, run: DataSyncRun | None) -> ConnectionSummary:
+def _summary(
+    row: DataConnection, run: DataSyncRun | None = None, batch_id: UUID | None = None
+) -> ConnectionSummary:
     streams = row.config.get("streams")
     days = row.config.get("backfill_days")
     return ConnectionSummary(
@@ -118,7 +120,7 @@ def _summary(row: DataConnection, run: DataSyncRun | None) -> ConnectionSummary:
         last_sync_at=row.last_sync_at,
         last_success_at=row.last_success_at,
         last_error=row.last_error,
-        last_run=_run(run) if run else None,
+        last_run=_run(run, batch_id) if run else None,
     )
 
 
@@ -178,14 +180,14 @@ async def list_connections(tenant_id: UUID, current: Admin, db: Session) -> list
         .scalar_subquery()
     )
     rows = await db.execute(
-        select(DataConnection, DataSyncRun)
+        select(DataConnection, DataSyncRun, visible_batch_id)
         .outerjoin(DataSyncRun, DataSyncRun.id == latest)
         .where(
             DataConnection.tenant_id == tenant_id, DataConnection.kind.in_(tuple(RECORD_STREAMS))
         )
         .order_by(DataConnection.created_at, DataConnection.id)
     )
-    return [_summary(connection, run) for connection, run in rows.tuples()]
+    return [_summary(connection, run, batch_id) for connection, run, batch_id in rows.tuples()]
 
 
 @router.post("", status_code=201)
@@ -200,7 +202,7 @@ async def create_connection(
         raise RouteError(409, exc.code) from None
     if not created:
         raise RouteError(409, "connection_exists")
-    return _summary(connection, None)
+    return _summary(connection)
 
 
 @router.patch("/{connection_id}")
@@ -240,13 +242,14 @@ async def patch_connection(
         )
     elif previous_settings != (connection.config, connection.sync_interval_minutes):
         await audit_connection(db, connection, "update", current.user_id)
-    latest = await db.scalar(
-        select(DataSyncRun)
+    rows = await db.execute(
+        select(DataSyncRun, visible_batch_id)
         .where(DataSyncRun.tenant_id == tenant_id, DataSyncRun.connection_id == connection_id)
         .order_by(DataSyncRun.started_at.desc(), DataSyncRun.id.desc())
         .limit(1)
     )
-    return _summary(connection, latest)
+    latest = rows.one_or_none()
+    return _summary(connection, latest[0], latest[1]) if latest else _summary(connection)
 
 
 @router.post("/{connection_id}/sync", status_code=202)
@@ -274,13 +277,13 @@ async def list_runs(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> list[RunSummary]:
     await _connection(db, tenant_id, connection_id, lock=False)
-    runs = await db.scalars(
-        select(DataSyncRun)
+    runs = await db.execute(
+        select(DataSyncRun, visible_batch_id)
         .where(DataSyncRun.tenant_id == tenant_id, DataSyncRun.connection_id == connection_id)
         .order_by(DataSyncRun.started_at.desc(), DataSyncRun.id.desc())
         .limit(limit)
     )
-    return [_run(row) for row in runs]
+    return [_run(row, batch_id) for row, batch_id in runs.tuples()]
 
 
 @router.delete("/{connection_id}", status_code=204)
