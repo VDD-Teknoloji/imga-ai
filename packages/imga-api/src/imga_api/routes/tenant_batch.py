@@ -201,7 +201,8 @@ class QualityFlagCountsResponse(BaseModel):
     empty: int
     informational: int
     meaningless: int
-    off_topic: int
+    # Reports stored before the flag existed carry no off_topic count.
+    off_topic: int = 0
     employee: int | None = None
 
 
