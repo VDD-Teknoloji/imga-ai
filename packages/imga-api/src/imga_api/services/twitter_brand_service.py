@@ -435,7 +435,9 @@ async def _call_with_output_retry(
     reasoning_enabled: bool | None = None,
 ) -> list[_CallOutcome]:
     attempts = []
-    for limit in (4096, 8192) if retry_truncated else (2048,):
+    # A single 2048-token attempt was cut off by reasoning models (every plan call of
+    # two Kurums failed); the cap only bounds a runaway answer, it is not billed.
+    for limit in (4096, 8192) if retry_truncated else (4096,):
         outcome = await _call_structured(
             keyed,
             system_prompt=system_prompt,
@@ -573,7 +575,7 @@ async def plan_brand_search(
         user_prompt=prompt,
         response_schema=PLAN_RESPONSE_SCHEMA,
         temperature=0.2,
-        retry_truncated=trial_mode,
+        retry_truncated=True,
     )
     outcome = attempts[-1]
     if trial_mode and outcome.response is not None:
@@ -830,7 +832,7 @@ async def judge_tweet_relevance(
                 if customer_voice
                 else JUDGE_RESPONSE_SCHEMA,
                 temperature=0.0,
-                retry_truncated=customer_voice,
+                retry_truncated=True,
                 reasoning_enabled=reasoning_enabled,
             )
 

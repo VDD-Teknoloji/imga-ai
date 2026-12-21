@@ -845,6 +845,7 @@ async def test_brand_judge_keeps_single_pass_without_reasoning_argument(
         side_effect=[
             (first_response, None),
             LLMTokenLimitError("kesildi"),
+            LLMTokenLimitError("kesildi"),
         ]
     )
     verdict = await judge_tweet_relevance(
@@ -862,10 +863,9 @@ async def test_brand_judge_keeps_single_pass_without_reasoning_argument(
         concurrency=1,
     )
     calls = provider.generate_root_cause.await_args_list
-    assert len(calls) == 2
+    assert [call.kwargs["max_output_tokens"] for call in calls] == [4096, 4096, 8192]
     for call in calls:
         assert "reasoning_enabled" not in call.kwargs
-        assert call.kwargs["max_output_tokens"] == 2048
         assert call.kwargs["system_prompt"] == twitter_brand_service.JUDGE_SYSTEM_PROMPT
         assert call.kwargs["response_schema"] == twitter_brand_service.JUDGE_RESPONSE_SCHEMA
     assert verdict.relevant == [True, True, True]
@@ -922,7 +922,13 @@ async def test_customer_voice_prompt_leaves_out_the_tenant_context(
         ),
         (True, LLMTokenLimitError("kesildi"), LLMTokenLimitError("kesildi"), [4096, 8192], False),
         (True, LLMError("finish_reason=length"), None, [4096], False),
-        (False, LLMTokenLimitError("kesildi"), None, [2048], False),
+        (
+            False,
+            LLMTokenLimitError("kesildi"),
+            ({"include": ["marka"], "exclude": []}, None),
+            [4096, 8192],
+            True,
+        ),
     ],
 )
 async def test_plan_output_retry(
@@ -1016,7 +1022,7 @@ async def test_plan_brand_search_writes_audit_row(
     assert plan.handle == "karacaonline"
     kwargs = provider.generate_root_cause.await_args.kwargs
     assert kwargs["model_name"] == "z-ai/glm-5.2"
-    assert kwargs["max_output_tokens"] == 2048
+    assert kwargs["max_output_tokens"] == 4096
     assert 'Marka / arama adı: "Karaca"' in kwargs["user_prompt"]
 
     async with admin_session.begin():
@@ -1147,7 +1153,7 @@ async def test_judge_batches_concurrently_and_fails_open_per_batch(
     assert verdict.failed_batches == 1
     assert verdict.dropped == 3
     assert all(
-        c.kwargs["max_output_tokens"] == 2048 for c in provider.generate_root_cause.await_args_list
+        c.kwargs["max_output_tokens"] == 4096 for c in provider.generate_root_cause.await_args_list
     )
     assert any("Marka özeti: Ev eşyası markası." in p for p in seen_prompts)
     assert any("Resmi X hesabı: @karacaonline" in p for p in seen_prompts)

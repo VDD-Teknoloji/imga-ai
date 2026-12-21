@@ -21,13 +21,6 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from imga_api.cache.redis_client import set_redis_client
-from imga_api.services.llm_credentials import LlmKeySelection, NoCredentialsError
-from imga_api.services.root_cause_service import (
-    NotEnoughReviewsError,
-    RootCauseService,
-    _BucketSample,
-)
 from imga_core import review_text_hash
 from imga_core.llm.errors import LLMError, LLMTokenLimitError, MalformedResponseError
 from imga_core.llm.key_rotation import GeminiKey
@@ -35,6 +28,13 @@ from imga_db.models import Category, LlmCallAudit, Review, ReviewDecision, RootC
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from imga_api.cache.redis_client import set_redis_client
+from imga_api.services.llm_credentials import LlmKeySelection, NoCredentialsError
+from imga_api.services.root_cause_service import (
+    NotEnoughReviewsError,
+    RootCauseService,
+    _BucketSample,
+)
 from tests.batch_helpers import login_token
 
 _ENDPOINT = "/tenants/me/insights/root-cause"
@@ -158,16 +158,16 @@ def _auth(token: str) -> dict[str, str]:
 @pytest.mark.parametrize(
     ("outcomes", "expected_caps"),
     [
-        ([LLMTokenLimitError("first cap"), _payload()], [8192, 16384]),
-        ([LLMTokenLimitError("first cap"), LLMTokenLimitError("second cap")], [8192, 16384]),
-        ([MalformedResponseError("invalid response")], [8192]),
+        ([LLMTokenLimitError("first cap"), _payload()], [16384, 32768]),
+        ([LLMTokenLimitError("first cap"), LLMTokenLimitError("second cap")], [16384, 32768]),
+        ([MalformedResponseError("invalid response")], [16384]),
         (
             [
                 LLMTokenLimitError("first cap"),
                 {"summary": "...", "root_causes": [{"title": "...", "description": "..."}]},
                 LLMTokenLimitError("second cap"),
             ],
-            [8192, 16384, 16384],
+            [16384, 32768, 32768],
         ),
     ],
     ids=[
@@ -353,7 +353,7 @@ async def test_service_persists_both_truncation_retry_audits(
             .where(LlmCallAudit.tenant_id == tid, LlmCallAudit.call_type == "root_cause")
             .order_by(LlmCallAudit.model_max_tokens)
         )
-        assert rows.tuples().all() == [(False, 8192, "first cap"), (True, 16384, None)]
+        assert rows.tuples().all() == [(False, 16384, "first cap"), (True, 32768, None)]
 
 
 @pytest.mark.asyncio
@@ -655,8 +655,9 @@ async def test_post_viewer_forbidden_analyst_allowed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Okuma her üyeye açık; ÜRETİM yalnız yönetici + analist."""
-    from imga_api.services import AuditService, UserService, root_cause_service
     from imga_db.models import UserTenantRole
+
+    from imga_api.services import AuditService, UserService, root_cause_service
 
     _admin, tid, _pw = semi_auto_tenant
     audit = AuditService(admin_session)
