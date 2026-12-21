@@ -110,6 +110,12 @@ export function QualityReportDialog({ jobId, open, onClose }: Props) {
                 label={t("analyze.history.qualityReport.meaningless")}
                 value={data.counts.meaningless}
               />
+              <div className="col-span-full">
+                <QualityStat
+                  label={t("analyze.history.qualityReport.offTopic")}
+                  value={data.counts.off_topic ?? 0}
+                />
+              </div>
               {isAdmin && data.counts.employee !== undefined && (
                 <div className="col-span-full">
                   <QualityStat
@@ -174,6 +180,9 @@ export function QualityReportDialog({ jobId, open, onClose }: Props) {
                           {t("analyze.history.qualityReport.empty")}
                         </TableHead>
                         <TableHead className="text-right">
+                          {t("analyze.history.qualityReport.offTopic")}
+                        </TableHead>
+                        <TableHead className="text-right">
                           {t("analyze.history.qualityReport.informational")}
                         </TableHead>
                         <TableHead className="text-right">
@@ -195,6 +204,9 @@ export function QualityReportDialog({ jobId, open, onClose }: Props) {
                           </TableCell>
                           <TableCell className="text-right text-xs tabular-nums">
                             {row.empty.toLocaleString(numberLocale)}
+                          </TableCell>
+                          <TableCell className="text-right text-xs tabular-nums">
+                            {(row.off_topic ?? 0).toLocaleString(numberLocale)}
                           </TableCell>
                           <TableCell className="text-right text-xs tabular-nums">
                             {row.informational.toLocaleString(numberLocale)}

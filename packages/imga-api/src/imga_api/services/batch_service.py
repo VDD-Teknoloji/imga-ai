@@ -528,7 +528,7 @@ class QualityReportService:
         self._provider = provider
 
     async def build_report(self, job: AnalyzeBatchJob) -> dict[str, Any]:
-        # Re-analysis can change the speaker after the upload counters are frozen.
+        # Re-analysis and corrections can change flags after upload counters are frozen.
         flags = await self._session.execute(
             select(
                 Review.quality_flag,
@@ -547,6 +547,7 @@ class QualityReportService:
         )
         counts = {
             "employee": 0,
+            "off_topic": 0,
             "duplicate": job.quality_duplicate_rows,
             "empty": job.quality_empty_rows,
             "informational": job.quality_informational_rows,
@@ -563,10 +564,14 @@ class QualityReportService:
                     staff_by_flag[flag] += n
         staff = sum(staff_by_flag.values())
         # The last employee row may have just returned to the customer counts.
-        if staff or has_customer_override:
+        if staff or has_customer_override or current["off_topic"]:
             counts = current
         summary = job.quality_summary
-        if summary and summary.get("input_snapshot", {}).get("employee_rows", 0) != staff:
+        snapshot = (summary or {}).get("input_snapshot", {})
+        if summary and (
+            snapshot.get("employee_rows", 0) != staff
+            or snapshot.get("counts", {}).get("off_topic", 0) != counts["off_topic"]
+        ):
             # A pre-reanalysis summary may quote a newly excluded message.
             summary = None
         top_repeated = await self._top_repeated_texts(job.id)
@@ -631,6 +636,7 @@ class QualityReportService:
             "quality_empty_rows": report["counts"]["empty"] - staff_by_flag["empty"],
             "quality_informational_rows": report["counts"]["informational"],
             "quality_meaningless_rows": report["counts"]["meaningless"],
+            "quality_off_topic_rows": report["counts"]["off_topic"],
             "top_repeated_texts": report["top_repeated_texts"],
             "entered_by_breakdown": report["entered_by_breakdown"],
         }
@@ -803,6 +809,7 @@ class QualityReportService:
                 func.count().filter(Review.quality_flag == "empty").label("empty"),
                 func.count().filter(Review.quality_flag == "informational").label("informational"),
                 func.count().filter(Review.quality_flag == "meaningless").label("meaningless"),
+                func.count().filter(Review.quality_flag == "off_topic").label("off_topic"),
             )
             .where(Review.batch_job_id == job_id)
             .where(Review.deleted_at.is_(None))
@@ -820,6 +827,7 @@ class QualityReportService:
                 "empty": int(r.empty),
                 "informational": int(r.informational),
                 "meaningless": int(r.meaningless),
+                "off_topic": int(r.off_topic),
             }
             for r in rows
         ]

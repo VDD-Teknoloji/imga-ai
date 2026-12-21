@@ -470,6 +470,7 @@ export interface ReviewCustomer {
 export interface ReviewListItem extends ReviewCustomer {
   id: string;
   is_employee: boolean;
+  quality_flag?: string | null;
   text: string;
   sentiment_label: string;
   sentiment_score: number;
@@ -597,7 +598,7 @@ export interface ReviewListFilters {
   month?: number;
   search?: string;
   /** 2026-08-18 (WS2 veri kalitesi) — CSV of
-   *  duplicate/empty/informational/meaningless. Verilirse yalnız bu
+   *  duplicate/empty/employee/off_topic/informational/meaningless. Verilirse yalnız bu
    *  bayraklara sahip satırlar döner ve ``include_flagged`` backend'de
    *  devre dışı kalır. */
   quality_flags?: string[];

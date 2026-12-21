@@ -57,8 +57,9 @@ from imga_core.llm.errors import (
     RateLimitError,
 )
 from imga_core.llm.prompts import (
-    CLASSIFICATION_RESPONSE_SCHEMA,
     build_classification_prompt,
+    classification_response_schema,
+    parse_diger_perspective,
 )
 from imga_core.models import LLMClassificationResult
 
@@ -156,7 +157,7 @@ class GeminiProvider(LLMProvider):
                 contents=prompt,
                 config=_genai_types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=CLASSIFICATION_RESPONSE_SCHEMA,
+                    response_schema=classification_response_schema(),
                     temperature=0.1,
                 ),
             )
@@ -230,6 +231,7 @@ class GeminiProvider(LLMProvider):
             primary=primary,
             confidence=clamped_confidence,
             employee_voice=data.get("w") is True,
+            perspective_code=parse_diger_perspective(primary, data.get("p")),
             genuine_question=parse_question(data.get("q")),
             reasoning=cast(str, reasoning),
             provider=self.PROVIDER_NAME,

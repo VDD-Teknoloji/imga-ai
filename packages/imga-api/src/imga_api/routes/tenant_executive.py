@@ -202,12 +202,15 @@ def _make_scoped(
     date_from: datetime | None,
     date_to: datetime | None,
     batch_job_id: UUID | None,
+    *,
+    include_flagged: bool = False,
 ) -> _Scoped:
     """Dashboard filtreleri (tarih aralığı + batch) için ortak where
     seti. Tarih ekseni ``review_date`` (yorumun kendi tarihi) —
     sayfadaki analytics chart'ları ve NPS ile aynı eksen."""
 
     def _scoped(stmt: Select[Any]) -> Select[Any]:
+        stmt = stmt.where(customer_reviews(include_flagged=include_flagged))
         if date_from is not None:
             stmt = stmt.where(Review.review_date >= date_from)
         if date_to is not None:
@@ -236,7 +239,6 @@ async def _sentiment_totals(
                 select(Review.sentiment_label, func.count())
                 .where(Review.tenant_id == tenant_id)
                 .where(Review.deleted_at.is_(None))
-                .where(Review.quality_flag.is_(None))
                 .group_by(Review.sentiment_label)
             )
         )
@@ -260,7 +262,9 @@ async def _last_data_at(session: AsyncSession, tenant_id: UUID) -> datetime | No
     ).scalar_one_or_none()
 
 
-async def _sentiment_trend(session: AsyncSession, tenant_id: UUID) -> SentimentTrend | None:
+async def _sentiment_trend(
+    session: AsyncSession, tenant_id: UUID, *, include_flagged: bool = False
+) -> SentimentTrend | None:
     """Son 30 gün vs önceki 30 gün pozitif oranı. İki pencere de
     ``review_date`` üzerinden; önceki pencere boşsa None (trend
     iddia etme)."""
@@ -276,7 +280,7 @@ async def _sentiment_trend(session: AsyncSession, tenant_id: UUID) -> SentimentT
             )
             .where(Review.tenant_id == tenant_id)
             .where(Review.deleted_at.is_(None))
-            .where(Review.quality_flag.is_(None))
+            .where(customer_reviews(include_flagged=include_flagged))
             .where(Review.review_date >= start)
         )
         if end is not None:
@@ -333,7 +337,6 @@ async def _top_problems(
                 )
                 .where(Review.tenant_id == tenant_id)
                 .where(Review.deleted_at.is_(None))
-                .where(Review.quality_flag.is_(None))
                 .where(Review.sentiment_label == "NEGATIF")
                 .where(Review.primary_category.not_in(("diger", "belirsiz")))
                 .group_by(Review.primary_category, Category.label_tr)
@@ -356,7 +359,6 @@ async def _top_problems(
                         select(Review.text)
                         .where(Review.tenant_id == tenant_id)
                         .where(Review.deleted_at.is_(None))
-                        .where(Review.quality_flag.is_(None))
                         .where(Review.sentiment_label == "NEGATIF")
                         .where(Review.primary_category == code)
                         .where(func.length(Review.text) >= _QUOTE_MIN_CHARS)
@@ -421,7 +423,6 @@ async def _voice_of_customer(
                     )
                     .where(Review.tenant_id == tenant_id)
                     .where(Review.deleted_at.is_(None))
-                    .where(Review.quality_flag.is_(None))
                     .where(Review.sentiment_label == label)
                     # 'belirsiz' alıntı kartında kategori chip'i olarak
                     # görünür — sınıflandırılamayan yorum yönetici
@@ -604,10 +605,11 @@ async def executive_overview(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     batch_job_id: UUID | None = None,
+    include_flagged: bool = False,
 ) -> ExecutiveOverviewResponse:
     tenant_id = _require_active_tenant(current)
     filters_active = date_from is not None or date_to is not None or batch_job_id is not None
-    scoped = _make_scoped(date_from, date_to, batch_job_id)
+    scoped = _make_scoped(date_from, date_to, batch_job_id, include_flagged=include_flagged)
     try:
         async with app_session.begin():
             await bind_tenant(app_session, current)
@@ -615,7 +617,11 @@ async def executive_overview(
             sentiment = await _sentiment_totals(app_session, tenant_id, scoped)
             # Trend sabit 30g/30g pencere üzerine tanımlı — filtreyle
             # semantiği çakışır; herhangi bir filtre aktifken None.
-            trend = None if filters_active else await _sentiment_trend(app_session, tenant_id)
+            trend = (
+                None
+                if filters_active
+                else await _sentiment_trend(app_session, tenant_id, include_flagged=include_flagged)
+            )
             # last_data_at bilerek filtresiz: "son 24 saatte yükleme
             # yok" kuralı tenant'ın tamamına bakar.
             last_data_at = await _last_data_at(app_session, tenant_id)
@@ -636,6 +642,7 @@ async def executive_overview(
                 date_from=date_from,
                 date_to=date_to,
                 batch_job_id=batch_job_id,
+                include_flagged=include_flagged,
             )
 
         return ExecutiveOverviewResponse(

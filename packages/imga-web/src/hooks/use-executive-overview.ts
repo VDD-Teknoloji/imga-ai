@@ -79,7 +79,7 @@ export interface ExecutiveOverview {
   sentiment: {
     POZITIF: number;
     NEGATIF: number;
-    "NÖTR": number;
+    NÖTR: number;
     total: number;
   };
   /** null: önceki 30 günlük pencerede yorum yok (trend iddia edilmez). */
@@ -101,15 +101,13 @@ export interface ExecutiveOverviewFilters {
   date_from?: string;
   date_to?: string;
   batch_job_id?: string;
+  include_flagged?: boolean;
 }
 
 // use-analytics.ts'teki helper'ın kopyası: backend ISO datetime
 // bekler, URL YYYY-MM-DD taşır; yerel gün-başı/gün-sonuna genişlet.
 // Bozuk değer sessizce düşer (URL bar'ı kullanıcı elle düzenleyebilir).
-function dateOnlyToLocalIso(
-  value: string | undefined,
-  endOfDay: boolean,
-): string | undefined {
+function dateOnlyToLocalIso(value: string | undefined, endOfDay: boolean): string | undefined {
   if (!value) return undefined;
   const d = new Date(`${value}${endOfDay ? "T23:59:59" : "T00:00:00"}`);
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
@@ -122,15 +120,14 @@ export function useExecutiveOverview(filters: ExecutiveOverviewFilters = {}) {
   if (dateFrom) params.set("date_from", dateFrom);
   if (dateTo) params.set("date_to", dateTo);
   if (filters.batch_job_id) params.set("batch_job_id", filters.batch_job_id);
+  if (filters.include_flagged) params.set("include_flagged", "true");
   const query = params.toString();
   return useQuery<ExecutiveOverview>({
     // qs queryKey'de olmak ZORUNDA — sabit key filtre değişiminde
     // cache'i tek görüntüde dondurur (recon brifi, madde 2).
     queryKey: ["executive-overview", query],
     queryFn: () =>
-      apiRequest<ExecutiveOverview>(
-        `/tenants/me/executive/overview${query ? `?${query}` : ""}`,
-      ),
+      apiRequest<ExecutiveOverview>(`/tenants/me/executive/overview${query ? `?${query}` : ""}`),
     // Yönetici sayfası: 60s tazelik yeterli; sekme değiştirip
     // dönüşte gereksiz refetch olmasın (global refetchOnWindowFocus
     // zaten kapalı).

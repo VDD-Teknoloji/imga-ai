@@ -226,6 +226,8 @@ class AnalysisPipeline:
             stats_sink["llm_total_output_tokens"] = stats.output_tokens
             stats_sink["llm_duration_ms"] = stats.duration_ms
             stats_sink["llm_calls"] = stats.calls
+            stats_sink["experience_retry_calls"] = stats.experience_retry_calls
+            stats_sink["experience_repaired_rows"] = stats.experience_repaired_rows
 
         results: list[AnalysisResult] = []
         for i, text in enumerate(normalized):

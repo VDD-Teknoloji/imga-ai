@@ -582,6 +582,7 @@ async def get_root_cause_overview(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=5)] = 3,
+    include_flagged: bool = False,
 ) -> RootCauseOverviewResponse:
     """Drill-down'a hiç girmeden en sık negatif kategoriler + o
     kategorinin en kötü perspektifi + (üretilmişse) en taze kök neden
@@ -607,9 +608,14 @@ async def get_root_cause_overview(
                 date_from=window_from,
                 date_to=window_to,
                 limit=limit,
+                include_flagged=include_flagged,
             )
             negative_total = await total_negative_count(
-                app_session, tenant_id, date_from=window_from, date_to=window_to
+                app_session,
+                tenant_id,
+                date_from=window_from,
+                date_to=window_to,
+                include_flagged=include_flagged,
             )
             window_from_date = window_from.date() if window_from else None
             window_to_date = window_to.date() if window_to else None

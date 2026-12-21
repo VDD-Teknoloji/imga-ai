@@ -319,10 +319,10 @@ export const dashboard: Bundle = {
     "dashboard.dataQuality.aria": "Veri kalitesi koçu",
     "dashboard.dataQuality.good": "Veri kaliteniz iyi — kök neden analizleriniz güvenilir temelde.",
     "dashboard.dataQuality.flaggedShare":
-      "Boş/anlamsız/kopya işaretli yorum oranı: %{pct} ({count} yorum)",
+      "Yorumların %{pct} kadarı boş, anlamsız, kopya veya konu dışı ({count} yorum).",
     "dashboard.dataQuality.hint": "Veri kalitesi arttıkça kök neden isabeti artar.",
     "dashboard.dataQuality.excluded":
-      "Bu kayıtlar kök neden örneklemine hiç girmiyor; her temiz kayıt analiz isabetini artırır.",
+      "Kök neden analizinde bu kayıtlar varsayılan olarak kapsam dışında kalır.",
     "dashboard.dataQuality.cta": "Temsilci dökümünü gör",
     "dashboard.dataQuality.questionCount": "Müşterileriniz {n} soru sordu.",
 
@@ -869,10 +869,9 @@ export const dashboard: Bundle = {
     "dashboard.dataQuality.good":
       "Your data quality is good — your root cause analyses rest on a reliable foundation.",
     "dashboard.dataQuality.flaggedShare":
-      "Share of reviews flagged empty/meaningless/duplicate: {pct}% ({count} reviews)",
+      "{pct}% of reviews are empty, meaningless, duplicates or off topic ({count} reviews).",
     "dashboard.dataQuality.hint": "Better data quality means sharper root causes.",
-    "dashboard.dataQuality.excluded":
-      "These records never enter the root-cause sample; every clean record sharpens the analysis.",
+    "dashboard.dataQuality.excluded": "Root cause analysis excludes these records by default.",
     "dashboard.dataQuality.cta": "See the per-agent breakdown",
     "dashboard.dataQuality.questionCount": "Your customers asked {n} questions.",
 

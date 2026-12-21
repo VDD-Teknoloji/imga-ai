@@ -79,6 +79,7 @@ class LLMClassificationResult(BaseModel):
     # GeminiProvider: {"input": int, "output": int, "total": int}.
     token_usage: dict[str, int] | None = Field(default=None)
     employee_voice: bool = Field(default=False, exclude=True)
+    perspective_code: str | None = Field(default=None, exclude=True)
     genuine_question: bool | None = Field(default=None, exclude=True)
 
 

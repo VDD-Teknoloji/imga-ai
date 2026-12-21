@@ -1,6 +1,6 @@
 """Company-perspective taxonomy for new Kurums.
 
-Migrations 0017, 0040 and 0059 carry the corresponding historical backfills.
+Migrations 0017, 0040, 0059 and 0062 carry the corresponding historical backfills.
 The priority order preserves the legacy heuristic's tie-breakers.
 """
 
@@ -301,6 +301,27 @@ DEFAULT_COMPANY_TAXONOMY: Final[list[TaxonomyEntry]] = [
         "label_tr": "Başka marka ya da konu dışı",
         "keywords": [],
         "priority": 24,
+        "primary_category_code": "diger",
+    },
+    {
+        "code": "marka_itibari",
+        "label_tr": "Marka itibarı ve güven",
+        "keywords": [],
+        "priority": 25,
+        "primary_category_code": "diger",
+    },
+    {
+        "code": "fiyat_karsilastirma",
+        "label_tr": "Fiyat ve rakip karşılaştırması",
+        "keywords": [],
+        "priority": 26,
+        "primary_category_code": "diger",
+    },
+    {
+        "code": "sektor_geneli",
+        "label_tr": "Sektör geneli eleştiri",
+        "keywords": [],
+        "priority": 27,
         "primary_category_code": "diger",
     },
 ]

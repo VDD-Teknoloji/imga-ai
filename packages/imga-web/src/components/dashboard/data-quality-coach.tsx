@@ -5,23 +5,19 @@
 //
 // Eski sürüm 'belirsiz' KATEGORİ oranına bakıyordu (sınıflandırmanın
 // kategoriye düşme başarısı). Bu kart farklı bir sinyale bakar: kalite
-// bayraklı (boş/anlamsız/kopya) yorumların GİRDİ kalitesi — kök neden
+// bayraklı (boş/anlamsız/kopya/konu dışı) yorumların GİRDİ kalitesi — kök neden
 // analizlerinin isabetini doğrudan etkileyen taraf.
-//
-// F1 (2026-09-02) — özet sorgusu page.tsx'te çağrılıyor ve prop olarak
-// akıyor (FailingProcessesCard aynı veriyi kullanır; tek sorgu).
 
 import Link from "next/link";
 import { ArrowRight, MessageCircleQuestion, ShieldAlert, ShieldCheck } from "lucide-react";
 
 import { Skeleton } from "@/components/ui/skeleton";
-import type { ReviewSummaryResponse } from "@/hooks/use-review-summary";
+import { useReviewSummary } from "@/hooks/use-review-summary";
 import { useTranslation } from "@/lib/i18n/use-translation";
 
 interface Props {
-  summary: ReviewSummaryResponse | undefined;
-  isLoading: boolean;
-  isError: boolean;
+  questionCount: number;
+  includeFlagged: boolean;
   dateFrom?: string;
   dateTo?: string;
 }
@@ -29,9 +25,19 @@ interface Props {
 const CARD_CLASS =
   "rise-in shadow-soft bg-card ring-foreground/5 rounded-3xl p-5 break-words ring-1";
 
-export function DataQualityCoach({ summary, isLoading, isError, dateFrom, dateTo }: Props) {
+export function DataQualityCoach({ questionCount, includeFlagged, dateFrom, dateTo }: Props) {
   const { t, locale } = useTranslation();
   const numberLocale = locale === "en" ? "en-US" : "tr-TR";
+  // Girdi kalitesi için DataSourceStrip ile aynı filtresiz dönem özeti gerekir.
+  // Yalnız soru sayısı sayfadaki kalite seçimine uyar.
+  const {
+    data: summary,
+    isLoading,
+    isError,
+  } = useReviewSummary({
+    date_from: dateFrom,
+    date_to: dateTo,
+  });
 
   if (isLoading) {
     return <Skeleton className="h-24 w-full rounded-3xl" />;
@@ -42,10 +48,9 @@ export function DataQualityCoach({ summary, isLoading, isError, dateFrom, dateTo
     return null;
   }
 
-  const { quality, question_count, total } = summary;
-  // "boş/anlamsız/kopya" — informational ayrı tutulur (o soru sayısını
-  // besler, kalite bayrağı değil, ayrı bir müşteri-sinyali).
-  const flaggedCount = quality.duplicate + quality.empty + quality.meaningless;
+  const { quality, total } = summary;
+  const flaggedCount =
+    quality.duplicate + quality.empty + quality.meaningless + (quality.off_topic ?? 0);
   const flaggedPct = Math.round((flaggedCount / total) * 100);
 
   return (
@@ -90,16 +95,16 @@ export function DataQualityCoach({ summary, isLoading, isError, dateFrom, dateTo
         </section>
       )}
 
-      {question_count > 0 && (
+      {questionCount > 0 && (
         <section className={CARD_CLASS} aria-label={t("dashboard.dataQuality.questionsAria")}>
           <p className="flex items-center gap-1.5 text-sm font-semibold">
             <MessageCircleQuestion className="text-primary size-4 shrink-0" aria-hidden />
             {t("dashboard.dataQuality.questionCount", {
-              n: question_count.toLocaleString(numberLocale),
+              n: questionCount.toLocaleString(numberLocale),
             })}
           </p>
           <Link
-            href={ctaHref(dateFrom, dateTo, "question")}
+            href={ctaHref(dateFrom, dateTo, "question", includeFlagged)}
             className="text-primary hover:text-primary/80 mt-3 inline-flex items-center gap-1.5 text-sm font-semibold transition-colors"
           >
             {t("dashboard.dataQuality.questionsCta")}
@@ -117,11 +122,13 @@ function ctaHref(
   dateFrom: string | undefined,
   dateTo: string | undefined,
   contentType?: string,
+  includeFlagged = true,
 ): string {
   const params = new URLSearchParams();
   if (dateFrom) params.set("date_from", dateFrom);
   if (dateTo) params.set("date_to", dateTo);
   if (contentType) params.set("content_types", contentType);
+  if (!includeFlagged) params.set("include_flagged", "false");
   const qs = params.toString();
   return qs ? `/reviews?${qs}` : "/reviews";
 }

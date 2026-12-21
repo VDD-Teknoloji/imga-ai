@@ -178,12 +178,14 @@ type QualitySelection = "all" | "valid_only" | string;
 const QUALITY_FLAG_VALUES: readonly string[] = [
   "duplicate",
   "empty",
+  "off_topic",
   "informational",
   "meaningless",
 ];
 const QUALITY_FLAG_LABEL_KEYS: Record<string, string> = {
   duplicate: "reviews.qualityFilter.duplicate",
   empty: "reviews.qualityFilter.empty",
+  off_topic: "reviews.qualityFilter.offTopic",
   informational: "reviews.qualityFilter.informational",
   meaningless: "reviews.qualityFilter.meaningless",
   employee: "reviews.qualityFilter.employee",
@@ -754,6 +756,10 @@ function ReviewRow({
   const perspective =
     r.company_perspective_label_tr ??
     (r.company_perspective_code ? t("reviews.review.removed") : null);
+  const qualityLabel =
+    r.quality_flag && (r.quality_flag !== "employee" || canMarkCustomer)
+      ? QUALITY_FLAG_LABEL_KEYS[r.quality_flag]
+      : null;
   return (
     <article
       className={`hover-lift shadow-soft bg-card ring-foreground/5 group relative flex items-start gap-4 rounded-2xl border-l-2 p-4 ring-1 md:p-5 ${SENTIMENT_ACCENT[r.sentiment_label] ?? "border-l-zinc-300"}`}
@@ -786,6 +792,13 @@ function ReviewRow({
               {CONTENT_TYPE_LABEL_KEYS[r.content_type]
                 ? t(CONTENT_TYPE_LABEL_KEYS[r.content_type]!)
                 : r.content_type}
+            </span>
+          )}
+          {qualityLabel && (
+            <span
+              className={`inline-flex items-center rounded-full px-2 py-0.5 font-medium ${DEFAULT_BADGE_CLASS}`}
+            >
+              {t(qualityLabel)}
             </span>
           )}
           <JourneyStageBadge stage={r.journey_stage} />

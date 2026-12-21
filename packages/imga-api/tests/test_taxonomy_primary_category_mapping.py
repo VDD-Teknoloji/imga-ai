@@ -22,6 +22,7 @@ import pytest
 from fastapi.testclient import TestClient
 from imga_core.categories.taxonomy import GLOBAL_CATEGORY_CODES
 from imga_db.models import User
+from imga_db.seeds import DEFAULT_COMPANY_TAXONOMY
 
 from tests.batch_helpers import login_token
 
@@ -35,8 +36,8 @@ async def test_default_seed_rows_carry_primary_category_code(
     batch_client: TestClient,
     semi_auto_tenant: tuple[User, UUID, str],
 ) -> None:
-    """Yeni kurum ``TenantService.create`` üzerinden açılıyor. 22
-    varsayılan satırın hepsi bir ana kategoriye eşlenmiş olmalı ve
+    """Yeni kurum ``TenantService.create`` üzerinden açılıyor.
+    Varsayılan satırların hepsi bir ana kategoriye eşlenmiş olmalı ve
     her kod global listede bulunmalı."""
     user, tid, pw = semi_auto_tenant
     token = login_token(batch_client, user.email, pw, tid)
@@ -44,7 +45,7 @@ async def test_default_seed_rows_carry_primary_category_code(
     r = batch_client.get("/tenants/me/taxonomies", headers=_auth(token))
     assert r.status_code == 200, r.text
     rows = r.json()
-    assert len(rows) == 22
+    assert len(rows) == len(DEFAULT_COMPANY_TAXONOMY)
     for row in rows:
         assert row["primary_category_code"] in GLOBAL_CATEGORY_CODES, row
 
@@ -56,6 +57,9 @@ async def test_default_seed_rows_carry_primary_category_code(
     assert by_code["how_to_return"] == "iade"
     assert by_code["genel_yorum"] == "diger"
     assert by_code["baska_marka_konu_disi"] == "diger"
+    assert by_code["marka_itibari"] == "diger"
+    assert by_code["fiyat_karsilastirma"] == "diger"
+    assert by_code["sektor_geneli"] == "diger"
 
 
 @pytest.mark.asyncio

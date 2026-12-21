@@ -28,7 +28,7 @@ import logging
 import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, TypeVar
 
 from imga_core.categories.taxonomy import ensure_fallback_category
@@ -50,7 +50,7 @@ from imga_core.llm.errors import (
     RateLimitError,
 )
 from imga_core.llm.key_rotation import GeminiKey, GeminiKeyRotator
-from imga_core.llm.prompts import CLASSIFICATION_RULES
+from imga_core.llm.prompts import CLASSIFICATION_RULES, diger_rules
 from imga_core.llm.question_confirmation import (
     QUESTION_BATCH_SIZE,
     QUESTION_SCHEMA,
@@ -132,6 +132,8 @@ class UnifiedBatchStats:
     duration_ms: int = 0
     calls: int = 0
     failed_calls: int = 0
+    experience_retry_calls: int = 0
+    experience_repaired_rows: int = 0
 
 
 _RESPONSE_SCHEMA: dict[str, Any] = {
@@ -258,6 +260,8 @@ def _build_prompt(
     # yüzden her zaman eklenen kuyrukta (bkz. imga_core.journey).
     parts.append("\n" + CLASSIFICATION_RULES)
     parts.append("- p yalnızca seçilen ana kategorinin alt listesinden seçilir. Uymuyorsa yazma.")
+    if perspective_options and "diger" in available_categories:
+        parts.extend(diger_rules({code for code, _ in perspective_options.get("diger", [])}))
     parts.append("\n" + JOURNEY_STAGE_RULE)
     parts.append("\nYorumlar:")
     for i, text in enumerate(texts):
@@ -356,8 +360,9 @@ class GeminiUnifiedEngine:
         """Tüm metinler için birleşik tahmin döndürür.
 
         İlk turdaki çağrı hataları tüm gruplarda yayılır. Çok dilli gruplarda
-        yeniden deneme hataları ve eksik satırlar da hata verir. Diğer
+        eksik satır denemelerinin hataları da yayılır. Diğer
         gruplarda eksik kalan satırlar nötr/belirsiz ile doldurulur.
+        İsteğe bağlı alanların onarımı tüm gruplarda ilk yanıtı korur.
         """
         if not texts:
             return [], UnifiedBatchStats()
@@ -373,10 +378,11 @@ class GeminiUnifiedEngine:
         call_size = min(self._call_batch_size, 10) if multilingual else self._call_batch_size
         reask_missing_rows = self._provider == "openrouter"
         results: dict[int, UnifiedPrediction] = {}
+        repairs: list[list[int]] = []
 
-        async def _one_call(indices: list[int]) -> None:
+        async def _request(indices: list[int]) -> dict[int, UnifiedPrediction]:
             async with semaphore:
-                predictions = await self._call_with_rotation(
+                return await self._call_with_rotation(
                     [texts[i] for i in indices],
                     available_categories,
                     few_shot,
@@ -384,8 +390,40 @@ class GeminiUnifiedEngine:
                     perspective_options,
                     category_descriptions,
                 )
+
+        async def _one_call(indices: list[int]) -> None:
+            predictions = await _request(indices)
             for local_idx, prediction in predictions.items():
                 results[indices[local_idx]] = prediction
+            if len(indices) < 5:
+                return
+            missing = [
+                indices[i] for i in sorted(predictions) if predictions[i].experience_type is None
+            ]
+            if missing and 2 * len(missing) >= len(predictions):
+                middle = (len(missing) + 1) // 2
+                repairs.append(missing[:middle])
+                if middle < len(missing):
+                    repairs.append(missing[middle:])
+
+        async def _repair(indices: list[int]) -> None:
+            stats.experience_retry_calls += 1
+            try:
+                predictions = await _request(indices)
+            except Exception as exc:
+                _logger.warning("Unified experience retry failed: %s", type(exc).__name__)
+                return
+            for local_idx, retry in predictions.items():
+                index = indices[local_idx]
+                first = results[index]
+                repaired = replace(
+                    first,
+                    experience_type=retry.experience_type,
+                    journey_stage=first.journey_stage or retry.journey_stage,
+                )
+                if repaired != first:
+                    results[index] = repaired
+                    stats.experience_repaired_rows += 1
 
         pending = list(range(len(texts)))
         reasks = _MISSING_ROW_REASK_ROUNDS if reask_missing_rows else 0
@@ -419,6 +457,14 @@ class GeminiUnifiedEngine:
                 )
                 break
 
+        # Prioritize omitted rows before spending capacity on optional fields.
+        if repairs:
+            await asyncio.gather(*(_repair(indices) for indices in repairs))
+            _logger.info(
+                "unified classification experience_retry_calls=%d experience_repaired_rows=%d",
+                stats.experience_retry_calls,
+                stats.experience_repaired_rows,
+            )
         stats.duration_ms = int((time.monotonic() - started) * 1000)
 
         ordered: list[UnifiedPrediction] = []

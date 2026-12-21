@@ -19,6 +19,7 @@ import { apiRequest } from "@/lib/api-client";
 export interface QualityFlagCounts {
   duplicate: number;
   empty: number;
+  off_topic: number;
   informational: number;
   meaningless: number;
   employee?: number;
@@ -35,6 +36,7 @@ export interface EnteredByBreakdown {
   total: number;
   duplicate: number;
   empty: number;
+  off_topic: number;
   informational: number;
   meaningless: number;
 }

@@ -185,7 +185,11 @@ async def test_openrouter_latin_fills_rows_after_two_reasks(
 ) -> None:
     engine = GeminiUnifiedEngine(_keys(), model_name="m", provider="openrouter")
     post = _mock_openrouter_posts(
-        monkeypatch, _row_response((0, "a")), _row_response((0, "b")), _row_response((0, "c"))
+        monkeypatch,
+        _row_response((0, "a")),
+        _row_response((0, "b")),
+        _row_response((0, "c")),
+        _openrouter_body('[{"i":0,"e":"dijital"}]', "stop"),
     )
     monkeypatch.setattr("imga_core.llm.unified_classifier._ROTATION_RETRY_DELAYS", ())
 
@@ -194,7 +198,9 @@ async def test_openrouter_latin_fills_rows_after_two_reasks(
         available_categories=["a", "b", "c"],
     )
 
-    assert post.call_count == 3
+    assert post.call_count == 4
+    assert _sent_prompts(post)[-1] == _build_prompt(["sample-a"], ["a", "b", "c"], ())
+    assert predictions[0].experience_type == "dijital"
     assert [row.category for row in predictions[:3]] == ["a", "b", "c"]
     assert predictions[3:] == [UnifiedPrediction("NÖTR", 0.0, "belirsiz", 0.0)] * 2
     assert _classifier_warnings(caplog) == [
@@ -808,6 +814,190 @@ def _mock_openrouter_posts(monkeypatch: pytest.MonkeyPatch, *bodies: dict[str, o
     post = Mock(side_effect=[httpx.Response(200, json=body) for body in bodies])
     monkeypatch.setattr(httpx.Client, "post", post)
     return post
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("size", "parsed", "missing", "halves"),
+    [
+        (4, 4, 4, []),
+        (5, 5, 2, []),
+        (5, 5, 3, [2, 1]),
+        (6, 6, 3, [2, 1]),
+        (7, 4, 2, [1, 1]),
+        (10, 10, 10, [5, 5]),
+    ],
+)
+async def test_experience_repair_threshold_and_no_recursive_retries(
+    monkeypatch: pytest.MonkeyPatch, size: int, parsed: int, missing: int, halves: list[int]
+) -> None:
+    engine = GeminiUnifiedEngine(_keys(), model_name="m", concurrency=1)
+    rows = [{"i": i, "e": None if i < missing else "dijital"} for i in range(parsed)]
+    raw = Mock(side_effect=[json.dumps(rows), *[_rows_json((0, "kargo")) for _ in halves]])
+    monkeypatch.setattr(engine, "_generate_raw_gemini", raw)
+    texts = [f"row-{i}" for i in range(size)]
+    _, stats = await engine.classify_unified_batch_async(texts, available_categories=["kargo"])
+    assert raw.call_count == 1 + len(halves)
+    assert stats.experience_retry_calls == len(halves)
+    assert stats.experience_repaired_rows == 0
+    start = 0
+    for call, length in zip(raw.call_args_list[1:], halves, strict=True):
+        assert call.args[1] == _build_prompt(texts[start : start + length], ["kargo"], ())
+        start += length
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["tr", "mena"])
+async def test_experience_repair_merges_only_missing_fields_by_original_index(
+    monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    engine = GeminiUnifiedEngine(
+        _keys(),
+        model_name="m",
+        provider="openrouter",
+        analysis_profile=profile,
+        concurrency=1,
+        system_prompt="Özel istem",
+    )
+    texts = [f"row-{i}" for i in range(6)]
+    original = {
+        "s": "NEGATIF",
+        "sc": -0.8,
+        "c": "kargo",
+        "cc": 0.9,
+        "l": "tr",
+        "p": "address_change",
+        "w": True,
+        "q": False,
+    }
+    first = [
+        {
+            **original,
+            "i": i,
+            "e": "invalid" if i % 2 else "operasyonel",
+            "j": "teslimat" if i == 1 else None,
+        }
+        for i in reversed(range(6))
+    ]
+    retry = {
+        "s": "POZITIF",
+        "sc": 1,
+        "c": "faturalama",
+        "cc": 1,
+        "l": "ar",
+        "p": "invoice_request",
+        "w": False,
+        "q": True,
+        "j": "destek",
+    }
+    post = _mock_openrouter_posts(
+        monkeypatch,
+        _openrouter_body(json.dumps(first), "stop"),
+        _openrouter_body(
+            json.dumps([{**retry, "i": 1}, {**retry, "i": 0, "e": "dijital"}]), "stop"
+        ),
+        _openrouter_body(json.dumps([{**retry, "i": 0, "e": "invalid", "j": "invalid"}]), "stop"),
+    )
+    categories = ["kargo", "faturalama"]
+    descriptions = {"kargo": "Taşıma"}
+    examples = (FewShotExample("Paket", "NÖTR", "kargo"),)
+    predictions, stats = await engine.classify_unified_batch_async(
+        texts,
+        available_categories=categories,
+        few_shot=examples,
+        perspective_options=_OPTIONS,
+        category_descriptions=descriptions,
+    )
+    assert _sent_prompts(post) == [
+        _build_prompt(chunk, categories, examples, "Özel istem", _OPTIONS, descriptions, profile)
+        for chunk in (texts, [texts[1], texts[3]], [texts[5]])
+    ]
+    assert predictions == [
+        UnifiedPrediction(
+            "NEGATIF",
+            -0.8,
+            "kargo",
+            0.9,
+            language="tr",
+            perspective_code="address_change",
+            employee_voice=True,
+            genuine_question=False,
+            experience_type=experience,
+            journey_stage=stage,
+        )
+        for experience, stage in [
+            ("operasyonel", None),
+            ("dijital", "teslimat"),
+            ("operasyonel", None),
+            (None, "destek"),
+            ("operasyonel", None),
+            (None, None),
+        ]
+    ]
+    assert stats.experience_retry_calls == stats.experience_repaired_rows == 2
+    assert (stats.calls, stats.input_tokens, stats.output_tokens) == (3, 3 * 47, 3 * 83)
+
+
+@pytest.mark.asyncio
+async def test_failed_experience_retry_keeps_first_half_and_rotates_normally(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = GeminiUnifiedEngine(
+        [*_keys(), GeminiKey("k2", "secret-2", "backup", 2)],
+        model_name="m",
+        provider="openrouter",
+        analysis_profile="mena",
+        concurrency=1,
+    )
+    monkeypatch.setattr("imga_core.llm.unified_classifier._ROTATION_RETRY_DELAYS", ())
+    caplog.set_level(logging.INFO, logger="imga_core.llm.unified_classifier")
+    main = _row_response(*[(i, "kargo") for i in range(5)], language="ar")
+    repair = [
+        {
+            "i": i,
+            "s": "NÖTR",
+            "sc": 0,
+            "c": "diger",
+            "cc": 0.5,
+            "l": "ar",
+            "e": "dijital",
+            "j": "kullanim",
+        }
+        for i in range(2)
+    ]
+    post = Mock(
+        side_effect=[
+            httpx.Response(200, json=main),
+            httpx.Response(429),
+            httpx.Response(503),
+            httpx.Response(200, json=_openrouter_body(json.dumps(repair), "stop")),
+        ]
+    )
+    monkeypatch.setattr(httpx.Client, "post", post)
+    stats: dict[str, int] = {}
+    experiences: list[str | None] = []
+    stages: list[str | None] = []
+    analyses = await AnalysisPipeline(analyzer=_NeverCalledAnalyzer()).analyze_batch_unified_async(
+        ["نص"] * 5,
+        engine=engine,
+        available_categories=["kargo"],
+        stats_sink=stats,
+        experience_sink=experiences,
+        journey_sink=stages,
+    )
+    assert [call.kwargs["headers"]["Authorization"] for call in post.call_args_list] == [
+        "Bearer secret-1",
+        "Bearer secret-1",
+        "Bearer secret-2",
+        "Bearer secret-1",
+    ]
+    assert all(row.sentiment_label == "POZITIF" for row in analyses)
+    assert experiences == [None] * 3 + ["dijital"] * 2
+    assert stages == [None] * 3 + ["kullanim"] * 2
+    assert stats["experience_retry_calls"] == stats["experience_repaired_rows"] == 2
+    assert stats["llm_calls"] == 2
+    assert (stats["llm_total_input_tokens"], stats["llm_total_output_tokens"]) == (94, 166)
+    assert any("experience_retry_calls=2 experience_repaired_rows=2" in m for m in caplog.messages)
 
 
 @pytest.fixture

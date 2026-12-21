@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 import pytest
+
 from imga_core.analyzers.base import SentimentAnalyzer
 from imga_core.language_policy import has_arabic_script
 from imga_core.llm.base import LLMProviderError
@@ -165,6 +166,7 @@ async def test_3000_rows_bounded_across_parallel_chunks(monkeypatch: pytest.Monk
                 category="kargo",
                 category_confidence=0.9,
                 language="ar",
+                experience_type="operasyonel",
             )
             for i in range(len(chunk))
         }

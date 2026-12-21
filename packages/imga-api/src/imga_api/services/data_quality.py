@@ -571,15 +571,31 @@ def review_content_type(analysis: AnalysisResult) -> str | None:
 
 
 def review_quality_flag(
-    analysis: AnalysisResult, *, corrected: bool, existing: str | None = None
+    analysis: AnalysisResult,
+    *,
+    corrected: bool,
+    existing: str | None = None,
+    perspective_code: str | None = None,
 ) -> str | None:
     return quality_flag_for_text(
         analysis.text,
         employee_voice=analysis.employee_voice,
         analysis_profile=analysis.analysis_profile,
+        primary_category=analysis.categorization.primary if analysis.categorization else None,
+        perspective_code=perspective_code,
         existing=existing,
         corrected=corrected,
     )
+
+
+def classification_quality_flag(
+    primary_category: str | None, perspective_code: str | None, employee_voice: bool | None
+) -> str | None:
+    if employee_voice:
+        return "employee"
+    if primary_category == "diger" and perspective_code == "baska_marka_konu_disi":
+        return "off_topic"
+    return None
 
 
 def quality_flag_for_text(
@@ -589,18 +605,24 @@ def quality_flag_for_text(
     analysis_profile: str | None,
     existing: str | None,
     corrected: bool = False,
+    primary_category: str | None = None,
+    perspective_code: str | None = None,
 ) -> str | None:
-    """Duplicate and empty precede employee, then informational and meaningless."""
+    """Structural flags precede classification, then text heuristics."""
     if existing in ("duplicate", "empty"):
         return existing
-    if employee_voice or (employee_voice is None and existing == "employee"):
-        return "employee"
+    if employee_voice is None:
+        employee_voice = existing == "employee"
+    flag = classification_quality_flag(primary_category, perspective_code, employee_voice)
+    if flag:
+        return flag
     if corrected or analysis_profile == "mena":
         return None
     return classify_data_quality(text)
 
 
 __all__ = [
+    "classification_quality_flag",
     "classify_data_quality",
     "detect_content_type",
     "quality_flag_for_text",

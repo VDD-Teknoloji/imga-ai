@@ -116,6 +116,7 @@ def _cast_source_meta(raw: dict[str, object] | None) -> dict[str, int] | None:
 class ReviewItemResponse(BaseModel):
     id: UUID
     is_employee: bool
+    quality_flag: str | None
     text: str
     author_handle: str | None
     customer_external_id: str | None
@@ -187,6 +188,7 @@ class QualitySummaryBlock(BaseModel):
     empty: int
     informational: int
     meaningless: int
+    off_topic: int
 
 
 class CategoryCountItem(BaseModel):
@@ -284,6 +286,7 @@ class ReviewFactsBlock(BaseModel):
 
 class ReviewDetailResponse(BaseModel):
     id: UUID
+    quality_flag: str | None
     text: str
     author_handle: str | None
     customer_external_id: str | None
@@ -418,7 +421,8 @@ async def list_reviews(
     quality_flags: str | None = Query(
         default=None,
         description=(
-            "CSV: duplicate,empty,informational,meaningless,employee (yalnız yöneticiler). Verilirse "
+            "CSV: duplicate,empty,informational,meaningless,off_topic,employee "
+            "(employee yalnız yöneticiler). Verilirse "
             "yalnız bu bayraklara sahip satırlar döner (ör. 'sadece "
             "bilgilendirmeleri göster')."
         ),
@@ -662,7 +666,7 @@ async def review_summary(
     quality_flags: str | None = Query(
         default=None,
         description=(
-            "CSV: duplicate,empty,informational,meaningless. Verilirse "
+            "CSV: duplicate,empty,informational,meaningless,off_topic. Verilirse "
             "yalnız bu bayraklara sahip satırlar döner (ör. 'sadece "
             "bilgilendirmeleri göster')."
         ),
@@ -814,6 +818,7 @@ async def get_review(
         )
         return ReviewDetailResponse(
             id=review.id,
+            quality_flag=review.quality_flag,
             text=review.text,
             text_hash=review.text_hash,
             author_handle=review.author_handle,
@@ -1197,6 +1202,7 @@ def _to_item_response(item: ReviewListItem) -> ReviewItemResponse:
     return ReviewItemResponse(
         id=item.id,
         is_employee=item.is_employee,
+        quality_flag=item.quality_flag,
         text=item.text,
         author_handle=item.author_handle,
         customer_external_id=item.customer_external_id,
@@ -1248,6 +1254,7 @@ def _to_summary_response(summary: ReviewSummary) -> ReviewSummaryResponse:
             empty=summary.quality.empty,
             informational=summary.quality.informational,
             meaningless=summary.quality.meaningless,
+            off_topic=summary.quality.off_topic,
         ),
         question_count=summary.question_count,
         content_types=summary.content_types,

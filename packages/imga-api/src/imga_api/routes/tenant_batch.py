@@ -201,6 +201,7 @@ class QualityFlagCountsResponse(BaseModel):
     empty: int
     informational: int
     meaningless: int
+    off_topic: int
     employee: int | None = None
 
 
@@ -217,6 +218,7 @@ class EnteredByBreakdownResponse(BaseModel):
     empty: int
     informational: int
     meaningless: int
+    off_topic: int
 
 
 class QualitySummaryResponse(BaseModel):

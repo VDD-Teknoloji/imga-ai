@@ -247,7 +247,7 @@ class Review(Base, TimestampMixin, SoftDeleteMixin):
     # NULL = kaynakta bağlantı yok (manuel analiz, şablon yüklemeleri).
     source_url: Mapped[str | None] = mapped_column(Text(), nullable=True)
 
-    # Öncelik sırası duplicate/empty, employee, informational/meaningless.
+    # Öncelik sırası duplicate, empty, employee, off_topic, informational, meaningless.
     # Yinelenen çalışan mesajları da müşteri analizinin dışında kalır.
     quality_flag: Mapped[str | None] = mapped_column(String(16), nullable=True)
     employee_voice: Mapped[bool] = mapped_column(

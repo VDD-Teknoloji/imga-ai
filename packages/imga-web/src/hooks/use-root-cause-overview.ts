@@ -90,6 +90,7 @@ export interface RootCauseOverviewResponse {
 export interface RootCauseOverviewFilters {
   date_from?: string;
   date_to?: string;
+  include_flagged?: boolean;
 }
 
 export function useRootCauseOverview(filters: RootCauseOverviewFilters = {}, limit = 3) {
@@ -99,6 +100,7 @@ export function useRootCauseOverview(filters: RootCauseOverviewFilters = {}, lim
     date_to: filters.date_to,
   });
   params.set("limit", String(limit));
+  if (filters.include_flagged) params.set("include_flagged", "true");
   const query = params.toString();
   return useQuery<RootCauseOverviewResponse>({
     // qs queryKey'de — filtre değişince cache tek görüntüde donar

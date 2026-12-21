@@ -14,13 +14,16 @@ return values / side_effects without touching the SDK.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from imga_core.llm import gemini
 from imga_core.llm.base import LLMProviderError
 from imga_core.llm.gemini import GeminiProvider
+from imga_core.llm.prompts import classic_diger_options
 
 
 @pytest.fixture
@@ -34,13 +37,17 @@ def fake_response() -> MagicMock:
 
 
 @pytest.fixture
-def patched_provider(fake_response: MagicMock) -> Any:
+def patched_provider(fake_response: MagicMock, monkeypatch: pytest.MonkeyPatch) -> Any:
     """Build a GeminiProvider whose Client + models surface is mocked.
 
     We bypass __init__ entirely so the real google-genai Client never
     gets constructed; tests that need to verify __init__ wiring patch
     ``google.genai.Client`` directly (see test_init_with_valid_key_*).
     """
+    if gemini._genai_types is None:
+        monkeypatch.setattr(
+            gemini, "_genai_types", SimpleNamespace(GenerateContentConfig=SimpleNamespace)
+        )
     provider = GeminiProvider.__new__(GeminiProvider)
     provider._api_key = "test-key"
     provider._model_name = "gemini-2.5-flash"
@@ -65,9 +72,7 @@ def test_init_with_valid_key_constructs_client() -> None:
     """
     with patch("imga_core.llm.gemini._genai_module") as fake_genai:
         fake_genai.Client.return_value = MagicMock()
-        provider = GeminiProvider(
-            api_key="test-key", model_name="gemini-2.5-flash"
-        )
+        provider = GeminiProvider(api_key="test-key", model_name="gemini-2.5-flash")
         # Client constructed once with the api_key + an http_options
         # carrying the timeout (kwargs may also include other defaults).
         assert fake_genai.Client.called
@@ -82,14 +87,23 @@ def test_init_with_valid_key_constructs_client() -> None:
 
 def test_classify_returns_structured_result(patched_provider: Any) -> None:
     provider, _ = patched_provider
-    result = provider.classify(
-        "Kargom gelmedi", ["kargo", "faturalama", "belirsiz"]
-    )
+    result = provider.classify("Kargom gelmedi", ["kargo", "faturalama", "belirsiz"])
     assert result.primary == "kargo"
     assert result.confidence == pytest.approx(0.92)
     assert "Kargo" in result.reasoning
     assert result.provider == "gemini"
     assert result.model == "gemini-2.5-flash"
+
+
+def test_trial_classification_accepts_only_active_diger_codes(patched_provider: Any) -> None:
+    provider, generate = patched_provider
+    generate.return_value.text = '{"primary":"diger","confidence":0.9,"p":"baska_marka_konu_disi"}'
+    with classic_diger_options(frozenset({"baska_marka_konu_disi"})):
+        assert provider.classify("Metin", ["diger"]).perspective_code == "baska_marka_konu_disi"
+        assert "→ baska_marka_konu_disi" in generate.call_args.kwargs["contents"]
+    with classic_diger_options(frozenset({"genel_yorum"})):
+        assert provider.classify("Metin", ["diger"]).perspective_code is None
+        assert "baska_marka_konu_disi" not in generate.call_args.kwargs["contents"]
 
 
 def test_classify_passes_categories_into_prompt(patched_provider: Any) -> None:
@@ -183,9 +197,7 @@ def test_classify_raises_on_missing_confidence(patched_provider: Any) -> None:
 def test_classify_clamps_out_of_range_confidence(patched_provider: Any) -> None:
     provider, generate = patched_provider
     weird_response = MagicMock()
-    weird_response.text = (
-        '{"primary": "kargo", "confidence": 1.5, "reasoning": "ok"}'
-    )
+    weird_response.text = '{"primary": "kargo", "confidence": 1.5, "reasoning": "ok"}'
     generate.return_value = weird_response
     result = provider.classify("kargo", ["kargo", "belirsiz"])
     assert result.confidence == 1.0
@@ -196,9 +208,7 @@ def test_classify_negative_confidence_clamped_to_zero(
 ) -> None:
     provider, generate = patched_provider
     weird_response = MagicMock()
-    weird_response.text = (
-        '{"primary": "kargo", "confidence": -0.3, "reasoning": "ok"}'
-    )
+    weird_response.text = '{"primary": "kargo", "confidence": -0.3, "reasoning": "ok"}'
     generate.return_value = weird_response
     result = provider.classify("kargo", ["kargo", "belirsiz"])
     assert result.confidence == 0.0
@@ -209,9 +219,7 @@ def test_classify_unknown_category_coerced_to_belirsiz(
 ) -> None:
     provider, generate = patched_provider
     weird_response = MagicMock()
-    weird_response.text = (
-        '{"primary": "made_up_category", "confidence": 0.8, "reasoning": "ok"}'
-    )
+    weird_response.text = '{"primary": "made_up_category", "confidence": 0.8, "reasoning": "ok"}'
     generate.return_value = weird_response
     result = provider.classify("test", ["kargo", "belirsiz"])
     assert result.primary == "belirsiz"

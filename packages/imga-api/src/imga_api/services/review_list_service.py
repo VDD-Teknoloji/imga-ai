@@ -89,7 +89,7 @@ class ReviewListFilters:
     month: int | None = None  # 1..12
     search: str | None = None  # ILIKE %term% over text
     # 2026-08-18 — WS2 veri kalitesi. CSV of quality_flag values
-    # (duplicate/empty/informational/meaningless/employee); non-empty means
+    # (duplicate/empty/informational/meaningless/off_topic/employee); non-empty means
     # "only these flags" — e.g. the list page's "sadece bilgilendirme
     # göster" view. Empty tuple disables this positive filter.
     quality_flags: tuple[str, ...] = ()
@@ -161,6 +161,7 @@ class ReviewListItem:
     # (imga_core.journey.JOURNEY_STAGES) ya da NULL.
     journey_stage: str | None = None
     is_employee: bool = False
+    quality_flag: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +196,7 @@ class QualitySummary:
     empty: int
     informational: int
     meaningless: int
+    off_topic: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -500,6 +502,7 @@ class ReviewListService:
             ReviewListItem(
                 id=r.Review.id,
                 is_employee=is_employee(r.Review),
+                quality_flag=r.Review.quality_flag,
                 text=r.Review.text,
                 sentiment_label=r.Review.sentiment_label,
                 sentiment_score=float(r.Review.sentiment_score),
@@ -644,6 +647,7 @@ class ReviewListService:
             "empty": 0,
             "informational": 0,
             "meaningless": 0,
+            "off_topic": 0,
         }
         quality_stmt = (
             select(Review.quality_flag, func.count())

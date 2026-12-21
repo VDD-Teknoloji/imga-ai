@@ -85,6 +85,7 @@ QUALITY_REPORT_USER_PROMPT_TEMPLATE = """\
 BAYRAK SAYAÇLARI:
 - Kopya (duplicate): {{ quality_duplicate_rows }}
 - Boş (empty): {{ quality_empty_rows }}
+- Konu dışı (off_topic): {{ quality_off_topic_rows|default(0) }}
 - Şablon/otomasyon bildirimi (informational): {{ quality_informational_rows }}
 - Anlamsız/düşük içerik (meaningless): {{ quality_meaningless_rows }}
 
@@ -99,7 +100,7 @@ EN ÇOK TEKRARLANAN METİNLER (ilk {{ top_repeated_texts|length }}):
 {% for e in entered_by_breakdown %}\
 {{ loop.index }}. {{ e.entered_by or "(belirtilmemiş)" }} — toplam \
 {{ e.total }}, kopya {{ e.duplicate }}, boş {{ e.empty }}, \
-şablon {{ e.informational }}, anlamsız {{ e.meaningless }}
+şablon {{ e.informational }}, anlamsız {{ e.meaningless }}, konu dışı {{ e.off_topic|default(0) }}
 {% endfor %}
 {% if not entered_by_breakdown %}(çalışan bilgisi yok)
 {% endif %}
@@ -115,9 +116,7 @@ _jinja_env = Environment(
     trim_blocks=False,
     lstrip_blocks=False,
 )
-_quality_report_template = _jinja_env.from_string(
-    QUALITY_REPORT_USER_PROMPT_TEMPLATE
-)
+_quality_report_template = _jinja_env.from_string(QUALITY_REPORT_USER_PROMPT_TEMPLATE)
 
 
 def render_quality_report_user_prompt(context: dict[str, Any]) -> str:
@@ -127,11 +126,11 @@ def render_quality_report_user_prompt(context: dict[str, Any]) -> str:
 
       * total_rows, succeeded_rows (int)
       * quality_duplicate_rows, quality_empty_rows,
-        quality_informational_rows, quality_meaningless_rows (int)
+        quality_informational_rows, quality_meaningless_rows, quality_off_topic_rows (int)
       * top_repeated_texts: list[{"count": int, "sample_text": str}]
       * entered_by_breakdown: list[{"entered_by": str | None, "total": int,
         "duplicate": int, "empty": int, "informational": int,
-        "meaningless": int}]
+        "meaningless": int, "off_topic": int}]
     """
     return _quality_report_template.render(**context)
 

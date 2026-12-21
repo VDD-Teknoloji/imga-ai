@@ -1603,12 +1603,14 @@ async def _process_chunk(
             # 2026-08-18 adversarial inceleme FX1 — satır birebir/anlamsal
             # bir düzeltmeyle eşleştiyse (correction_override is not None)
             # heuristik HİÇ ÇALIŞTIRILMAZ: bir insan bu metni gerçek yorum
-            # sayıp deneyim/perspektif kararı verdi, dolayısıyla quality_flag
-            # None'a sabitlenir — aksi halde heuristik aynı satırı
+            # sayıp deneyim/perspektif kararı verdi. Çalışan ve konu dışı
+            # denetimleri yine yapılır. Aksi halde heuristik aynı satırı
             # 'informational'/'meaningless' damgalayıp insan kararını
             # analitikten sessizce düşürebilirdi.
             row_quality_flag = review_quality_flag(
-                analysis, corrected=correction_override is not None
+                analysis,
+                corrected=correction_override is not None,
+                perspective_code=perspective_code,
             )
 
             if auto_create:

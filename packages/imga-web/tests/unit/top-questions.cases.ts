@@ -1,4 +1,5 @@
 import type { ReviewSummaryResponse } from "@/hooks/use-review-summary";
+import { dictionaries } from "@/lib/i18n/dictionaries";
 import type { MeResponse, ReviewListItem, UserTenantRole } from "@/lib/types";
 
 import { expect, test as base } from "./digital-audits-browser";
@@ -114,7 +115,14 @@ const test = base.extend<{
                 job_id: "batch-1",
                 total_rows: 10,
                 succeeded_rows: 10,
-                counts: { duplicate: 0, empty: 0, informational: 0, meaningless: 0, ...report },
+                counts: {
+                  duplicate: 0,
+                  empty: 0,
+                  informational: 0,
+                  meaningless: 0,
+                  off_topic: 2,
+                  ...report,
+                },
                 top_repeated_texts: [],
                 entered_by_breakdown: [],
                 summary: null,
@@ -124,7 +132,21 @@ const test = base.extend<{
           if (path === "/tenants/me/taxonomies") return route.fulfill({ json: [] });
           if (path === "/tenants/me/reviews/dimension-values")
             return route.fulfill({ json: { values: [] } });
-          if (path === "/tenants/me/reviews/summary") return route.fulfill({ json: summary });
+          const offTopic = url.searchParams.get("quality_flags") === "off_topic";
+          if (path === "/tenants/me/reviews/summary") {
+            if (!offTopic) return route.fulfill({ json: summary });
+            return route.fulfill({
+              json: {
+                ...summary,
+                total: 1,
+                sentiment: { NÖTR: 1 },
+                quality: { ...summary.quality, clean: 0, off_topic: 1 },
+                question_count: 0,
+                content_types: {},
+                top_questions: [],
+              },
+            });
+          }
           if (path === "/tenants/me/reviews") {
             calls.push(url.searchParams);
             const employees = url.searchParams
@@ -167,6 +189,18 @@ const test = base.extend<{
                     content_type: "question" as const,
                   })),
               );
+            if (offTopic) {
+              const item: ReviewListItem = {
+                ...items[0]!,
+                text: "Bu yorum başka bir mağaza hakkında.",
+                primary_category: "diger",
+                company_perspective_code: "baska_marka_konu_disi",
+                company_perspective_label_tr: "Başka marka ya da konu dışı",
+                content_type: null,
+                quality_flag: "off_topic",
+              };
+              return route.fulfill({ json: { items: [item], total: 1, limit: 50, offset: 0 } });
+            }
             const rows = employees ? items.filter((r) => r.is_employee && !markedCustomer) : items;
             return route.fulfill({
               json: { items: rows, total: rows.length, limit: 50, offset: 0 },
@@ -183,7 +217,14 @@ const test = base.extend<{
   },
 });
 
-test.describe("Arşivde sorular ve çalışan geri bildirimi", () => {
+test("konu dışı etiketi arşiv ve raporda iki dilde tanımlıdır", () => {
+  for (const key of ["reviews.qualityFilter.offTopic", "analyze.history.qualityReport.offTopic"]) {
+    expect(dictionaries.tr[key]).toBe("Konu dışı");
+    expect(dictionaries.en[key]).toBe("Off topic");
+  }
+});
+
+test.describe("Arşivde sorular ve veri kalitesi", () => {
   test.beforeAll(async ({ auditOrigin }, info) => {
     info.setTimeout(180_000);
     const response = await fetch(`${auditOrigin}/reviews`);
@@ -230,6 +271,32 @@ test.describe("Arşivde sorular ve çalışan geri bildirimi", () => {
     await expect(page).toHaveURL(/primary_categories=kargo%2Cdiger/);
   });
 
+  test("konu dışı filtresi, satır etiketi ve özeti URL ile geri yüklenir", async ({
+    page,
+    openArchive,
+  }) => {
+    const calls = await openArchive("viewer");
+    await page.getByRole("button", { name: "Veri kalitesi: Tümü" }).click();
+    await page.getByRole("menuitemradio", { name: "Konu dışı" }).click();
+    await expect.poll(() => calls.at(-1)?.get("quality_flags")).toBe("off_topic");
+    await expect(page).toHaveURL(/reviews\?quality_flags=off_topic$/);
+    const rowLabel = page.getByRole("article").getByText("Konu dışı", { exact: true });
+    await expect(rowLabel).toBeVisible();
+    await expect(page.getByText("Konu dışı: 1", { exact: true })).toBeVisible();
+    const link = page.url();
+    await page.reload();
+    await expect(rowLabel).toBeVisible();
+    await page.getByRole("button", { name: "Veri kalitesi: Konu dışı filtresini kaldır" }).click();
+    await expect(page).toHaveURL(/\/reviews$/);
+    await expect(rowLabel).toHaveCount(0);
+    await page.goBack();
+    await expect(rowLabel).toBeVisible();
+    const tab = await page.context().newPage();
+    await tab.goto(link);
+    await expect(tab.getByRole("article").getByText("Konu dışı", { exact: true })).toBeVisible();
+    await tab.close();
+  });
+
   for (const [role, superAdmin] of [
     ["tenant_admin", false],
     ["viewer", true],
@@ -243,6 +310,7 @@ test.describe("Arşivde sorular ve çalışan geri bildirimi", () => {
       const calls = await openArchive(role, superAdmin);
       const action = page.getByRole("button", { name: "Müşteri yorumu olarak işaretle" });
       await page.getByRole("button", { name: "Veri kalitesi: Tümü" }).click();
+      await expect(page.getByRole("menuitemradio", { name: "Konu dışı" })).toBeVisible();
       await expect(action).toHaveCount(0);
       const employee = page.getByRole("menuitemradio", { name: "Çalışan geri bildirimi" });
       if (superAdmin || role === "tenant_admin") {
@@ -284,6 +352,7 @@ test.describe("Arşivde sorular ve çalışan geri bildirimi", () => {
       await page.getByRole("button", { name: "Kalite Raporu" }).click();
       const dialog = page.getByRole("dialog", { name: "Veri Kalitesi Raporu" });
       await expect(dialog.getByText("Anlamsız")).toBeVisible();
+      await expect(dialog.getByText("Konu dışı").locator("+ dd")).toHaveText("2");
       const employee = dialog.getByText("Çalışan geri bildirimi");
       if (expected === null) await expect(employee).toHaveCount(0);
       else await expect(employee.locator("+ dd")).toHaveText(String(expected));

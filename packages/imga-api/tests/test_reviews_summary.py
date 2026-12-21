@@ -276,6 +276,7 @@ async def test_summary_full_shape(
         "empty": 1,
         "informational": 1,
         "meaningless": 1,
+        "off_topic": 0,
     }
 
     nps = body["nps"]

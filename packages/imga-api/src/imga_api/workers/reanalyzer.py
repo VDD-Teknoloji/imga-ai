@@ -593,15 +593,17 @@ async def _process_reanalysis_chunk(
             # 2026-08-18 adversarial inceleme FX1 (a) — quality_flag
             # backfill. 'duplicate' bayrağı yalnız yükleme işçisinin
             # dedup kararı yazabilir; yeniden analiz onu asla ezmez.
-            # Düzeltme eşleşen satırda insan kararı = gerçek yorum ->
-            # None (2. maddeyle tutarlı, bkz. batch_analyzer._process_
-            # chunk). Diğer tüm satırlarda heuristik YENİDEN koşar
+            # Düzeltme yalnızca metin sezgiselini atlar. Çalışan ve konu
+            # dışı denetimleri yine yapılır. Diğer satırlarda sezgisel koşar
             # (None dahil — ilk tasarımın yanlış pozitiflerini taşıyan
             # eski bayrağı temizler).
             if analysis.employee_voice is not None:
                 review.employee_voice = analysis.employee_voice
             review.quality_flag = review_quality_flag(
-                analysis, corrected=correction_override is not None, existing=review.quality_flag
+                analysis,
+                corrected=correction_override is not None,
+                existing=review.quality_flag,
+                perspective_code=review.company_perspective_code,
             )
             # Migration 0049 — content_type quality_flag'in İKİ guard'ına
             # (yukarıdaki 'duplicate' korunumu VE düzeltme eşleşen
