@@ -177,10 +177,15 @@ async def test_post_without_includes_gets_reply_target_from_text() -> None:
         "@marka  İLE,\nortak çalışma https://example.org/1",
         "@marka İÇİN… önerilerim var",
         "@marka YÜZÜNDEN! geç kaldım",
+        "@marka aracılığı ile aldığım ürün",
+        "@banka kuruluşu @marka iade almıyor",
+        "@marka ; ödemelerde puan kullanılamıyor",
+        "@marka , siparişim nerede",
     ],
 )
 def test_bound_mentions_stay_in_the_text(raw: str) -> None:
-    assert x_api.clean_tweet_text(raw) == raw
+    assert x_api.clean_tweet_text(raw) == " ".join(x_api._URL_RE.sub("", raw).split())
+    assert x_api.clean_tweet_text(raw).startswith(raw.split()[0])
     assert x_api.leading_mentions(raw) == []
 
 

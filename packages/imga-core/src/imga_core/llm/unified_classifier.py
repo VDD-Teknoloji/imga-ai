@@ -50,7 +50,7 @@ from imga_core.llm.errors import (
     RateLimitError,
 )
 from imga_core.llm.key_rotation import GeminiKey, GeminiKeyRotator
-from imga_core.llm.prompts import CLASSIFICATION_RULES, diger_rules
+from imga_core.llm.prompts import CLASSIFICATION_RULES, diger_rules, tenant_context_rule
 from imga_core.llm.question_confirmation import (
     QUESTION_BATCH_SIZE,
     QUESTION_SCHEMA,
@@ -212,6 +212,7 @@ def _build_prompt(
     category_descriptions: dict[str, str] | None = None,
     analysis_profile: str = "tr",
     terminology: str = "",
+    tenant_context: str | None = None,
 ) -> str:
     parts: list[str] = [system_prompt or UNIFIED_SYSTEM_PROMPT]
     available_categories = ensure_fallback_category(available_categories)
@@ -261,7 +262,10 @@ def _build_prompt(
     parts.append("\n" + CLASSIFICATION_RULES)
     parts.append("- p yalnızca seçilen ana kategorinin alt listesinden seçilir. Uymuyorsa yazma.")
     if perspective_options and "diger" in available_categories:
-        parts.extend(diger_rules({code for code, _ in perspective_options.get("diger", [])}))
+        active_codes = {code for code, _ in perspective_options.get("diger", [])}
+        parts.extend(diger_rules(active_codes))
+        if rule := tenant_context_rule(tenant_context, active_codes):
+            parts.append(rule)
     parts.append("\n" + JOURNEY_STAGE_RULE)
     parts.append("\nYorumlar:")
     for i, text in enumerate(texts):
@@ -322,6 +326,7 @@ class GeminiUnifiedEngine:
         provider: str = "gemini",
         analysis_profile: str = "tr",
         terminology: str = "",
+        tenant_context: str | None = None,
     ) -> None:
         if not keys:
             raise ValueError("GeminiUnifiedEngine requires at least one key")
@@ -334,6 +339,7 @@ class GeminiUnifiedEngine:
         self.analysis_profile = analysis_profile
         self._mena_semaphore = asyncio.Semaphore(max(1, min(concurrency, 3)))
         self._terminology = terminology
+        self._tenant_context = tenant_context
         if analysis_profile == "mena":
             self._call_batch_size = min(self._call_batch_size, 10)
         self._hard_timeout = (
@@ -543,6 +549,7 @@ class GeminiUnifiedEngine:
             category_descriptions,
             self.analysis_profile,
             self._terminology,
+            tenant_context=self._tenant_context,
         )
 
         def _generate(api_key: str) -> dict[int, UnifiedPrediction]:

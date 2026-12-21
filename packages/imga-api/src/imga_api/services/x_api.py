@@ -26,8 +26,8 @@ _SUFFIXES = (
     "nın nin nun nün la le yla yle ca ce lar ler"
 )
 _CONNECTORS = (
-    "ile ve veya için gibi kadar üzerinden tarafından aracılığıyla sayesinde "
-    "yüzünden hakkında adına ise bile ki"
+    "ile ve veya için gibi kadar üzerinden tarafından aracılığı aracılığıyla sayesinde "
+    "yüzünden hakkında adına ise bile ki kuruluşu iştiraki"
 )
 _BOUND_WORDS = frozenset(_SUFFIXES.split() + _CONNECTORS.split())
 _HANDLE_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
@@ -42,7 +42,7 @@ def starts_with_bound_word(text: str) -> bool:
     if not words:
         return False
     first = words[0]
-    return first.startswith(("'", "’", "‘", "`")) or (
+    return first.startswith(("'", "’", "‘", "`", ";", ":", ",", "-", "–")) or (
         normalize_turkish(re.sub(r"[^\w]+$", "", first)) in _BOUND_WORDS
     )
 
@@ -56,7 +56,7 @@ def _split_post(raw: str) -> tuple[str, list[str], str | None]:
     if match:
         text = text[match.end() :]
         if starts_with_bound_word(text):
-            return raw, [], target
+            return re.sub(r"\s+", " ", _URL_RE.sub("", raw)).strip(), [], target
     return re.sub(r"\s+", " ", text).strip(), mentions, target
 
 

@@ -61,6 +61,7 @@ from imga_core import AnalysisPipeline, AnalysisResult
 from imga_core.categorizers.company_heuristic import resolve_perspective
 from imga_core.journey import normalize_journey_stage
 from imga_core.language_policy import has_arabic_script
+from imga_core.llm.prompts import build_tenant_context
 from imga_core.llm.unified_classifier import (
     FewShotExample,
     GeminiUnifiedEngine,
@@ -358,6 +359,9 @@ async def _build_manual_unified_context(
         provider=selection.provider,
         analysis_profile=configured_analysis_profile(tenant.settings if tenant else None),
         terminology=terminology_directive(tenant.terminology if tenant else None),
+        tenant_context=build_tenant_context(tenant.name, tenant.business_description)
+        if tenant
+        else None,
     )
     return _ManualUnifiedContext(
         engine=engine,

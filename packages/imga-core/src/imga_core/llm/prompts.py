@@ -6,6 +6,7 @@ are interpolated at call time (since tenants may extend or disable them).
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterator, Set
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -19,7 +20,24 @@ CLASSIFICATION_RULES: Final[str] = """Öncelikli kurallar:
 - w=true yalnızca yazan kişi Kurumun kendi çalışanıysa (mevcut veya eski; kurye, çağrı merkezi, mağaza dahil) ve kendi çalışma koşullarını (ücret, mesai, yönetim, muamele) anlatıyorsa. Müşterinin, tedarikçinin, taşıyıcının veya başka firma temsilcisinin iş yazışması ve personelden yakınan müşteri için w=false.
 - q=true yalnızca bilgi isteyen ve yanıt bekleyen gerçek sorularda ("Kargom nerede?", "İade nasıl yapılır?"). Sitem, alay ve retorik sorular dahil diğerlerinde q=false ("Böyle rezalet olur mu?", "Bir ürün dört kez bozuk gönderilir mi!"). q, s ve sc kararını etkilemez: gecikme ya da sorun bildiren soru yine NEGATIF'tir."""
 
+# A message describing a concrete problem, event or praise belongs to a
+# real category even when it also condemns the Kurum as a whole.
+DIGER_CONCRETE_RULE: Final = (
+    "- Somut bir sorun, olay ya da övgü anlatan mesaj (teslimat, iade, ödeme, müşteri hizmetleri, "
+    'uygulama, satıcı, dolandırıcılık, fiyat) Kurumu genel olarak eleştirse bile c="diger" '
+    "değildir; ilgili kategoriye girer."
+)
+
 _DIGER_GUIDANCE: Final = {
+    "marka_itibari": 'Olay ya da süreç anlatmadan yalnız Kurumun geneline yönelik tutum (boykot çağrısı, "bir daha asla")',
+    "fiyat_karsilastirma": "Kurumun fiyatını ya da hizmetini başka şirketlerle karşılaştırma",
+    "sektor_geneli": "Sektöre, düzenleyici kuruma veya birçok şirkete birden eleştiri",
+    "baska_marka_konu_disi": "Asıl konu başka bir şirket ya da Kurumla ilgisiz içerik (reklam, duyuru, etkinlik, haber, bir şirket hesabının yanıtı)",
+    "genel_yorum": "Kurum hakkında olup somut sorun ya da övgü içermeyen yorum (kısa yanıt, müşteriler arası konuşma)",
+}
+
+# The classic public trial keeps its original wording.
+_TRIAL_DIGER_GUIDANCE: Final = {
     "marka_itibari": 'Kurumun geneli hakkında görüş (boykot, güven, "bir daha asla")',
     "fiyat_karsilastirma": "Fiyat veya rakip karşılaştırması",
     "sektor_geneli": "Sektöre, düzenleyici kuruma veya birçok şirkete birden eleştiri",
@@ -28,13 +46,47 @@ _DIGER_GUIDANCE: Final = {
 }
 
 
+def build_tenant_context(name: str, business_description: str | None) -> str | None:
+    """Keep tenant-supplied text inside a single quoted line in the rules."""
+
+    def clean(value: str) -> str:
+        text = "".join(
+            " " if unicodedata.category(ch) in {"Cc", "Cf"} else ch for ch in value if ch != '"'
+        )
+        return " ".join(text.split())
+
+    description = clean(business_description or "")
+    if not description:
+        return None
+    label = clean(name)
+    context = f"{label} — {description}" if label else description
+    if len(context) <= 300:
+        return context
+    # Include the next separator if the last word ends exactly at 300.
+    return context[:301].rpartition(" ")[0].removesuffix(" —") or None
+
+
+def tenant_context_rule(context: str | None, active_codes: Set[str]) -> str | None:
+    if not context or "baska_marka_konu_disi" not in active_codes:
+        return None
+    return (
+        f'- Kurum: "{context}". Mesajın asıl konusu bu Kurum değil de başka bir şirketse '
+        '(Kurum yalnız etiketlenmiş olsa bile) c="diger", p="baska_marka_konu_disi".'
+    )
+
+
 def diger_rules(active_codes: Set[str], *, category_field: str = "c") -> list[str]:
     if not active_codes:
         return []
-    return [
-        f'- {category_field}="diger" ise p mutlaka "diger" alt listesinden seçilir.',
-        *(f"  {hint} → {code}" for code, hint in _DIGER_GUIDANCE.items() if code in active_codes),
-    ]
+    required = f'- {category_field}="diger" ise p mutlaka "diger" alt listesinden seçilir.'
+    if category_field == "primary":
+        guidance = _TRIAL_DIGER_GUIDANCE
+        lines = [required]
+    else:
+        guidance = _DIGER_GUIDANCE
+        lines = [DIGER_CONCRETE_RULE, required]
+    lines.extend(f"  {hint} → {code}" for code, hint in guidance.items() if code in active_codes)
+    return lines
 
 
 # The public trial uses the shared, single-review classifier. Keep its options
