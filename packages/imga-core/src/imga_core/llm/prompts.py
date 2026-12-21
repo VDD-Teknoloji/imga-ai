@@ -20,17 +20,27 @@ CLASSIFICATION_RULES: Final[str] = """Öncelikli kurallar:
 - w=true yalnızca yazan kişi Kurumun kendi çalışanıysa (mevcut veya eski; kurye, çağrı merkezi, mağaza dahil) ve kendi çalışma koşullarını (ücret, mesai, yönetim, muamele) anlatıyorsa. Müşterinin, tedarikçinin, taşıyıcının veya başka firma temsilcisinin iş yazışması ve personelden yakınan müşteri için w=false.
 - q=true yalnızca bilgi isteyen ve yanıt bekleyen gerçek sorularda ("Kargom nerede?", "İade nasıl yapılır?"). Sitem, alay ve retorik sorular dahil diğerlerinde q=false ("Böyle rezalet olur mu?", "Bir ürün dört kez bozuk gönderilir mi!"). q, s ve sc kararını etkilemez: gecikme ya da sorun bildiren soru yine NEGATIF'tir."""
 
+# A message describing a concrete problem, event or praise belongs to a
+# real category even when it also condemns the Kurum as a whole.
+DIGER_CONCRETE_RULE: Final = (
+    "- Somut bir sorun, olay ya da övgü anlatan mesaj (teslimat, iade, ödeme, müşteri hizmetleri, "
+    'uygulama, satıcı, dolandırıcılık, fiyat) Kurumu genel olarak eleştirse bile c="diger" '
+    "değildir; ilgili kategoriye girer."
+)
+
 _DIGER_GUIDANCE: Final = {
-    "marka_itibari": 'Kurumun geneli hakkında görüş (boykot, güven, "bir daha asla")',
-    "fiyat_karsilastirma": "Fiyat veya rakip karşılaştırması",
+    "marka_itibari": 'Olay ya da süreç anlatmadan yalnız Kurumun geneline yönelik tutum (boykot çağrısı, "bir daha asla")',
+    "fiyat_karsilastirma": "Kurumun fiyatını ya da hizmetini başka şirketlerle karşılaştırma",
     "sektor_geneli": "Sektöre, düzenleyici kuruma veya birçok şirkete birden eleştiri",
     "baska_marka_konu_disi": "Asıl konu başka bir şirket ya da Kurumla ilgisiz içerik (reklam, duyuru, etkinlik, haber, bir şirket hesabının yanıtı)",
-    "genel_yorum": "Kurum hakkında olup yukarıdakilere girmeyen yorum (kısa yanıt, müşteriler arası konuşma)",
+    "genel_yorum": "Kurum hakkında olup somut sorun ya da övgü içermeyen yorum (kısa yanıt, müşteriler arası konuşma)",
 }
 
 # The classic public trial keeps its original wording.
 _TRIAL_DIGER_GUIDANCE: Final = {
-    **_DIGER_GUIDANCE,
+    "marka_itibari": 'Kurumun geneli hakkında görüş (boykot, güven, "bir daha asla")',
+    "fiyat_karsilastirma": "Fiyat veya rakip karşılaştırması",
+    "sektor_geneli": "Sektöre, düzenleyici kuruma veya birçok şirkete birden eleştiri",
     "baska_marka_konu_disi": "Asıl konu başka bir şirket veya yazan başka bir şirketin hesabı",
     "genel_yorum": "Diğer durumlar",
 }
@@ -68,11 +78,15 @@ def tenant_context_rule(context: str | None, active_codes: Set[str]) -> str | No
 def diger_rules(active_codes: Set[str], *, category_field: str = "c") -> list[str]:
     if not active_codes:
         return []
-    guidance = _TRIAL_DIGER_GUIDANCE if category_field == "primary" else _DIGER_GUIDANCE
-    return [
-        f'- {category_field}="diger" ise p mutlaka "diger" alt listesinden seçilir.',
-        *(f"  {hint} → {code}" for code, hint in guidance.items() if code in active_codes),
-    ]
+    required = f'- {category_field}="diger" ise p mutlaka "diger" alt listesinden seçilir.'
+    if category_field == "primary":
+        guidance = _TRIAL_DIGER_GUIDANCE
+        lines = [required]
+    else:
+        guidance = _DIGER_GUIDANCE
+        lines = [DIGER_CONCRETE_RULE, required]
+    lines.extend(f"  {hint} → {code}" for code, hint in guidance.items() if code in active_codes)
+    return lines
 
 
 # The public trial uses the shared, single-review classifier. Keep its options
