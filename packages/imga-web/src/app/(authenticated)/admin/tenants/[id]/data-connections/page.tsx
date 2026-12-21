@@ -32,6 +32,7 @@ import {
 import { useAuthStore } from "@/lib/auth-store";
 import { useTranslation } from "@/lib/i18n/use-translation";
 
+import { BatchesCard } from "./batches";
 import { XAuthorVisibilityCard, XBackfillCard } from "./x-authors";
 
 const kindNames = { messai: "MessAI", asakai: "AsakAI" } satisfies Record<
@@ -119,6 +120,7 @@ function ConnectionsBody({ tenantId }: { tenantId: string }) {
         </Suspense>
         <XBackfillCard tenantId={tenantId} />
       </div>
+      <BatchesCard tenantId={tenantId} />
     </main>
   );
 }

@@ -61,6 +61,7 @@ from imga_api.services import AuditService, BatchAnalyzeService
 from imga_api.services.llm_credentials import NoCredentialsError
 from imga_api.services.twitter_brand_service import judge_tweet_relevance
 from imga_api.services.twitter_import import (
+    RepeatKey,
     TwitterFetchProgress,
     TwitterTweet,
     fetch_tweets,
@@ -68,7 +69,7 @@ from imga_api.services.twitter_import import (
 )
 from imga_api.services.x_api import SearchProvider, TwitterFetchError, XApi
 from imga_api.services.x_budget import ReadBudget, release_fetch
-from imga_api.services.x_reviews import existing_post_ids
+from imga_api.services.x_reviews import existing_post_ids, repeat_clusters
 from imga_api.settings import Settings
 from imga_api.workers.batch_analyzer import WorkerContext
 from imga_api.workers.scheduler import submit_batch_job
@@ -511,12 +512,19 @@ async def _run(
             await set_current_tenant(session, tenant_id)
             return await existing_post_ids(session, tenant_id, ids)
 
+    async def _repeats(keys: set[RepeatKey]) -> dict[RepeatKey, datetime]:
+        async with context.app_session_factory() as session, session.begin():
+            await set_current_tenant(session, tenant_id)
+            groups = await repeat_clusters(session, tenant_id, keys=keys)
+            return {key: rows[0].review_date for key, rows in groups.items()}
+
     try:
         result = await fetch_tweets(
             provider=provider,
             budget=budget,
             period_days=payload.period_days,
             lookup_existing=_existing,
+            lookup_repeats=_repeats,
             term=payload.term,
             count=payload.count,
             exclude_handle=payload.exclude_handle,

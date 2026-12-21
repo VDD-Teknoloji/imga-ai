@@ -7,8 +7,11 @@ from typing import Literal
 from uuid import UUID
 
 from imga_db.models import Review
-from sqlalchemy import func, literal, select, text
+from sqlalchemy import Select, and_, func, literal, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
+
+from imga_api.services.twitter_import import RepeatKey, repeat_key
 
 XPostState = Literal["not_found", "unavailable"]
 
@@ -34,6 +37,73 @@ async def existing_post_ids(session: AsyncSession, tenant_id: UUID, ids: set[str
                 identifier.in_(ids),
             )
         )
+    )
+
+
+def visible_x_reviews(tenant_id: UUID) -> Select[tuple[Review]]:
+    return select(Review).where(
+        Review.tenant_id == tenant_id,
+        Review.deleted_at.is_(None),
+        or_(
+            func.lower(Review.source).in_(("twitter", "x")),
+            and_(
+                Review.source.is_(None),
+                or_(Review.source_meta["x"].is_not(None), Review.source_url.op("~*")(_POST_URL)),
+            ),
+        ),
+    )
+
+
+async def repeat_clusters(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    keys: set[RepeatKey] | None = None,
+    lock: bool = False,
+) -> dict[RepeatKey, list[Review]]:
+    """Visible X posts, earliest first. Imports need only authors from this page/chunk."""
+    if keys is not None and not keys:
+        return {}
+    author_id = Review.source_meta["x"]["author_id"].astext
+    stmt = (
+        visible_x_reviews(tenant_id)
+        .options(
+            load_only(
+                Review.id,
+                Review.review_date,
+                Review.text,
+                Review.author_handle,
+                Review.source_meta,
+                Review.quality_flag,
+                Review.employee_voice,
+            )
+        )
+        .order_by(Review.id)
+    )
+    if keys is not None:
+        handles = {author[1:] for author, _ in keys if author.startswith("@")}
+        ids = {author for author, _ in keys if not author.startswith("@")}
+        stmt = stmt.where(or_(func.lower(Review.author_handle).in_(handles), author_id.in_(ids)))
+    else:
+        stmt = stmt.where(or_(Review.author_handle.is_not(None), author_id.is_not(None)))
+    if lock:
+        # Lock in the same order as reanalysis. Dates can tie, so ID also breaks ties.
+        stmt = stmt.with_for_update()
+    groups: dict[RepeatKey, list[Review]] = {}
+    for review in await session.scalars(stmt):
+        key = repeat_key(review.text, review.author_handle, x_metadata(review).get("author_id"))
+        if key and (keys is None or key in keys):
+            groups.setdefault(key, []).append(review)
+    for rows in groups.values():
+        rows.sort(key=lambda row: row.review_date)
+    return groups
+
+
+def can_flag_duplicate(review: Review) -> bool:
+    return not review.employee_voice and review.quality_flag in (
+        None,
+        "informational",
+        "meaningless",
     )
 
 

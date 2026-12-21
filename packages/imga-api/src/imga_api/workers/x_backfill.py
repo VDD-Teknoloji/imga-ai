@@ -16,6 +16,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from imga_api.services.audit_service import AuditService
+from imga_api.services.x_api import repaired_tweet_text
 from imga_api.services.x_oembed import Author, EmbedError, XEmbed
 from imga_api.services.x_reviews import (
     XPostState,
@@ -163,7 +164,11 @@ async def _resolve(
                     review.customer_external_id = f"x-@{outcome.handle.lower()}"
                     x.pop("unresolved", None)
                     x.pop("unresolved_reason", None)
-                    x.update(author_name=outcome.name, leading_mentions=outcome.leading_mentions)
+                    x["author_name"] = outcome.name
+                    # oEmbed now keeps bound handles in the original text. A legacy
+                    # review may still need its detached handles for repair-text.
+                    if repaired_tweet_text(review.text, x.get("leading_mentions")) is None:
+                        x["leading_mentions"] = outcome.leading_mentions
                     run.resolved += 1
                 save_x_metadata(review, x)
             await record_run(db, tenant_id, actor_user_id, run)

@@ -55,9 +55,8 @@ class BatchJobStatus(StrEnum):
 
 class AnalyzeBatchJob(Base):
     """One row per CSV/XLSX upload. Tenant-scoped via RLS+FORCE
-    (migration 0012). No soft-delete — completed jobs stay in the
-    history table forever; the on-disk file is reaped after 24h by
-    a separate cron, but ``file_path`` survives as audit trail."""
+    (migration 0012). Removing an upload hides its history entry;
+    the separate file cleanup cron still retains the path for audit."""
 
     __tablename__ = "analyze_batch_jobs"
     __table_args__ = (
@@ -124,6 +123,12 @@ class AnalyzeBatchJob(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_by_user_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", name="fk_batch_deleted_by_user", ondelete="SET NULL"),
+        nullable=True,
+    )
 
     # Sprint 8.3.5. NPS auto-detection results, populated by the worker
     # at job start (detected_nps_column) and incremented as rows persist

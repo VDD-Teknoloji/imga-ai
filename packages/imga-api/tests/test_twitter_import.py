@@ -32,7 +32,9 @@ import fakeredis.aioredis
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from imga_db.models import User, UserTenantRole
+from imga_db import set_current_tenant
+from imga_db.models import Review, User, UserTenantRole
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from imga_api.cache.redis_client import set_redis_client
@@ -57,6 +59,7 @@ from imga_api.services.twitter_import import (
 from imga_api.services.x_api import XApi, clean_tweet_text
 from imga_api.workers import batch_analyzer, twitter_fetch
 from tests.batch_helpers import fetch_job, login_token, run_worker
+from tests.test_admin_x_reviews import _seed_review
 
 # --- Redis ilerleme HASH'i — event-loop'a bağlı olmayan stub ----------
 #
@@ -672,6 +675,103 @@ async def test_twitter_import_requires_configuration(
     assert values["daily_limit"] == values["daily_remaining"] == 10_000
     assert datetime.fromisoformat(values["reset_at"]).hour == 0
     assert _post(batch_client, token, {"term": "Ornekmarka", "period_days": 8}).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_x_import_keeps_earliest_across_pages_and_rechecks_before_writing(
+    batch_client: TestClient,
+    semi_auto_tenant: tuple[User, UUID, str],
+    manual_tenant: tuple[User, UUID, str],
+    admin_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user, tid, pw = semi_auto_tenant
+    _, other, _ = manual_tenant
+    token = login_token(batch_client, user.email, pw, tid)
+    _enable_key(batch_client)
+    body = "Paketim hâlâ teslim edilmedi"
+
+    async def seed(tenant_id: UUID, post: str, handle: str, *, hidden: bool = False) -> UUID:
+        async with admin_session.begin():
+            await set_current_tenant(admin_session, tenant_id)
+            rid = _seed_review(
+                admin_session,
+                tenant_id,
+                post,
+                handle,
+                text=body,
+                deleted_at=datetime.now(UTC) if hidden else None,
+            )
+            await admin_session.flush()
+            row = await admin_session.get(Review, rid)
+            assert row
+            row.review_date = datetime(2026, 5, 10, tzinfo=UTC)
+            return rid
+
+    await seed(tid, "500", "Seen")
+    await seed(other, "501", "Visible")
+    await seed(tid, "502", "Visible", hidden=True)
+    later = await seed(tid, "503", "History")
+
+    def post(identifier: int, author: int, day: int) -> dict[str, str]:
+        return {
+            "id": str(identifier),
+            "text": f"@Hedef {body}! #tag{identifier}",
+            "author_id": str(author),
+            "created_at": f"2026-05-{day:02}T00:00:00Z",
+        }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        first = "next_token" not in request.url.params
+        return httpx.Response(
+            200,
+            json={
+                "meta": {"next_token": "next"} if first else {},
+                "data": [post(601, 1, 15), post(602, 2, 14), post(603, 3, 13), post(604, 4, 12)]
+                if first
+                else [post(605, 1, 11), post(606, 5, 9)],
+                "includes": {
+                    "users": [
+                        {"id": "2", "username": "SEEN"},
+                        {"id": "3", "username": "Visible"},
+                        {"id": "4", "username": "Race"},
+                        {"id": "5", "username": "History"},
+                    ]
+                },
+            },
+        )
+
+    monkeypatch.setattr(
+        tenant_twitter, "XApi", lambda _: XApi("stub", transport=httpx.MockTransport(respond))
+    )
+    judge = AsyncMock(side_effect=_keep_all_judge)
+    monkeypatch.setattr(twitter_fetch, "judge_tweet_relevance", judge)
+    response = _post(batch_client, token, {"term": "Hedef", "count": 100})
+    assert response.status_code == 202, response.text
+    await _run_twitter_fetch_worker(batch_client, app.state.batch_scheduler.added[-1])
+    status = _get_job(batch_client, token, response.json()["job_id"]).json()
+    assert status["status"] == "done"
+    meta = status["import_meta"]
+    assert meta["accepted"] == 4 and meta["dropped"]["duplicate"] == 2
+    assert meta["fetched"] == meta["accepted"] + sum(meta["dropped"].values()) == 6
+    assert judge.await_args.kwargs["tweets"] == [
+        f"@Hedef {body}! #tag{i}" for i in (605, 603, 604, 606)
+    ]
+
+    await seed(tid, "504", "race")
+    job_id = UUID(status["batch_job_id"])
+    await run_worker(batch_client, job_id)
+    job = await fetch_job(admin_session, job_id)
+    assert job.status == "completed" and job.duplicates_skipped == 1
+    meta = job.import_meta
+    assert meta["accepted"] == 3 and meta["dropped"]["duplicate"] == 3
+    assert meta["fetched"] == meta["accepted"] + sum(meta["dropped"].values()) == 6
+    async with admin_session.begin():
+        await set_current_tenant(admin_session, tid)
+        stored = await admin_session.scalars(select(Review).where(Review.batch_job_id == job_id))
+        assert {r.source_url.rsplit("/", 1)[1] for r in stored} == {"605", "603", "606"}
+        previous = await admin_session.get(Review, later)
+        assert previous and previous.quality_flag == "duplicate"
 
 
 @pytest.mark.asyncio

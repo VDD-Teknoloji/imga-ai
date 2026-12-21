@@ -137,6 +137,21 @@ def test_build_search_query_does_not_silently_trim_negatives() -> None:
     assert q.endswith("-from:karacaonline lang:tr -is:retweet")
 
 
+def test_both_judges_reject_incidental_tags_and_other_companies_support_replies() -> None:
+    for prompt in (
+        twitter_brand_service.JUDGE_SYSTEM_PROMPT,
+        twitter_brand_service.CUSTOMER_VOICE_SYSTEM_PROMPT,
+    ):
+        assert "başka bir şirket" in prompt and "birçok hesapla birlikte etiketlenmesi" in prompt
+        assert "X Market" in prompt and "çağrı merkezi" in prompt
+        assert "resmi veya destek hesabı" in prompt and "Y Kargo Destek" in prompt
+        assert "metindeki marka adından veya imzadan" in prompt
+    assert "other_entity" in twitter_brand_service.CUSTOMER_VOICE_SYSTEM_PROMPT
+    assert parse_customer_voice_response(
+        {"verdicts": [{"i": 1, "label": "other_entity"}]}, start_index=1, size=1
+    ) == ["other_entity"]
+
+
 def test_parse_judge_response_maps_by_index_and_fails_open() -> None:
     data = {
         "verdicts": [

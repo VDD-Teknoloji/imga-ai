@@ -137,6 +137,7 @@ async def latest_run(
     job = AnalyzeBatchJob
     query = select(job.id, job.status, job.processed_rows, job.total_rows, job.failed_rows).where(
         job.tenant_id == tenant_id,
+        job.deleted_at.is_(None),
         job.file_path.startswith(reanalyzer.REANALYSIS_PATH_PREFIX),
     )
     if job_id is not None:

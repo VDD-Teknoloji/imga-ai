@@ -233,11 +233,14 @@ services:
           tests/test_upload_validation.py \
           tests/test_x_oembed.py \
           tests/test_admin_x_reviews.py \
+          tests/test_admin_batches.py \
+          tests/test_batches_cli.py \
           tests/test_x_api.py \
           tests/test_x_budget.py \
           tests/test_x_authors_cli.py \
           tests/test_x_authors_commands.py \
           tests/test_x_reviews.py \
+          tests/test_x_repeats.py \
           tests/test_twitter_import.py \
           tests/test_connector_batch_profile.py \
           tests/test_connection_sync.py \

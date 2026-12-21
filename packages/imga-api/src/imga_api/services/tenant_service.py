@@ -298,6 +298,7 @@ class TenantService:
                 AnalyzeBatchJob.tenant_id.label("tenant_id"),
                 func.max(AnalyzeBatchJob.created_at).label("last_upload_at"),
             )
+            .where(AnalyzeBatchJob.deleted_at.is_(None))
             .group_by(AnalyzeBatchJob.tenant_id)
             .subquery()
         )

@@ -13,11 +13,23 @@ from time import monotonic
 from typing import Protocol
 
 import httpx
+from imga_core.text_utils import normalize_turkish
 
 from imga_api.services.x_budget import MIN_PAGE_SIZE, BudgetError, ReadBudget
 
 _URL_RE = re.compile(r"https?://\S+")
 _LEADING_MENTIONS_RE = re.compile(r"^(?:@\w+\s+)+")
+# X autocomplete can separate a suffix from the handle it belongs to.
+# Match whole words only, including postpositions and connectors that need a noun.
+_SUFFIXES = (
+    "dan den tan ten da de ta te ya ye a e ı i u ü yı yi yu yü ın in un ün "
+    "nın nin nun nün la le yla yle ca ce lar ler"
+)
+_CONNECTORS = (
+    "ile ve veya için gibi kadar üzerinden tarafından aracılığıyla sayesinde "
+    "yüzünden hakkında adına ise bile ki"
+)
+_BOUND_WORDS = frozenset(_SUFFIXES.split() + _CONNECTORS.split())
 _HANDLE_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
 _CREDIT_PROBLEMS = ("credits-depleted", "spend-cap-reached")
 _field_style = "tweet"
@@ -25,14 +37,43 @@ _archive_lock = asyncio.Lock()
 _next_archive_request = 0.0
 
 
+def starts_with_bound_word(text: str) -> bool:
+    words = text.split(maxsplit=1)
+    if not words:
+        return False
+    first = words[0]
+    return first.startswith(("'", "’", "‘", "`")) or (
+        normalize_turkish(re.sub(r"[^\w]+$", "", first)) in _BOUND_WORDS
+    )
+
+
+def _split_post(raw: str) -> tuple[str, list[str], str | None]:
+    """Return stored text, detached mentions and the original reply target."""
+    text = _URL_RE.sub("", raw)
+    match = _LEADING_MENTIONS_RE.match(text)
+    mentions = match.group().split() if match else []
+    target = mentions[0][1:] if mentions else None
+    if match:
+        text = text[match.end() :]
+        if starts_with_bound_word(text):
+            return raw, [], target
+    return re.sub(r"\s+", " ", text).strip(), mentions, target
+
+
 def leading_mentions(text: str) -> list[str]:
-    match = _LEADING_MENTIONS_RE.match(_URL_RE.sub("", text))
-    return match.group().split() if match else []
+    return _split_post(text)[1]
 
 
 def clean_tweet_text(raw: str) -> str:
-    text = _LEADING_MENTIONS_RE.sub("", _URL_RE.sub("", raw))
-    return re.sub(r"\s+", " ", text).strip()
+    return _split_post(raw)[0]
+
+
+def repaired_tweet_text(text: str, mentions: object) -> str | None:
+    if not isinstance(mentions, list) or not mentions or not starts_with_bound_word(text):
+        return None
+    if not all(isinstance(item, str) and re.fullmatch(r"@\w+", item) for item in mentions):
+        return None
+    return " ".join(mentions) + " " + text
 
 
 class TwitterFetchError(Exception):
@@ -145,7 +186,7 @@ def _post(item: dict[str, object], users: dict[str, dict[str, object]]) -> XPost
     )
     metrics = _mapping(item.get("public_metrics"))
     refs = item.get("referenced_tweets") or item.get("referenced_posts")
-    mentions = leading_mentions(text)
+    _, mentions, target = _split_post(text)
     return XPost(
         id=post_id,
         text=text,
@@ -159,7 +200,7 @@ def _post(item: dict[str, object], users: dict[str, dict[str, object]]) -> XPost
         retweet_count=_count(metrics.get("retweet_count", metrics.get("repost_count"))),
         reply_count=_count(metrics.get("reply_count")),
         view_count=_count(metrics.get("impression_count", metrics.get("view_count"))),
-        in_reply_to=mentions[0][1:] if mentions else None,
+        in_reply_to=target,
         leading_mentions=mentions,
         is_retweet=isinstance(refs, list)
         and any(_mapping(ref).get("type") in ("retweeted", "reposted") for ref in refs),

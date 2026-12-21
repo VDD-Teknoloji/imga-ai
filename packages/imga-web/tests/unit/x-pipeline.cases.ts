@@ -1,5 +1,6 @@
 import type { Page, Route } from "@playwright/test";
 
+import type { AdminBatch } from "@/hooks/use-admin-batches";
 import type { ReviewSummaryResponse } from "@/hooks/use-review-summary";
 import type { XAuthorPreview, XBackfillRun } from "@/hooks/use-x-authors";
 import type { BatchJob, MeResponse, ReviewDetail, ReviewListItem } from "@/lib/types";
@@ -185,18 +186,58 @@ type Calls = {
 function adminApi(calls: Calls) {
   let started = false;
   let count = 207;
+  const source: AdminBatch = {
+    id: batchId,
+    file_name: "yorumlar.csv",
+    total_rows: 120,
+    succeeded_rows: 117,
+    created_at: date,
+    status: "completed",
+    deleted_at: null,
+  };
+  const target = {
+    ...source,
+    id: "target",
+    file_name: "güncel.xlsx",
+    total_rows: 55,
+    succeeded_rows: 55,
+  };
+  const running = {
+    ...source,
+    id: "running",
+    file_name: "yeni.csv",
+    status: "processing",
+    succeeded_rows: 7,
+  };
   return (route: Route, path: string, url: URL) => {
     const req = route.request();
     if (req.method() === "GET") {
       if (path === "/admin/tenants")
         return route.fulfill({ json: { tenants: [{ id: "kurum-1", name: "Örnek Kurum" }] } });
       if (path === pages.authors) return route.fulfill({ json: { items: [] } });
+      if (path === `${admin}/batches`) return route.fulfill({ json: [running, target, source] });
       if (path === `${admin}/x-authors/backfill`)
         return route.fulfill({ json: started ? backfill(200) : null });
       if (path === `${admin}/reviews/by-author` && url.searchParams.get("handle") === author)
         return route.fulfill({ json: authorPreview(count) });
     }
     if (req.method() === "POST") {
+      if (path === `${admin}/batches/${batchId}/remove` && !source.deleted_at) {
+        const body = req.postDataJSON();
+        calls.writes.push(body);
+        const moved = body.move_into === target.id ? 10 : 0;
+        target.total_rows += moved;
+        target.succeeded_rows += moved;
+        source.deleted_at = date;
+        return route.fulfill({
+          json: { removed: source.succeeded_rows - moved, moved, restored: 0 },
+        });
+      }
+      if (path === `${admin}/batches/${batchId}/restore` && source.deleted_at) {
+        calls.writes.push(req.postData());
+        source.deleted_at = null;
+        return route.fulfill({ json: { removed: 0, moved: 0, restored: 107 } });
+      }
       if (path === `${admin}/x-authors/backfill`) {
         started = true;
         return route.fulfill({ status: 202, json: backfill(100) });
@@ -630,10 +671,53 @@ test.describe("X içe aktarma ve yazar işlemleri", () => {
     ]);
   });
 
+  test("Yüklemeler kartında dosyayı doğrulayıp yorumları taşıma ve yüklemeyi geri getirme", async ({
+    page,
+    openX,
+  }) => {
+    const calls = await openX("authors", true);
+    const card = page.getByRole("article").filter({
+      has: page.getByRole("heading", { name: "Yüklemeler", exact: true }),
+    });
+    const source = card.getByRole("listitem").filter({ hasText: "yorumlar.csv" });
+    const target = card.getByRole("listitem").filter({ hasText: "güncel.xlsx" });
+    const running = card.getByRole("listitem").filter({ hasText: "yeni.csv" });
+    await expect(running.getByRole("button", { name: "Kaldır" })).toBeDisabled();
+    const remove = source.getByRole("button", { name: "Kaldır" });
+    await remove.click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog).toHaveAccessibleName("“yorumlar.csv” (120 satır) kaldırılsın mı?");
+    const into = dialog.getByLabel("Hedef yükleme");
+    await expect(into).toBeHidden();
+    await dialog.getByRole("button", { name: "Yorumları başka bir yüklemeye taşı" }).click();
+    const confirm = dialog.getByRole("button", { name: "Kaldır", exact: true });
+    await expect(confirm).toBeDisabled();
+    await dialog.getByLabel("Başlangıç tarihi").fill("2026-12-01");
+    await expect(confirm).toBeDisabled();
+    await expect(into.getByRole("option")).toHaveCount(2);
+    await into.selectOption("target");
+    expect(calls.writes).toEqual([]);
+    await confirm.click();
+    await expect(dialog).toBeHidden();
+    await expect(source.getByText("Kaldırıldı")).toBeVisible();
+    await expect(target).toContainText("65 satır");
+    expect(calls.writes).toEqual([{ move_from: "2026-11-30T21:00:00.000Z", move_into: "target" }]);
+    await card.screenshot({ path: "test-results/batches-card.png", animations: "disabled" });
+    await source.getByRole("button", { name: "Geri getir" }).click();
+    await expect(remove).toBeEnabled();
+    await expect(target).toContainText("65 satır");
+    await remove.click();
+    await expect(into).toBeHidden();
+    await confirm.click();
+    await expect(source.getByText("Kaldırıldı")).toBeVisible();
+    expect(calls.writes.slice(1)).toEqual([null, {}]);
+  });
+
   test("Kurum yöneticisi X yazar işlemlerine erişemez", async ({ page, openX }) => {
     await openX("authors");
     await expect(page.getByRole("heading", { name: "Yetkiniz yok" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "X hesabına göre gizle" })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "X yazarlarını tamamla" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Yüklemeler" })).toHaveCount(0);
   });
 });

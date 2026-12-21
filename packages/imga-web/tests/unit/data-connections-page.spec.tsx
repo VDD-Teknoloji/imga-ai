@@ -15,6 +15,12 @@ import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 
 import DataConnectionsPage from "@/app/(authenticated)/admin/tenants/[id]/data-connections/page";
 import {
+  adminBatchesKey,
+  batchMove,
+  canRemoveBatch,
+  type AdminBatch,
+} from "@/hooks/use-admin-batches";
+import {
   dataConnectionKeys,
   type DataConnection,
   type DataConnectionRun,
@@ -37,6 +43,15 @@ test.afterAll(() => {
 });
 
 const tenantId = "route-id";
+const batch: AdminBatch = {
+  id: "batch-a",
+  file_name: "reviews.csv",
+  total_rows: 42,
+  succeeded_rows: 41,
+  created_at: "2026-12-01T10:00:00Z",
+  status: "completed",
+  deleted_at: null,
+};
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 test.afterEach(() => client.clear());
 
@@ -107,7 +122,28 @@ test("direct page access as a Kurum administrator stops before connections mount
   expect(html).not.toContain("<form");
   expect(html).not.toContain(dictionaries.tr["admin.x.backfill.title"]);
   expect(html).not.toContain(dictionaries.tr["admin.x.visibility.title"]);
+  expect(html).not.toContain(dictionaries.tr["admin.batches.title"]);
   expect(client.getQueryCache().getAll()).toHaveLength(0);
+});
+
+test("only terminal uploads still in history can be removed or receive reviews", () => {
+  for (const status of ["completed", "failed", "cancelled"] as const) {
+    expect(canRemoveBatch({ ...batch, status })).toBe(true);
+    expect(canRemoveBatch({ ...batch, status, deleted_at: batch.created_at })).toBe(false);
+  }
+  for (const status of ["queued", "processing"] as const) {
+    expect(canRemoveBatch({ ...batch, status })).toBe(false);
+  }
+});
+
+test("moves need a valid local start day and an available destination", () => {
+  for (const date of ["", "invalid"]) expect(batchMove(date, batch.id, [batch])).toBeNull();
+  expect(batchMove("2026-12-01", "", [batch])).toBeNull();
+  expect(batchMove("2026-12-01", batch.id, [])).toBeNull();
+  expect(batchMove("2026-12-01", batch.id, [batch])).toEqual({
+    move_from: new Date(2026, 11, 1).toISOString(),
+    move_into: batch.id,
+  });
 });
 
 test("a super administrator sees the route Kurum, creation form, schedules and run counts", () => {
@@ -158,6 +194,20 @@ test("a paused connection offers resume and disables manual sync", () => {
 });
 
 for (const locale of ["tr", "en"] as const) {
+  test(`uploads use the route Kurum and show removed items in ${locale}`, () => {
+    client.setQueryData(adminBatchesKey(tenantId), [
+      batch,
+      { ...batch, id: "batch-b", deleted_at: batch.created_at },
+    ]);
+    client.setQueryData(adminBatchesKey("other-id"), [{ ...batch, file_name: "other.csv" }]);
+    const html = renderPage(true, locale);
+    expect(html).toContain(batch.file_name);
+    expect(html).not.toContain("other.csv");
+    for (const key of ["title", "remove", "restore", "deleted"]) {
+      expect(html).toContain(dictionaries[locale][`admin.batches.${key}`]);
+    }
+  });
+
   test(`X preview uses the handle in the URL and the route Kurum in ${locale}`, () => {
     const row = {
       id: "post-1",

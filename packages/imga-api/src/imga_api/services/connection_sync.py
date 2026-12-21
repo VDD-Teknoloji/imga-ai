@@ -9,7 +9,7 @@ from itertools import islice
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from imga_db.models import DataConnection, DataSourceRecord, DataSyncRun
+from imga_db.models import AnalyzeBatchJob, DataConnection, DataSourceRecord, DataSyncRun
 from sqlalchemy import event, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +29,18 @@ from imga_api.settings import BatchSettings
 ACTIVE_STATES = ("queued", "fetching", "delivering")
 LEASE = timedelta(minutes=30)
 log = logging.getLogger(__name__)
+
+# Keep the sync history, but offer a link only while its upload is visible.
+visible_batch_id = (
+    select(AnalyzeBatchJob.id)
+    .where(
+        AnalyzeBatchJob.tenant_id == DataSyncRun.tenant_id,
+        AnalyzeBatchJob.id == DataSyncRun.batch_job_id,
+        AnalyzeBatchJob.deleted_at.is_(None),
+    )
+    .correlate(DataSyncRun)
+    .scalar_subquery()
+)
 
 
 class ConnectionMissingError(Exception):
