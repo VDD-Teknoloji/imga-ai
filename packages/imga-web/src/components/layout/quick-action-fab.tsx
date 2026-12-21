@@ -101,17 +101,14 @@ export function QuickActionFab() {
   }, [open]);
 
   return (
-    <div
-      ref={panelRef}
-      className="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-3 md:bottom-7 md:right-7"
-    >
+    <div ref={panelRef} className="flex">
       {open ? (
         <div
-          className="glass ring-foreground/10 shadow-pop rise-in w-80 origin-bottom-right rounded-2xl p-2 ring-1"
+          className="glass ring-foreground/10 shadow-pop rise-in absolute right-0 bottom-full mb-3 w-80 origin-bottom-right rounded-2xl p-2 ring-1"
           role="menu"
           aria-label={t("shell.fab.title")}
         >
-          <p className="text-muted-foreground px-3 pb-2 pt-2 text-[10px] font-semibold uppercase tracking-[0.14em]">
+          <p className="text-muted-foreground px-3 pt-2 pb-2 text-[10px] font-semibold tracking-[0.14em] uppercase">
             {t("shell.fab.title")}
           </p>
           {rows.map((row) => (
@@ -124,11 +121,9 @@ export function QuickActionFab() {
               <div className="from-primary/15 to-primary/5 text-primary ring-primary/15 flex size-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br ring-1">
                 <row.Icon className="size-4" aria-hidden />
               </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold truncate">{t(row.labelKey)}</p>
-                <p className="text-muted-foreground text-xs truncate">
-                  {t(row.hintKey)}
-                </p>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold">{t(row.labelKey)}</p>
+                <p className="text-muted-foreground truncate text-xs">{t(row.hintKey)}</p>
               </div>
             </Link>
           ))}
@@ -140,10 +135,10 @@ export function QuickActionFab() {
         aria-expanded={open}
         aria-label={open ? t("shell.fab.close") : t("shell.fab.open")}
         className={cn(
-          "text-primary-foreground focus-visible:ring-ring inline-flex size-14 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
+          "text-primary-foreground focus-visible:ring-ring inline-flex size-14 items-center justify-center rounded-full focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none",
           "shadow-pop hover:shadow-glow transition-[transform,box-shadow] duration-[var(--motion-duration)] [transition-timing-function:var(--motion-ease)]",
-          "bg-gradient-to-br from-primary to-brand",
-          open && "rotate-45 scale-95",
+          "from-primary to-brand bg-gradient-to-br",
+          open && "scale-95 rotate-45",
           !open && "hover:scale-[1.04]",
         )}
       >

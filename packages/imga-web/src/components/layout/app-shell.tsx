@@ -4,6 +4,7 @@ import { Menu } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
+import { AssistantPanel } from "@/components/layout/assistant-panel";
 import { PageTransition } from "@/components/layout/page-transition";
 import { QuickActionFab } from "@/components/layout/quick-action-fab";
 import { Sidebar } from "@/components/layout/sidebar";
@@ -59,7 +60,12 @@ export function AppShell({ children }: AppShellProps) {
           <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
             <SheetTrigger
               render={
-                <Button variant="ghost" size="icon" aria-label={t("shell.header.openMenu")} className="size-9">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t("shell.header.openMenu")}
+                  className="size-9"
+                >
                   <Menu className="size-5" aria-hidden />
                 </Button>
               }
@@ -94,13 +100,12 @@ export function AppShell({ children }: AppShellProps) {
         </div>
       </div>
 
-      {/* Sprint 9.6 redesign — universal floating action button.
-          Sits over every authenticated page so the 4 primary
-          actions (Yeni yükleme, Brifing üret, Aksiyonlar, Strateji)
-          are 1 click from anywhere. Multi-entry pattern, like the
-          iPhone camera surfacing on lock screen + control center
-          + apps drawer. */}
-      <QuickActionFab />
+      <div className="fixed right-5 bottom-5 z-40 flex flex-col items-end gap-3 md:right-7 md:bottom-7">
+        {tenantId && pathname !== "/assistant" && (
+          <AssistantPanel key={`${tenantId}:${pathname}`} />
+        )}
+        <QuickActionFab />
+      </div>
     </div>
   );
 }

@@ -5,6 +5,9 @@ export const assistant: Bundle = {
   tr: {
     "assistant.nav": "Veri Asistanı",
     "assistant.title": "Veri Asistanı",
+    "assistant.openPanel": "Asistana sor",
+    "assistant.openPage": "Tam sayfada aç",
+    "assistant.closePanel": "Asistanı kapat",
     "assistant.subtitle":
       "Yorum verinize soru sorun; yanıt sorulan dönem ile önceki eşit dönemin rakamlarına ve maskelenmiş alıntılara dayanır.",
     "assistant.placeholder": "Örn. Son 1 ayda iadeler neden arttı?",
@@ -68,6 +71,9 @@ export const assistant: Bundle = {
   en: {
     "assistant.nav": "Data Assistant",
     "assistant.title": "Data Assistant",
+    "assistant.openPanel": "Ask the assistant",
+    "assistant.openPage": "Open full page",
+    "assistant.closePanel": "Close assistant",
     "assistant.subtitle":
       "Ask questions about your review data; answers rest on the numbers for the asked period versus the preceding equal period, plus masked quotes.",
     "assistant.placeholder": "e.g. Why did returns increase in the last month?",
