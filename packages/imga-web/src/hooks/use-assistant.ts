@@ -1,7 +1,7 @@
 "use client";
 
 // Veri asistanı — POST /tenants/me/assistant/ask, GET /suggestions.
-// Sohbet geçmişi istemci tarafında tutulur (sayfa state'i); sunucu
+// Sohbet geçmişi istemci tarafında bellekte tutulur; sunucu
 // durumsuzdur ve son 8 turu istemle birlikte alır.
 
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -119,11 +119,19 @@ export function useAssistantSuggestions() {
   });
 }
 
+export interface AssistantRequest {
+  question: string;
+  history: AssistantTurn[];
+  signal: AbortSignal;
+}
+
 export function useAskAssistant() {
-  return useMutation<AssistantAnswer, Error, { question: string; history: AssistantTurn[] }>({
-    mutationFn: ({ question, history }) =>
+  return useMutation<AssistantAnswer, Error, AssistantRequest>({
+    gcTime: 0,
+    mutationFn: ({ question, history, signal }) =>
       apiRequest<AssistantAnswer>("/tenants/me/assistant/ask", {
         method: "POST",
+        signal,
         body: { question, history: history.slice(-8) },
       }),
   });
