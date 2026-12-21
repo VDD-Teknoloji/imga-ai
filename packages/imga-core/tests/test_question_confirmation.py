@@ -108,6 +108,21 @@ def test_prompt_distinguishes_peer_questions_from_jabs_ads_and_complaints() -> N
     assert "İzinsiz aradılar." in negative and "Buna nasıl izin veriyorsunuz?" in negative
 
 
+def test_false_questions_include_company_requests_warnings_and_mockery() -> None:
+    definition = QUESTION_PROMPT.split("g=false:", 1)[1].split("Örnekler", 1)[0]
+    rules = " ".join(definition.split())
+    assert "şirket hesabının müşteriye sorduğu soru" in rules
+    assert "bir makama veya üçüncü kişiye yöneltilen retorik soru" in rules
+    assert "soru biçimindeki suçlama veya uyarı" in rules
+    assert '"İlginçsiniz", "Bravo", "Helal olsun" veya gülme emojileri' in rules
+    assert "mesaj alaydır (g=false)" in rules
+    negative = QUESTION_PROMPT.split("Örnekler (false):", 1)[1]
+    assert "Sipariş numaranızı DM üzerinden paylaşır mısınız?" in negative
+    assert "Peki Bakanlık bu konuda ne zaman harekete geçecek?" in negative
+    assert "Adınızla dolandırıcılık yapıldığının farkında mısınız?" in negative
+    assert "Mesai mi fazla geldi? İlginçsiniz walla." in negative
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [

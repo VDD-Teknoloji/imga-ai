@@ -3,15 +3,16 @@
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
+from imga_core.llm.unified_classifier import UnifiedBatchStats, UnifiedPrediction
 from imga_core.models import AnalysisResult, CategoryClassification, LLMClassificationResult
 from imga_core.pipeline import AnalysisPipeline
-from imga_db.models import Review, User
+from imga_db.models import Review, Tenant, User
 from imga_db.session import set_current_tenant
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +32,64 @@ from tests.test_reviews_summary import _insert_review
 
 OTHER = "baska_marka_konu_disi"
 ARCHIVE = "/tenants/me/reviews"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["batch", "reanalysis", "manual"])
+@pytest.mark.parametrize("description", ['  Ev\n"ürünleri"  ', ""])
+async def test_tenant_context_reaches_unified_engine(
+    batch_client: TestClient,
+    semi_auto_tenant: tuple[User, UUID, str],
+    mock_gemini_credential: Callable[..., Awaitable[UUID]],
+    admin_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    entry: str,
+    description: str,
+) -> None:
+    user, tid, password = semi_auto_tenant
+    async with admin_session.begin():
+        tenant = await admin_session.get(Tenant, tid)
+        assert tenant is not None
+        tenant.business_description = description
+        expected = f"{tenant.name} — Ev ürünleri" if description else None
+    await mock_gemini_credential(tid, "fake-context-key", provider="openrouter")
+    monkeypatch.setenv("IMGA_UNIFIED_CLASSIFIER_ENABLED", "true")
+    monkeypatch.setattr(
+        "imga_api.services.embedding_service.embed_text", AsyncMock(return_value=None)
+    )
+    _no_embeddings(monkeypatch)
+    prediction = UnifiedPrediction("NÖTR", 0.0, "diger", 0.9, perspective_code=OTHER)
+    classify = AsyncMock(return_value=([prediction], UnifiedBatchStats(calls=1)))
+    engine = Mock(
+        model_name="fake",
+        provider="openrouter",
+        analysis_profile="tr",
+        classify_unified_batch_async=classify,
+    )
+    factory = Mock(return_value=engine)
+    monkeypatch.setattr("imga_api.workers.batch_analyzer.GeminiUnifiedEngine", factory)
+    monkeypatch.setattr("imga_api.routes.tenant_analyze.GeminiUnifiedEngine", factory)
+    token = login_token(batch_client, user.email, password, tid)
+    headers = {"Authorization": f"Bearer {token}"}
+    message = "Başka bir mağazanın duyurusu."
+    if entry == "batch":
+        path = write_csv(tmp_path / "context.csv", ["text"], [[message]])
+        upload = upload_csv(batch_client, token=token, path=path)
+        assert upload.status_code == 201, upload.text
+        await run_worker(batch_client, UUID(upload.json()["job_id"]))
+    elif entry == "reanalysis":
+        await _seed_review(admin_session, tenant_id=tid, text_value=message)
+        queued = batch_client.post(ARCHIVE + "/reanalyze-all", headers=headers)
+        assert queued.status_code == 201, queued.text
+        await run_reanalysis_worker(batch_client, UUID(queued.json()["job_id"]))
+    else:
+        response = batch_client.post("/tenants/me/analyze", headers=headers, json={"text": message})
+        assert response.status_code == 200, response.text
+    factory.assert_called_once()
+    assert factory.call_args.kwargs["tenant_context"] == expected
+    classify.assert_awaited_once()
+    assert classify.await_args.args[0] == [message]
 
 
 @pytest_asyncio.fixture
@@ -275,7 +334,8 @@ async def test_trial_omits_off_topic_and_staff_but_keeps_general_comments(
                 ),
             )
         )
-    monkeypatch.setattr(AnalysisPipeline, "analyze_batch_async", AsyncMock(return_value=results))
+    classic = AsyncMock(return_value=results)
+    monkeypatch.setattr(AnalysisPipeline, "analyze_batch_async", classic)
     path = write_csv(tmp_path / "trial.csv", ["yorum"], [[row.text] for row in results])
     async with admin_session.begin():
         await set_current_tenant(admin_session, TRIAL_TENANT_ID)
@@ -287,6 +347,7 @@ async def test_trial_omits_off_topic_and_staff_but_keeps_general_comments(
             email=f"trial-{uuid4().hex}@example.com",
             trial_user_id=None,
         )
+        classic.assert_awaited_once_with([row.text for row in results])
         assert trial.total_rows == 1 and trial.nps_estimate == 100
         assert trial.sentiment_distribution == {"POZITIF": 1, "NÖTR": 0, "NEGATIF": 0}
         assert [sample["text"] for sample in trial.sample_reviews] == ["Yorum marka_itibari"]

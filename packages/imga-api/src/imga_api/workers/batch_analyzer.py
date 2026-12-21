@@ -54,6 +54,7 @@ from imga_core.categorizers.company_heuristic import resolve_perspective
 from imga_core.journey import normalize_journey_stage
 from imga_core.language_policy import has_arabic_script
 from imga_core.llm import LLMProvider, RotatingGeminiProvider
+from imga_core.llm.prompts import build_tenant_context
 from imga_core.llm.unified_classifier import (
     FewShotExample,
     GeminiUnifiedEngine,
@@ -2161,8 +2162,13 @@ async def _build_unified_context(
         async with context.admin_session_factory() as session, session.begin():
             await set_current_tenant(session, tenant_id)
             selection = await load_active_llm_keys(session, tenant_id)
-            # Embedding API'si Gemini'ye özgü — kazanan sağlayıcı
             tenant_row = await session.get(Tenant, tenant_id)
+            tenant_context = (
+                build_tenant_context(tenant_row.name, tenant_row.business_description)
+                if tenant_row
+                else None
+            )
+            # Embedding API'si Gemini'ye özgü — kazanan sağlayıcı
             # OpenRouter olsa bile RAG embedding'leri Gemini anahtarı
             # ister; yoksa boş liste (embed yolu sessizce atlanır).
             embedding_keys = await load_active_gemini_keys(session, tenant_id)
@@ -2225,6 +2231,7 @@ async def _build_unified_context(
         provider=selection.provider,
         analysis_profile=configured_analysis_profile(tenant_row.settings if tenant_row else None),
         terminology=terminology_directive(tenant_row.terminology if tenant_row else None),
+        tenant_context=tenant_context,
     )
     log.info(
         "batch worker: unified classifier active (model=%s, keys=%d, corrections=%d)",

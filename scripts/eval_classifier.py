@@ -63,6 +63,7 @@ async def main() -> None:
         CATEGORY_DESCRIPTIONS_TR,
         GLOBAL_CATEGORY_CODES,
     )
+    from imga_core.llm.prompts import build_tenant_context, tenant_context_rule
     from imga_core.llm.unified_classifier import FewShotExample, GeminiUnifiedEngine
     from imga_db import create_engine, create_session_factory
     from imga_db.session import set_current_tenant
@@ -106,12 +107,15 @@ async def main() -> None:
     engine = create_engine("admin")
     factory = create_session_factory(engine)
     async with factory() as session:
-        tid = (
+        tid, name, description = (
             await session.execute(
-                sql_text("SELECT id FROM tenants WHERE name = :n"),
+                sql_text(
+                    "SELECT id, name, business_description FROM tenants WHERE name = :n"
+                ),
                 {"n": args.tenant},
             )
-        ).scalar_one()
+        ).one()
+        tenant_context = build_tenant_context(name, description)
         await set_current_tenant(session, tid)
         selection = await load_active_llm_keys(session, tid)
         snapshot = await _load_taxonomy_payload(session, tid)
@@ -138,6 +142,11 @@ async def main() -> None:
 
     model = args.model or resolve_model_name(selection.provider, selection.model)
     print(f"model: {selection.provider}/{model}", flush=True)
+    diger_codes = {code for code, _ in snapshot.perspective_options.get("diger", [])}
+    context_used = tenant_context_rule(tenant_context, diger_codes) is not None
+    print(
+        f"Kurum bağlamı: {'kullanıldı' if context_used else 'kullanılmadı'}", flush=True
+    )
 
     engine_kwargs: dict[str, object] = {}
     if args.call_batch_size:
@@ -148,6 +157,7 @@ async def main() -> None:
         concurrency=args.concurrency,
         provider=selection.provider,
         system_prompt=system_prompt,
+        tenant_context=tenant_context,
         **engine_kwargs,  # type: ignore[arg-type]
     )
     preds, stats = await ue.classify_unified_batch_async(
