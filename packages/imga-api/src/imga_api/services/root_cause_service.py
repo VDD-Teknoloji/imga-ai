@@ -99,8 +99,10 @@ _MAX_REVIEW_CHARS = 600
 SHARE_BASIS_WINDOW_ALL = "window_negatives_all"
 # 2026-09-01 — yer tutucu ('...') iskelet yanıt için yeniden deneme sayısı.
 _PLACEHOLDER_RETRIES = 2
-_INITIAL_MAX_OUTPUT_TOKENS = 8192
-_TRUNCATION_RETRY_MAX_OUTPUT_TOKENS = 16384
+# Reasoning models spend most of the cap on hidden reasoning: at 8192 GLM 5.4
+# was cut off on about half of the reports and every cut-off attempt was billed.
+_INITIAL_MAX_OUTPUT_TOKENS = 16384
+_TRUNCATION_RETRY_MAX_OUTPUT_TOKENS = 32768
 
 _CATEGORY_LABELS: dict[str, str] = {c.code: c.name for c in DEFAULT_GLOBAL_CATEGORIES}
 
