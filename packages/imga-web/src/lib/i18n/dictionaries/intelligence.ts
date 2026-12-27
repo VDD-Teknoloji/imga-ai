@@ -15,8 +15,11 @@ export const intelligence: Bundle = {
     "intel.suggestions.description":
       "Yorumlarında ayrılma niyeti ya da yoğun olumsuzluk görülen, henüz listenizde olmayan müşteriler.",
     "intel.suggestions.total": "{period} · {count} müşteri",
-    "intel.suggestions.evidence":
-      "{total} yorum · {negative} olumsuz · {intent} ayrılma ifadesi · son yorum {last}",
+    "intel.suggestions.reviews": "{count} yorum",
+    "intel.suggestions.negative": "{count} olumsuz",
+    "intel.suggestions.intent": "{count} ayrılma ifadesi",
+    "intel.suggestions.last": "son yorum {date}",
+    "intel.suggestions.openAria": "{id} · {label}: arşivde aç",
     "intel.suggestions.add": "Ekle",
     "intel.suggestions.addAria": "Listeye ekle: {id}",
     "intel.suggestions.all": "Tümünü ekle",
@@ -218,8 +221,11 @@ export const intelligence: Bundle = {
     "intel.suggestions.description":
       "Customers missing from your list whose reviews show intent to leave or strong negative sentiment.",
     "intel.suggestions.total": "{period} · Customers: {count}",
-    "intel.suggestions.evidence":
-      "Reviews: {total} · Negative: {negative} · Churn statements: {intent} · Last review: {last}",
+    "intel.suggestions.reviews": "Reviews: {count}",
+    "intel.suggestions.negative": "Negative: {count}",
+    "intel.suggestions.intent": "Churn statements: {count}",
+    "intel.suggestions.last": "Last review: {date}",
+    "intel.suggestions.openAria": "{id} · {label}: open in the archive",
     "intel.suggestions.add": "Add",
     "intel.suggestions.addAria": "Add {id} to the list",
     "intel.suggestions.all": "Add all",

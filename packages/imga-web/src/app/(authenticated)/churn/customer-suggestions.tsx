@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { ErrorMessage, Loading } from "@/components/intelligence/fields";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -33,6 +33,22 @@ export function unlinkedArchiveUrl(range: ReturnType<typeof candidateWindow>) {
     without_customer_id: "true",
     include_flagged: "false",
   });
+  return `/reviews?${filters}`;
+}
+
+/** Archive view of one suggested customer's reviews in the same window and scope. */
+export function customerArchiveUrl(
+  range: ReturnType<typeof candidateWindow>,
+  externalId: string,
+  only?: "negative" | "intent",
+) {
+  const filters = new URLSearchParams({
+    ...range,
+    customer_external_id: externalId,
+    include_flagged: "false",
+  });
+  if (only === "negative") filters.set("sentiment_labels", "NEGATIF");
+  if (only === "intent") filters.set("journey_stages", "ayrilma");
   return `/reviews?${filters}`;
 }
 
@@ -158,12 +174,59 @@ export function CustomerSuggestions({ params, change }: Props) {
                           {row.external_id}
                         </p>
                         <p className="text-muted-foreground mt-1 leading-relaxed tabular-nums">
-                          {t("intel.suggestions.evidence", {
-                            total: nf.format(row.review_count),
-                            negative: nf.format(row.negative_count),
-                            intent: nf.format(row.churn_intent_count),
-                            last: dates.format(new Date(row.last_review_date)),
-                          })}
+                          {[
+                            {
+                              key: "reviews",
+                              count: row.review_count,
+                              label: t("intel.suggestions.reviews", {
+                                count: nf.format(row.review_count),
+                              }),
+                              href: customerArchiveUrl(range, row.external_id),
+                            },
+                            {
+                              key: "negative",
+                              count: row.negative_count,
+                              label: t("intel.suggestions.negative", {
+                                count: nf.format(row.negative_count),
+                              }),
+                              href: customerArchiveUrl(range, row.external_id, "negative"),
+                            },
+                            {
+                              key: "intent",
+                              count: row.churn_intent_count,
+                              label: t("intel.suggestions.intent", {
+                                count: nf.format(row.churn_intent_count),
+                              }),
+                              href: customerArchiveUrl(range, row.external_id, "intent"),
+                            },
+                            {
+                              key: "last",
+                              count: row.review_count,
+                              label: t("intel.suggestions.last", {
+                                date: dates.format(new Date(row.last_review_date)),
+                              }),
+                              href: customerArchiveUrl(range, row.external_id),
+                            },
+                          ].map((item, index) => (
+                            <Fragment key={item.key}>
+                              {index > 0 && " · "}
+                              {item.count > 0 ? (
+                                <Link
+                                  href={item.href}
+                                  prefetch={false}
+                                  aria-label={t("intel.suggestions.openAria", {
+                                    id: row.external_id,
+                                    label: item.label,
+                                  })}
+                                  className="hover:text-foreground underline decoration-dotted underline-offset-4"
+                                >
+                                  {item.label}
+                                </Link>
+                              ) : (
+                                item.label
+                              )}
+                            </Fragment>
+                          ))}
                         </p>
                       </div>
                       {canWrite && (
