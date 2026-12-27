@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   CustomerSuggestions,
   candidateWindow,
+  customerArchiveUrl,
   unlinkedArchiveUrl,
 } from "@/app/(authenticated)/churn/customer-suggestions";
 import { buildReviewFilterParams } from "@/hooks/use-reviews";
@@ -170,13 +171,50 @@ test("suggestions explain evidence and expose the same archive link to viewers",
   const html = suggestions();
   expect(html).toContain("Tümünü ekle");
   expect(html).toContain("Listeye ekle: ms-101");
-  expect(html).toContain("3 yorum · 2 olumsuz · 1 ayrılma ifadesi · son yorum 12 Ara 2026");
+  const text = html.replace(/<[^>]+>/g, "");
+  expect(text).toContain("3 yorum · 2 olumsuz · 1 ayrılma ifadesi · son yorum 12 Ara 2026");
+  for (const label of ["3 yorum", "2 olumsuz", "1 ayrılma ifadesi", "son yorum 12 Ara 2026"]) {
+    expect(html).toMatch(
+      new RegExp(
+        `<a [^>]*href="/reviews\\?[^"]*customer_external_id=ms-101[^"]*"[^>]*>${label}</a>`,
+      ),
+    );
+  }
+  expect(html).toContain("ms-101 · 2 olumsuz: arşivde aç");
   login("tr", "viewer");
   const viewer = suggestions();
   expect(viewer).toContain("ms-101");
   expect(viewer).toContain("without_customer_id=true");
   expect(viewer).toContain("2 ayrılma yorumu");
   expect(viewer).not.toMatch(/Tümünü ekle|Listeye ekle/);
+});
+
+test("evidence links open the customer's reviews in the same window and scope", () => {
+  const range = { date_from: "2026-12-01", date_to: "2026-12-19" };
+  const params = (href: string) =>
+    Object.fromEntries(new URL(href, "https://example.test").searchParams);
+  const base = {
+    ...range,
+    customer_external_id: "müşteri@örnek",
+    include_flagged: "false",
+  };
+  expect(params(customerArchiveUrl(range, "müşteri@örnek"))).toEqual(base);
+  expect(params(customerArchiveUrl(range, "müşteri@örnek", "negative"))).toEqual({
+    ...base,
+    sentiment_labels: "NEGATIF",
+  });
+  expect(params(customerArchiveUrl(range, "müşteri@örnek", "intent"))).toEqual({
+    ...base,
+    journey_stages: "ayrilma",
+  });
+  const filters = buildReviewFilterParams({
+    ...range,
+    customer_external_id: "müşteri@örnek",
+    sentiment_labels: ["NEGATIF"],
+    include_flagged: false,
+  });
+  expect(filters.get("customer_external_id")).toBe("müşteri@örnek");
+  expect(filters.get("sentiment_labels")).toBe("NEGATIF");
 });
 
 test("empty suggestions have no card or empty anonymous section", () => {
